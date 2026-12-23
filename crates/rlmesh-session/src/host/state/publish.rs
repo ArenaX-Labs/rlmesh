@@ -1,0 +1,363 @@
+//! What the host publishes: the signed state, device views and lease renewals.
+
+use crate::wire::codec;
+use crate::wire::version::{VIEW_DEVICE, VIEW_DEVICE_LEAN, VIEW_DEVICE_SEALED};
+use crate::wire::{AuthoritySnapshot, DeviceView, Lease, ParticipantId, Role};
+use rlmesh_protocol::crypto::SignedKind;
+use rlmesh_protocol::crypto::sealed::Kind;
+use tracing::warn;
+
+use crate::host::state::{HostState, Output, QueryId, Topic};
+
+const BOARD_MESSAGE: usize = 4096;
+const REPLY_ENVELOPE: usize = 512;
+
+impl HostState {
+    pub(super) fn on_state_query(&mut self, query: QueryId) {
+        let snapshot = self.snapshot();
+        let Some(signed) = self.sign_state(&snapshot) else {
+            return self.discard(query);
+        };
+        // A board drops a state larger than BOARD_MESSAGE unseen and would never join, so a larger
+        // state is followed by its header alone.
+        if signed.len() + REPLY_ENVELOPE <= BOARD_MESSAGE {
+            return self.reply(query, signed);
+        }
+        let now = self.now();
+        if has_board(&snapshot.roster)
+            && let Some(held_back) = self.quiet.admit("state too large", "", now)
+        {
+            warn!(
+                session = %self.config.session,
+                bytes = signed.len(),
+                board_limit = BOARD_MESSAGE - REPLY_ENVELOPE,
+                held_back,
+                "host_state answered with a header-only follow-up: the signed state is larger than \
+                 a board takes in one reply"
+            );
+        }
+        let header = self
+            .signer
+            .sign(SignedKind::AuthorityState, &self.keys.host_state(), &[])
+            .map_err(|err| err.to_string());
+        self.out.push(Output::StateReply {
+            query,
+            state: signed,
+            header,
+        });
+    }
+
+    pub(super) fn on_view_query(&mut self, query: QueryId, key: &str) {
+        let Some(robot) = self.keys.view_of(key) else {
+            self.discard(query);
+            return;
+        };
+        let snapshot = self.snapshot();
+        if !asks_for_view(&snapshot, &robot) {
+            self.discard(query);
+            return;
+        }
+        match self.sign_view(&self.view_for(&snapshot, &robot, false)) {
+            Some(signed) => self.reply(query, signed),
+            None => self.discard(query),
+        }
+    }
+
+    pub(super) fn view_for(
+        &self,
+        snapshot: &AuthoritySnapshot,
+        robot: &ParticipantId,
+        parts: bool,
+    ) -> DeviceView {
+        let mut view = view_of(snapshot, robot, parts);
+        view.datagram = self.routes_of(robot);
+        view
+    }
+
+    fn sign_view(&mut self, view: &DeviceView) -> Option<Vec<u8>> {
+        self.signer
+            .sign(
+                SignedKind::DeviceView,
+                &self.keys.host_view(&view.robot),
+                &codec::encode_view(view),
+            )
+            .map_err(|err| warn!(robot = %view.robot, %err, "device view not signed"))
+            .ok()
+    }
+
+    fn views_due(&mut self, snapshot: &AuthoritySnapshot) -> Vec<(DeviceView, bool)> {
+        self.views.retain(|robot, _| asks_for_view(snapshot, robot));
+        let refine = self.refine_ns();
+        let mut due = Vec::new();
+        for robot in snapshot.roster.iter().map(|p| &p.id) {
+            if !asks_for_view(snapshot, robot) {
+                continue;
+            }
+            let view = self.view_for(snapshot, robot, false);
+            let wait = self.views.get(robot).is_some_and(|last| {
+                let unchanged = *last
+                    == DeviceView {
+                        host_ns: last.host_ns,
+                        ..view.clone()
+                    };
+                unchanged
+                    || refines(last, &view) && view.host_ns.saturating_sub(last.host_ns) < refine
+            });
+            if wait {
+                continue;
+            }
+            self.views.insert(robot.clone(), view.clone());
+            due.push((view, asks_for_sealed_view(snapshot, robot)));
+        }
+        due
+    }
+
+    fn seal_view(&self, view: &DeviceView) -> Option<Vec<u8>> {
+        let peer = self.roster.current(&view.robot)?;
+        peer.seal
+            .seal(
+                Kind::DeviceView,
+                &self.keys.participant_view(&view.robot),
+                &codec::encode_view(view),
+            )
+            .map_err(|err| warn!(robot = %view.robot, %err, "device view not sealed"))
+            .ok()
+    }
+
+    fn sign_state(&mut self, snapshot: &AuthoritySnapshot) -> Option<Vec<u8>> {
+        self.signer
+            .sign(
+                SignedKind::AuthorityState,
+                &self.keys.host_state(),
+                &codec::encode_state(snapshot),
+            )
+            .map_err(|err| warn!(%err, "authority state not signed"))
+            .ok()
+    }
+
+    pub(in crate::host) fn snapshot(&self) -> AuthoritySnapshot {
+        let now = self.now();
+        let clocks = self
+            .links
+            .iter()
+            .filter_map(|(id, link)| {
+                link.estimator.estimate(now).map(|estimate| {
+                    estimate.mapping(id.clone(), link.estimator.config().drift_bound_ppm)
+                })
+            })
+            .collect();
+        self.authority.snapshot(clocks, now)
+    }
+
+    fn refine_ns(&self) -> i64 {
+        i64::try_from(self.config.lease_grace.as_nanos() / 4).unwrap_or(i64::MAX)
+    }
+
+    pub(super) fn publish_renewals(&mut self, every_tick: bool) {
+        if self.authority.lease_count() == 0 {
+            return;
+        }
+        let quarter = self.refine_ns();
+        let now = self.now();
+        if every_tick || now.saturating_sub(self.last_publish_ns) >= quarter {
+            self.publish();
+        } else if self
+            .views
+            .values()
+            .any(|last| !last.leases.is_empty() && now.saturating_sub(last.host_ns) >= quarter)
+        {
+            let snapshot = self.snapshot();
+            let views = self.views_due(&snapshot);
+            self.send_views(views);
+        }
+    }
+
+    pub(super) fn publish(&mut self) {
+        self.last_publish_ns = self.now();
+        let snapshot = self.snapshot();
+        let signed = self.sign_state(&snapshot);
+        let views = self.views_due(&snapshot);
+        self.out.push(Output::Snapshot(snapshot));
+        if let Some(signed) = signed {
+            self.publish_on(Topic::HostState, signed);
+        }
+        self.send_views(views);
+    }
+
+    fn send_views(&mut self, views: Vec<(DeviceView, bool)>) {
+        for (view, seal) in views {
+            let (topic, bytes) = if seal {
+                let sealed = self.seal_view(&view);
+                (Topic::ParticipantView(view.robot.clone()), sealed)
+            } else {
+                (Topic::HostView(view.robot.clone()), self.sign_view(&view))
+            };
+            match bytes {
+                Some(bytes) => self.publish_on(topic, bytes),
+                None => self.view_unsent(&view.robot),
+            }
+        }
+    }
+
+    /// `robot`'s view did not go out: the next publish sends it again, in the same form. A
+    /// robot that asks for sealed views reads no other.
+    pub(in crate::host) fn view_unsent(&mut self, robot: &ParticipantId) {
+        self.views.remove(robot);
+    }
+}
+
+fn refines(last: &DeviceView, next: &DeviceView) -> bool {
+    let leases = last.leases.len() == next.leases.len()
+        && last.leases.iter().zip(&next.leases).all(|(a, b)| {
+            *a == Lease {
+                expires_ns: a.expires_ns,
+                ..b.clone()
+            }
+        });
+    let clocks = last.clocks.len() == next.clocks.len()
+        && last
+            .clocks
+            .iter()
+            .zip(&next.clocks)
+            .all(|(a, b)| a.participant == b.participant);
+    leases
+        && clocks
+        && *last
+            == DeviceView {
+                host_ns: last.host_ns,
+                revision: last.revision,
+                leases: last.leases.clone(),
+                clocks: last.clocks.clone(),
+                ..next.clone()
+            }
+}
+
+pub(super) fn view_of(
+    snapshot: &AuthoritySnapshot,
+    robot: &ParticipantId,
+    parts: bool,
+) -> DeviceView {
+    let mut view = DeviceView::of(snapshot, robot);
+    let lean = snapshot
+        .participant(robot)
+        .is_some_and(|p| p.supports.iter().any(|f| f == VIEW_DEVICE_LEAN));
+    if lean && !parts {
+        view.parts = Vec::new();
+    }
+    view
+}
+
+pub(super) fn asks_for_sealed_view(snapshot: &AuthoritySnapshot, robot: &ParticipantId) -> bool {
+    snapshot.supports.iter().any(|f| f == VIEW_DEVICE_SEALED)
+        && asks_for_view(snapshot, robot)
+        && snapshot
+            .participant(robot)
+            .is_some_and(|p| p.supports.iter().any(|f| f == VIEW_DEVICE_SEALED))
+}
+
+fn has_board(roster: &[crate::wire::ParticipantInfo]) -> bool {
+    roster
+        .iter()
+        .any(|p| p.has_role(Role::Embodiment) && p.supports.iter().any(|f| f == VIEW_DEVICE))
+}
+
+pub(super) fn asks_for_view(snapshot: &AuthoritySnapshot, robot: &ParticipantId) -> bool {
+    snapshot.participant(robot).is_some_and(|p| {
+        p.has_role(Role::Embodiment) && p.supports.iter().any(|f| f == VIEW_DEVICE)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{
+        ChannelId, ClockMapping, Fingerprint, LeaseToken, Member, Mode, PriorityClass,
+    };
+
+    fn pid(id: &str) -> ParticipantId {
+        ParticipantId::new(id).expect("id")
+    }
+
+    fn view() -> DeviceView {
+        DeviceView {
+            revision: 4,
+            host_ns: 100,
+            leases: vec![Lease {
+                channel: ChannelId(1),
+                holder: pid("driver"),
+                priority: PriorityClass::Model,
+                token: LeaseToken(9),
+                ttl_ns: 250,
+                granted_ns: 0,
+                expires_ns: 300,
+                binding: Fingerprint::from(1),
+                key_id: 3,
+            }],
+            clocks: vec![ClockMapping {
+                participant: pid("eye-1"),
+                offset_ns: 5,
+                error_ns: 1,
+                rtt_ns: 2,
+                sample_ns: 0,
+                drift_bound_ppm: 100.0,
+            }],
+            members: vec![Member {
+                id: pid("driver"),
+                generation: 1,
+            }],
+            ..DeviceView::empty(pid("eye-1"))
+        }
+    }
+
+    #[test]
+    fn a_state_too_large_for_a_board_is_worth_a_warning_only_with_a_board_in_the_session() {
+        let member = |id: &str, roles: Vec<Role>, supports: &[&str]| crate::wire::ParticipantInfo {
+            id: pid(id),
+            name: id.into(),
+            roles,
+            priority: PriorityClass::Model,
+            attached_ns: 0,
+            protocol_minor: 0,
+            supports: supports.iter().map(ToString::to_string).collect(),
+            requires: Vec::new(),
+            workflow_edition: String::new(),
+            present: true,
+            left: None,
+            device: String::new(),
+            generation: 1,
+        };
+        let mut roster = vec![
+            member("env", vec![Role::Embodiment], &[]),
+            member("driver", vec![Role::Controller], &[VIEW_DEVICE]),
+        ];
+        assert!(!has_board(&roster), "no robot here reads device views");
+        roster.push(member("eye-1", vec![Role::Embodiment], &[VIEW_DEVICE]));
+        assert!(has_board(&roster));
+    }
+
+    #[test]
+    fn a_renewal_a_clock_estimate_or_anyone_elses_revision_only_refines_a_view() {
+        let last = view();
+        let mut next = view();
+        next.host_ns = 160;
+        next.revision = 7;
+        next.leases[0].expires_ns = 360;
+        next.clocks[0].offset_ns = 6;
+        next.clocks[0].error_ns = 2;
+        assert!(refines(&last, &next));
+
+        let changed: [fn(&mut DeviceView); 6] = [
+            |v| v.leases[0].token = LeaseToken(10),
+            |v| v.leases.clear(),
+            |v| v.clocks[0].participant = pid("other"),
+            |v| v.mode = Mode::Safe,
+            |v| v.members.clear(),
+            |v| v.generation = 2,
+        ];
+        for change in changed {
+            let mut next = view();
+            change(&mut next);
+            assert!(!refines(&last, &next), "{next:?}");
+        }
+    }
+}

@@ -1,15 +1,13 @@
 #![allow(unsafe_code)]
-pub(crate) mod records;
 use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
 use crate::codec::RLMeshBytes;
 use crate::ffi;
-use crate::run_hooks::{RLMeshRunContext, RLMeshRunHooks};
+use crate::run_hooks::RLMeshRunHooks;
 use crate::run_results::{self, RLMeshRunResult};
 use crate::value::handle::{RLMeshValue, into_handle, write_out};
-use records::RLMeshWorkloadRecord;
 use rlmesh::Value;
 use rlmesh::recorder::{
     Recorder, RecorderAddOptions, RecorderCaptureOptions, RecorderExportOptions, RecorderOptions,
@@ -17,7 +15,7 @@ use rlmesh::recorder::{
 };
 use std::ffi::c_char;
 use std::ptr::null_mut;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 pub struct RLMeshRecorder(Mutex<Recorder>);
 #[repr(C)]
@@ -46,7 +44,6 @@ pub struct RLMeshRecorderCaptureOptions {
     pub config: *const RLMeshValue,
     pub cameras: *const *const c_char,
     pub cameras_len: usize,
-    pub binding: *const RLMeshRunContext,
     pub video_info_keys: *const *const c_char,
     pub video_info_keys_len: usize,
     pub included_in_metrics: bool,
@@ -138,13 +135,8 @@ pub unsafe extern "C" fn rlmesh_recorder_add(
     model: *const c_char,
     env: *const c_char,
     options: *const RLMeshRecorderAddOptions,
-    out: *mut *mut RLMeshWorkloadRecord,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, null_mut())
-        }?;
         let mut opts = RecorderAddOptions::default();
         if let Some(o) = unsafe { sizing::read(options, "RLMeshRecorderAddOptions") }? {
             reserved(&o._reserved)?;
@@ -160,14 +152,8 @@ pub unsafe extern "C" fn rlmesh_recorder_add(
         }?;
         let model = unsafe { text(model, "model") }?;
         let env = unsafe { text(env, "env") }?;
-        let record = lock(ptr)?.add(result, &model, &env, opts)?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshWorkloadRecord(Arc::new(record)))),
-            )
-        }
+        lock(ptr)?.add(result, &model, &env, opts)?;
+        Ok(())
     })
 }
 #[unsafe(no_mangle)]
@@ -189,7 +175,6 @@ pub unsafe extern "C" fn rlmesh_recorder_capture(
             opts.task = unsafe { ffi::text(o.task) }?;
             opts.config = ffi::dict(o.config)?;
             opts.cameras = unsafe { strings(o.cameras, o.cameras_len, "cameras") }?;
-            opts.binding = unsafe { o.binding.as_ref() }.map(|c| Arc::clone(&c.0));
             if let Some(keys) =
                 unsafe { strings(o.video_info_keys, o.video_info_keys_len, "video_info_keys") }?
             {
@@ -205,42 +190,6 @@ pub unsafe extern "C" fn rlmesh_recorder_capture(
             write_out(
                 out,
                 Box::into_raw(Box::new(crate::run_hooks::native(hooks))),
-            )
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_recorder_result_set_id(
-    ptr: *const RLMeshRecorder,
-    out: *mut RLMeshBytes,
-) -> RLMeshStatus {
-    guard(|| ffi::bytes(out, lock(ptr)?.result_set_id().to_owned()))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_recorder_workloads_len(ptr: *const RLMeshRecorder) -> usize {
-    guard_value(0, || lock(ptr).map_or(0, |r| r.workloads().len()))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_recorder_workloads_get(
-    ptr: *const RLMeshRecorder,
-    i: usize,
-    out: *mut *mut RLMeshWorkloadRecord,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, null_mut())
-        }?;
-        let record = lock(ptr)?
-            .workloads()
-            .get(i)
-            .cloned()
-            .ok_or_else(|| CapiError::invalid_arg("workload index out of range"))?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshWorkloadRecord(Arc::new(record)))),
             )
         }
     })

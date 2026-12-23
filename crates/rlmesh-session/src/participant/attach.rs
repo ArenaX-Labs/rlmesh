@@ -7,10 +7,12 @@ use std::time::Duration;
 
 use crate::wire::codec;
 use crate::wire::version::{PROTOCOL_MINOR, VIEW_DEVICE, host_revision_mismatch};
-use crate::wire::{Command, CtlError, CtlStatus, Health, Role, SessionId, SessionKeys, TenantId};
-use rlmesh_session_core::auth;
-use rlmesh_session_core::auth::Link;
-use rlmesh_session_core::crypto::signed;
+use crate::wire::{
+    Command, CtlError, CtlStatus, Health, ParticipantId, Role, SessionId, SessionKeys, TenantId,
+};
+use rlmesh_protocol::auth;
+use rlmesh_protocol::auth::Link;
+use rlmesh_protocol::crypto::signed;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -25,7 +27,7 @@ use crate::participant::shared::KeyWork;
 use crate::participant::tasks::{
     health_code, heartbeat_loop, install_demands, report_streams, work_keys,
 };
-use crate::participant::{Participant, Shared, lock};
+use crate::participant::{Participant, Seat, Shared, lock};
 use crate::transport::{CONTROL_CONGESTION, CONTROL_PRIORITY, HEARTBEAT_CONGESTION, Transport};
 
 const NO_CREDENTIAL: &str = "no credential for this session: join with the address its host \
@@ -39,6 +41,7 @@ async fn handshake(
     config: &ParticipantConfig,
     host: &str,
 ) -> Result<auth::Attached, SessionError> {
+    let started = tokio::time::Instant::now();
     let deadline = crate::clock::deadline_after(config.host_timeout);
     loop {
         match handshake_once(control, keys, config).await {
@@ -54,6 +57,7 @@ async fn handshake(
             Err(SessionError::NoReply(waited)) if tokio::time::Instant::now() < deadline => {
                 debug!(participant = %config.id, ?waited, "no handshake reply; asking again");
             }
+            Err(SessionError::NoReply(_)) => return Err(SessionError::NoReply(started.elapsed())),
             result => return result,
         }
     }
@@ -136,6 +140,60 @@ async fn handshake_with(
     })
 }
 
+/// Who is attached as `config.id`, by the host's signed state: `None` while nobody heartbeats
+/// under it, or when the host did not answer.
+async fn holder(
+    control: &zenoh::Session,
+    keys: &SessionKeys,
+    config: &ParticipantConfig,
+) -> Option<Seat> {
+    let instance = host_instance(control, keys, config.ctl_timeout)
+        .await
+        .ok()?;
+    // Only for the key the state is signed with: without an `Attach` it takes no effect.
+    let mut attached = handshake_with(control, keys, config, instance).await.ok()?;
+    let key = keys.host_state();
+    let signed = ask(control, &key, None, config.ctl_timeout).await.ok()?;
+    seat_in(&mut attached, &key, &signed, &config.id)
+}
+
+/// The seat `id` has in a state that `attached`'s host signed.
+fn seat_in(
+    attached: &mut auth::Attached,
+    key: &str,
+    signed: &[u8],
+    id: &ParticipantId,
+) -> Option<Seat> {
+    let state = auth::open_state(&mut attached.host, key, signed).ok()?;
+    let holder = state.participant(id).filter(|p| p.present)?;
+    Some((attached.accept.host_instance, holder.generation))
+}
+
+/// Whether `holder` attached after the seat this program last held. A generation it never held
+/// is not enough: a recorded state still verifies, and names an earlier holder.
+fn taken_by(own: &[Seat], holder: Seat) -> bool {
+    let after = |held: &Seat| held.0 != holder.0 || held.1 < holder.1;
+    !own.contains(&holder) && own.first().is_none_or(after)
+}
+
+/// Counts the refusals of a name by a presence under it or by the host, to say so once. The
+/// first may come from the program's own last presence, which takes a moment to go. Nobody signs a
+/// refusal, so it proves no takeover.
+#[derive(Default)]
+pub(crate) struct NameRefusals(u32);
+
+impl NameRefusals {
+    /// Whether `err` makes it time to say so.
+    pub(crate) fn say(&mut self, err: &SessionError) -> bool {
+        let refused = matches!(err, SessionError::Config(_))
+            || err
+                .refusal()
+                .is_some_and(|refusal| refusal.status == CtlStatus::NotAuthorized);
+        self.0 += u32::from(refused);
+        refused && self.0 == 3
+    }
+}
+
 pub(super) async fn ask(
     control: &zenoh::Session,
     key: &str,
@@ -152,13 +210,14 @@ pub(super) async fn ask(
     if let Some(payload) = payload {
         get = get.payload(payload);
     }
+    let asked = tokio::time::Instant::now();
     let replies = get.await?;
     while let Ok(reply) = replies.recv_async().await {
         if let Ok(sample) = reply.result() {
             return Ok(sample.payload().to_bytes().into_owned());
         }
     }
-    Err(SessionError::NoReply(timeout))
+    Err(SessionError::NoReply(asked.elapsed()))
 }
 
 async fn linked(transport: &Transport, timeout: Duration) -> bool {
@@ -202,20 +261,18 @@ pub(crate) async fn host_seen(
         {
             return;
         }
-        if live(control, key.clone()).await {
+        if live(control, key.clone(), LIVE_WAIT).await {
             present.send_replace(true);
             return;
         }
     }
 }
 
-async fn live(control: &zenoh::Session, key: String) -> bool {
-    match control
-        .liveliness()
-        .get(key)
-        .timeout(Duration::from_millis(500))
-        .await
-    {
+/// How long a presence query waits for an answer.
+pub(crate) const LIVE_WAIT: Duration = Duration::from_millis(500);
+
+async fn live(control: &zenoh::Session, key: String, wait: Duration) -> bool {
+    match control.liveliness().get(key).timeout(wait).await {
         Ok(replies) => {
             let mut any = false;
             while let Ok(reply) = replies.recv_async().await {
@@ -286,7 +343,6 @@ impl Participant {
             key_work,
             keys_changed,
             heartbeat: std::sync::OnceLock::new(),
-            #[cfg(feature = "gateway")]
             relay: Mutex::new(None),
             keys: keys.clone(),
             id: config.id.clone(),
@@ -296,12 +352,13 @@ impl Participant {
             view,
             epoch: Arc::new(AtomicU64::new(0)),
             view_local_ns: Arc::new(AtomicI64::new(0)),
+            clears: Mutex::new(0),
+            cleared: watch::channel(None).0,
+            heard_ns: AtomicI64::new(config.clock.now_ns()),
             heartbeats_enabled: AtomicBool::new(true),
             health: AtomicU8::new(health_code(Health::Ok)),
             host_present,
             host_lost_ns: AtomicI64::new(i64::MIN),
-            #[cfg(feature = "fleet")]
-            host_heard_ns: AtomicI64::new(i64::MIN),
             completed: Mutex::new(None),
             seen: Mutex::new(BTreeMap::new()),
             edge: Arc::new(EdgeReport::default()),
@@ -337,20 +394,16 @@ impl Participant {
                     };
                     let mut bytes = sample.payload().to_bytes().into_owned();
                     let echo = lock(link).echo(&key, &mut bytes);
-                    #[cfg(feature = "fleet")]
                     if echo.is_ok() {
-                        shared.host_heard_ns.store(t4, Ordering::Relaxed);
+                        shared.heard_ns.store(t4, Ordering::Relaxed);
                     }
                     match echo {
-                        #[cfg(feature = "gateway")]
                         Ok(echo) => match &*lock(&shared.relay) {
                             Some(relay) => {
                                 let _ = relay.send(echo);
                             }
                             None => *lock(&shared.completed) = Some(echo.complete(t4)),
                         },
-                        #[cfg(not(feature = "gateway"))]
-                        Ok(echo) => *lock(&shared.completed) = Some(echo.complete(t4)),
                         Err(err) => debug!(%err, "heartbeat echo dropped"),
                     }
                 }
@@ -404,7 +457,15 @@ impl Participant {
             })
             .await?;
         let key = keys.participant(&config.id);
-        if linked(&transport, config.host_timeout).await && live(&control, key.clone()).await {
+        if linked(&transport, config.host_timeout).await
+            && live(&control, key.clone(), LIVE_WAIT).await
+        {
+            if let Some(own) = &config.own
+                && let Some(holder) = holder(&control, &keys, &config).await
+                && taken_by(&lock(own), holder)
+            {
+                return Err(SessionError::TakenOver(config.id.to_string()));
+            }
             return Err(SessionError::Config(format!(
                 "participant {} is already in this session: serve under another name, or stop \
                  the one there first",
@@ -431,13 +492,12 @@ impl Participant {
         );
         let attached = handshake(&control, &keys, &config, &dialed).await?;
         let generation = attached.accept.generation;
+        if let Some(own) = &config.own {
+            lock(own).push((attached.accept.host_instance, generation));
+        }
         let _ = shared
             .link
             .set(Mutex::new(Link::new(config.id.clone(), attached)));
-        #[cfg(feature = "fleet")]
-        shared
-            .host_heard_ns
-            .store(config.clock.now_ns(), Ordering::Relaxed);
 
         let mut participant = Self {
             shared: shared.clone(),
@@ -467,7 +527,15 @@ impl Participant {
                 workflow_edition: config.workflow_edition.clone(),
                 estop: config.estop.clone().or_else(|| shared.estop.reason()),
             })
-            .await?;
+            .await
+            .map_err(|err| match err {
+                SessionError::NoReply(waited) | SessionError::Pending { waited, .. }
+                    if waited < config.ctl_timeout =>
+                {
+                    SessionError::Ended(waited)
+                }
+                err => err,
+            })?;
         if config.roles.contains(&Role::Embodiment) {
             if let Some(reason) = config.estop.clone() {
                 shared.latch(reason);
@@ -505,13 +573,30 @@ impl Participant {
     /// after its host dropped it). It stops heartbeating too.
     pub fn withdraw(&self) {
         self.set_heartbeats_enabled(false);
-        let token = self
-            .liveliness
+        if let Some(token) = self.take_presence() {
+            let _ = zenoh::Wait::wait(token.undeclare());
+        }
+    }
+
+    fn take_presence(&self) -> Option<zenoh::liveliness::LivelinessToken> {
+        self.liveliness
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(token) = token {
-            let _ = zenoh::Wait::wait(token.undeclare());
+            .take()
+    }
+
+    /// Withdraws its presence and waits, up to `wait`, until the host's end of the link has:
+    /// Zenoh keeps the order on a link, so the answer to a query sent after the withdrawal
+    /// comes after it.
+    pub(crate) async fn free_name(&self, wait: Duration) {
+        self.set_heartbeats_enabled(false);
+        let Some(token) = self.take_presence() else {
+            return;
+        };
+        let _ = token.undeclare().await;
+        if self.host_lost().is_none() {
+            let key = self.shared.keys.participant(&self.shared.id);
+            live(self.shared.transport.control(), key, wait).await;
         }
     }
 
@@ -519,13 +604,25 @@ impl Participant {
     /// channels), then closes.
     pub async fn detach(self) -> Result<(), SessionError> {
         let result = self.shared.ctl(Command::Detach).await.map(|_| ());
-        self.close().await;
+        // A host that did not answer that is not asked again for as long.
+        let wait = match result {
+            Ok(()) | Err(SessionError::Rejected(_)) => self.shared.ctl_timeout,
+            Err(_) => LIVE_WAIT,
+        };
+        self.end(wait).await;
         result
     }
 
     /// Stops heartbeats and withdraws presence without detaching: the host
     /// sees liveliness loss (leases lapse, channels stay for a reconnect).
-    pub async fn close(mut self) {
+    /// When it returns, its name is free for the next process to join under, unless the host
+    /// did not answer within `ctl_timeout`.
+    pub async fn close(self) {
+        let wait = self.shared.ctl_timeout;
+        self.end(wait).await;
+    }
+
+    async fn end(mut self, wait: Duration) {
         self.cancel.cancel();
         for task in self.tasks.drain(..) {
             if let Err(err) = task.await
@@ -534,5 +631,9 @@ impl Participant {
                 warn!(participant = %self.shared.id, %err, "participant task failed");
             }
         }
+        self.free_name(wait).await;
     }
 }
+
+#[cfg(test)]
+mod tests;

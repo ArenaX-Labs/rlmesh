@@ -7,7 +7,7 @@ homepage = { workspace = true }
 repository = { workspace = true }
 license = { workspace = true }
 publish = false
-description = "Experimental C ABI for RLMesh — a thin extern \"C\" projection of the core model/env runtime."
+description = "The C API of RLMesh, rlmesh.h, a header and library for C and C-based languages."
 
 [lib]
 name = "rlmesh_capi"
@@ -15,11 +15,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 # No `managed`: the C ABI has no platform client.
-rlmesh = { workspace = true, default-features = false, features = ["viewer"] }
+rlmesh = { workspace = true, default-features = false }
 rlmesh-spaces = { workspace = true }
-async-trait = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

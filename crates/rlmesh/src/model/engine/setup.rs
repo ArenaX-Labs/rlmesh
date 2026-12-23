@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use rlmesh_adapters::v1::{FrameBuffers, MAX_EXECUTION_HORIZON};
+use rlmesh_adapters::v1::FrameBuffers;
 
 use super::route::{
     HeldCells, HeldTotals, RouteEntry, Routes, SpecLessHorizons, check_history_budget,
@@ -20,29 +20,17 @@ fn check_horizon_doors(
     native_chunk: Option<u32>,
     predict: &dyn PredictFn,
 ) -> Result<()> {
-    if execution_horizon > MAX_EXECUTION_HORIZON {
-        return Err(Error::model(format!(
-            "runtime pinned execution_horizon={execution_horizon}, over the \
-             {MAX_EXECUTION_HORIZON} bound"
-        )));
-    }
-    let Some(native) = native_chunk else {
-        return Ok(());
-    };
-    if !predict.has_chunk() && !predict.has_chunk_batch() {
+    if let Some(native) = native_chunk
+        && !predict.has_chunk()
+        && !predict.has_chunk_batch()
+    {
         return Err(Error::model(format!(
             "model declares native_chunk={native} but defines no chunk corner \
              (predict_chunk / predict_chunk_batch); drop the declaration or add the corner"
         )));
     }
-    if execution_horizon > native {
-        return Err(Error::model(format!(
-            "runtime pinned execution_horizon={execution_horizon} but the model declares \
-             native_chunk={native}: it cannot produce that many actions per predict. Lower \
-             the horizon to at most {native}"
-        )));
-    }
-    Ok(())
+    // Only the run can check the chunk's length: this is its cadence and latency in one number.
+    crate::run::check_horizon(execution_horizon.max(1), None)
 }
 
 pub(super) struct AdaptedRouteSetup {
@@ -66,6 +54,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
         let native_chunk = self.predict.native_chunk();
         let mut needs = RouteNeeds {
             native_chunk,
+            chunks: Some(self.predict.has_chunk() || self.predict.has_chunk_batch()),
             ..RouteNeeds::default()
         };
         check_horizon_doors(execution_horizon, native_chunk, self.predict.as_ref())?;
@@ -74,10 +63,8 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             if horizon > 1 && !self.predict.has_chunk() {
                 tracing::warn!(
                     env_id = %env_id,
-                    execution_horizon = horizon,
-                    "runtime pinned execution_horizon > 1 but the model defines no chunk \
-                     corner (predict_chunk); chunking is inactive — the model re-plans \
-                     every step",
+                    "the run asks for {horizon} actions per predict but the model defines no \
+                     predict_chunk(); running un-chunked",
                 );
             }
             let mut horizons = self
@@ -91,22 +78,25 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             }
             return Ok(needs);
         };
-        let advisories = rlmesh_adapters::v1::advisories(&config.adapter);
+        let advisories = config.adapter.advisories();
         for note in &advisories {
             tracing::warn!(
                 env_id = %env_id,
                 severity = note.severity.as_str(),
                 "adapter advisory: {note}"
             );
+            if let Some(hook) = crate::binding::ADVISORY_HOOK.get() {
+                hook(&note.message);
+            }
         }
         needs.advisories = advisories;
         config.execution_horizon = execution_horizon.max(1);
         if config.execution_horizon > 1 && !self.predict.has_chunk() {
             tracing::warn!(
                 env_id = %env_id,
-                execution_horizon = config.execution_horizon,
-                "runtime pinned execution_horizon > 1 but the model defines no chunk corner \
-                 (predict_chunk); chunking is inactive — the model re-plans every step",
+                "the run asks for {} actions per predict but the model defines no \
+                 predict_chunk(); running un-chunked",
+                config.execution_horizon,
             );
         }
         let history_keys = config.adapter.history_keys();
@@ -130,9 +120,9 @@ impl ModelRouteSetup for AdaptedRouteSetup {
                 };
                 return Err(Error::model(format!(
                     "{what} needs every env step, but the runtime did not offer observation \
-                     history (delivers_history) at execution_horizon={}: the window would hold \
+                     history (delivers_history) at replan_every={}: the window would hold \
                      only decision-point frames. Use a runtime that delivers history, stack=1 \
-                     (or no Previous part), or execution_horizon=1.",
+                     (or no Previous part), or replan_every=1.",
                     config.execution_horizon,
                 )));
             }

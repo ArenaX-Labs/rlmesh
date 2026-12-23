@@ -74,6 +74,8 @@ pub(super) struct HeldCells {
     projected: AtomicU64,
 }
 
+/// An entry stays locked while its model's own encodings and custom inputs run, which keeps the
+/// route's frames in order: never wait for one on a thread such code may need.
 pub(super) type Routes = Arc<Mutex<HashMap<String, Arc<Mutex<RouteEntry>>>>>;
 
 pub(super) type SpecLessHorizons = Arc<Mutex<HashMap<String, u32>>>;

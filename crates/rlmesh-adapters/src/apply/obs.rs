@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rlmesh_session_core::spec::role::apply::Array;
+use crate::role::apply::Array;
 use rlmesh_spaces::{DType, Tensor};
 
 use super::lookup::{numeric_vector, resolve_in_obs};
@@ -22,7 +22,7 @@ pub(crate) fn apply_image(
     let frame = decode_frame(resolve_in_obs(raw_obs, &plan.source)?)?;
     let shape = value::shape_usize(&frame);
     let bytes = frame.to_contiguous_bytes();
-    let dtype = rlmesh_session_core::wire::DType::from_code(frame.dtype() as u32)
+    let dtype = rlmesh_protocol::wire::DType::from_code(frame.dtype() as u32)
         .ok_or_else(|| ApplyError::new(format!("an image of dtype {:?}", frame.dtype())))?;
     let array = Array {
         dtype,
@@ -64,7 +64,7 @@ pub(crate) fn apply_state(
     raw_obs: &BTreeMap<String, Value>,
     previous: Option<&[f32]>,
 ) -> Result<Value, ApplyError> {
-    let mut read = |piece: &rlmesh_session_core::spec::role::plan::StatePiece| {
+    let mut read = |piece: &crate::role::plan::StatePiece| {
         resolve_in_obs(raw_obs, &piece.source)
             .and_then(numeric_vector)
             .map_err(to_core)

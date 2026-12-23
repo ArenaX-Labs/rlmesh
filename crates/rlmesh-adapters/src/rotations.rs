@@ -1,6 +1,6 @@
 //! Rotation conversions for hosts, through the codec the adapters use.
 
-use rlmesh_session_core::spec::rotation::{self, Rotation};
+use rlmesh_protocol::spec::rotation::{self, Rotation};
 
 /// Re-encodes `values`, a whole number of rotations in the encoding named `from`, into the one
 /// named `to`, with the codec the adapters use (see [`rotation::convert`] for its sign

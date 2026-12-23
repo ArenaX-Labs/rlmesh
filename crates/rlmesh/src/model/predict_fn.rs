@@ -8,6 +8,76 @@ use rlmesh_adapters::v1::{CustomTransform, EncodingTransform, ResolvedAdapter, V
 use crate::binding::spaces::{EnvContract, SpaceSpec, SpaceValue};
 use crate::{Result, model::types::ModelObservation};
 
+/// One of the four predict corners: the call the engine makes for a set of lanes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Corner {
+    /// One lane's input to one action.
+    Predict,
+    /// One lane's input to a chunk of actions.
+    PredictChunk,
+    /// Every lane's input to one action per lane, in one call.
+    PredictBatch,
+    /// Every lane's input to one chunk per lane, in one call.
+    PredictChunkBatch,
+}
+
+impl Corner {
+    /// Whether one call carries every lane (`predict_batch`, `predict_chunk_batch`).
+    pub fn is_batched(self) -> bool {
+        matches!(self, Corner::PredictBatch | Corner::PredictChunkBatch)
+    }
+
+    /// The corner's method name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Corner::Predict => "predict",
+            Corner::PredictChunk => "predict_chunk",
+            Corner::PredictBatch => "predict_batch",
+            Corner::PredictChunkBatch => "predict_chunk_batch",
+        }
+    }
+}
+
+/// What a model's preprocess stage returned for one forward call, opaque to the
+/// runtime and handed unchanged to that forward.
+pub struct Preprocessed(Box<dyn std::any::Any + Send>);
+
+impl Preprocessed {
+    /// Wrap `value`.
+    pub fn new<T: std::any::Any + Send>(value: T) -> Self {
+        Self(Box::new(value))
+    }
+
+    /// The value, when it is a `T`; else `self` back.
+    ///
+    /// # Errors
+    ///
+    /// Returns `self` when the value is not a `T`.
+    pub fn downcast<T: std::any::Any>(self) -> std::result::Result<T, Self> {
+        self.0.downcast::<T>().map(|value| *value).map_err(Self)
+    }
+}
+
+impl std::fmt::Debug for Preprocessed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Preprocessed(..)")
+    }
+}
+
+/// One spec-less group of a grouped predict: its observation, its pinned
+/// execution horizon, and whether it may share a fused batched call.
+#[derive(Debug)]
+pub struct SpecLessGroup {
+    /// The group's observation.
+    pub observation: ModelObservation,
+    /// The route's pinned execution horizon.
+    pub horizon: u32,
+    /// Whether the group may join other groups in one batched corner call
+    /// ([`PredictFn::predict_spec_less_grouped`]) rather than being served alone
+    /// ([`PredictFn::predict_spec_less_chunked`]).
+    pub fused: bool,
+}
+
 /// The model's predict callable plus its discovered lifecycle hooks.
 ///
 /// `predict` is the floor: one assembled model input → one raw action, looped per lane for a
@@ -26,9 +96,9 @@ pub trait PredictFn: Send + Sync {
     /// [`split_chunk`](rlmesh_adapters::v1::split_chunk)). `None` (the default) falls back to
     /// [`predict`](Self::predict).
     ///
-    /// `execution_horizon` is how many actions the runtime executes before re-planning; the
-    /// engine takes that prefix of the native chunk and discards the rest, so a fixed-size head
-    /// may ignore it. `episode` is as for [`predict`](Self::predict).
+    /// `execution_horizon` is how many actions the run needs: those it executes before
+    /// replanning, and those a latency drops before them. The engine takes that prefix of the
+    /// native chunk and discards the rest, so a fixed-size head may ignore it. `episode` is as for [`predict`](Self::predict).
     fn predict_chunk(
         &self,
         _model_input: Value,
@@ -120,8 +190,8 @@ pub trait PredictFn: Send + Sync {
 
     /// The model's NATIVE chunk length K: how many per-step actions ONE chunk corner call
     /// returns, when the model declares it. `None` (the default) is elastic: the engine takes
-    /// the `min(len, execution_horizon)` prefix. A declared K is enforced: resolve rejects
-    /// `execution_horizon > K`, and a chunk of any other length fails the predict.
+    /// the `min(len, execution_horizon)` prefix. A declared K is enforced: the run refuses
+    /// a cadence and latency that need more, and a chunk of any other length fails the predict.
     fn native_chunk(&self) -> Option<u32> {
         None
     }
@@ -166,6 +236,117 @@ pub trait PredictFn: Send + Sync {
     /// state silently.
     fn on_route_release(&self, _env_id: &str) -> Result<()> {
         Ok(())
+    }
+
+    /// Whether the model splits a predict into a preprocess stage and a forward, so the
+    /// engine runs [`preprocess`](Self::preprocess) and
+    /// [`preprocess_spec_less`](Self::preprocess_spec_less) outside the model's lock, while
+    /// another batch is in its forward. `false` (the default) keeps one call per predict.
+    fn has_preprocess(&self) -> bool {
+        false
+    }
+
+    /// Whether a call of `corner` has a preprocess stage; its forward then runs through
+    /// [`predict_preprocessed`](Self::predict_preprocessed). Only asked when
+    /// [`has_preprocess`](Self::has_preprocess) is true.
+    fn preprocesses(&self, _corner: Corner) -> bool {
+        false
+    }
+
+    /// The preprocess stage of one `corner` call: a per-lane corner gets one lane's input and
+    /// its episode row, a batched corner every lane's. Runs outside the model's lock, at
+    /// most one at a time, and must not read or change per-episode model state.
+    ///
+    /// # Errors
+    ///
+    /// An error fails every lane of the call, as the forward's error would.
+    fn preprocess(
+        &self,
+        corner: Corner,
+        _inputs: Vec<Value>,
+        _episodes: &[EpisodeInfo],
+    ) -> Result<Preprocessed> {
+        Err(crate::Error::model(format!(
+            "{} has no preprocess stage",
+            corner.name()
+        )))
+    }
+
+    /// The forward of one `corner` call on what [`preprocess`](Self::preprocess) returned for
+    /// it: one action (or chunk) for a per-lane corner, one per row for a batched one.
+    /// `execution_horizon` and `episodes` are as for the corner itself.
+    ///
+    /// # Errors
+    ///
+    /// The forward's own error, as the corner would return it.
+    fn predict_preprocessed(
+        &self,
+        corner: Corner,
+        _preprocessed: Preprocessed,
+        _execution_horizon: u32,
+        _episodes: &[EpisodeInfo],
+    ) -> Result<Vec<Value>> {
+        Err(crate::Error::model(format!(
+            "{} has no preprocess stage",
+            corner.name()
+        )))
+    }
+
+    /// The preprocess stage of a grouped predict's spec-less groups, run outside the model's
+    /// lock. The default preprocesses nothing: the forward serves every group.
+    fn preprocess_spec_less(&self, groups: Vec<SpecLessGroup>) -> Preprocessed {
+        Preprocessed::new(groups)
+    }
+
+    /// The forward of the spec-less groups [`preprocess_spec_less`](Self::preprocess_spec_less)
+    /// preprocessed: one outcome per group, in order. The default serves each unfused group
+    /// through [`predict_spec_less_chunked`](Self::predict_spec_less_chunked) and the fused
+    /// ones together through [`predict_spec_less_grouped`](Self::predict_spec_less_grouped).
+    fn predict_spec_less_preprocessed(
+        &self,
+        preprocessed: Preprocessed,
+        groups: usize,
+    ) -> Vec<Result<super::handler::PredictFrames>> {
+        let Ok(spec_less) = preprocessed.downcast::<Vec<SpecLessGroup>>() else {
+            return (0..groups)
+                .map(|_| {
+                    Err(crate::Error::Internal(
+                        "spec-less preprocess returned a value its forward does not take".into(),
+                    ))
+                })
+                .collect();
+        };
+        let mut outcomes: Vec<Option<Result<super::handler::PredictFrames>>> =
+            (0..spec_less.len()).map(|_| None).collect();
+        let mut fused_indices = Vec::new();
+        let mut fused = Vec::new();
+        for (index, group) in spec_less.into_iter().enumerate() {
+            if group.fused {
+                fused_indices.push(index);
+                fused.push((group.observation, group.horizon));
+            } else {
+                outcomes[index] =
+                    Some(self.predict_spec_less_chunked(group.observation, group.horizon));
+            }
+        }
+        if !fused.is_empty() {
+            let served = self.predict_spec_less_grouped(fused);
+            if served.len() == fused_indices.len() {
+                for (index, outcome) in fused_indices.into_iter().zip(served) {
+                    outcomes[index] = Some(outcome);
+                }
+            }
+        }
+        outcomes
+            .into_iter()
+            .map(|outcome| {
+                outcome.unwrap_or_else(|| {
+                    Err(crate::Error::Internal(
+                        "spec-less grouped predict left a group unserved".into(),
+                    ))
+                })
+            })
+            .collect()
     }
 }
 

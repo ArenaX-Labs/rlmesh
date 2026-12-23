@@ -1,4 +1,5 @@
 //! Role-addressed readers and render-source discovery.
+use crate::value::repr::py_str;
 use crate::{EnvContract, Error, Metadata, Result, Value, adapters as a};
 use a::AdapterBase;
 use std::{
@@ -9,7 +10,8 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-/// A role or a single-role model input leaf to extract from an observation.
+/// A role or a model input leaf to extract from an observation. A state leaf is read under the
+/// role of its first roled part.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub enum ReadItem {
@@ -58,51 +60,69 @@ impl Reader {
             .cloned()
     }
 }
+fn state(role: &str) -> a::InputNode {
+    a::State::new([a::ConcatPart::new(role)]).into()
+}
 fn find(n: &a::ObsNode, role: &str) -> Option<a::InputNode> {
     match n {
-        a::ObsNode::Dict(v) => v.iter().find_map(|(_, n)| find(n, role)),
+        a::ObsNode::Dict(v) => v.values().find_map(|n| find(n, role)),
         a::ObsNode::Tuple(v) => v.iter().find_map(|n| find(n, role)),
         a::ObsNode::Leaf(l) => match l {
-            a::ObsLeaf::ImageTag(t) if t.role == role => Some(
+            a::ObsLeaf::Image(t) if t.role == role => Some(
                 a::Image {
                     layout: t.layout,
                     ..a::Image::new(role)
                 }
                 .into(),
             ),
-            a::ObsLeaf::StateTag(t) if t.role == role => Some(a::State::new(role).into()),
-            a::ObsLeaf::TextTag(t) if t.role == role => Some(a::Text::new(role).into()),
+            a::ObsLeaf::State(t) if t.role == role => Some(state(role)),
+            a::ObsLeaf::Text(t) if t.role == role => Some(a::Text::new(role).into()),
             a::ObsLeaf::Split(s) if s.fields.iter().any(|f| f.role.as_deref() == Some(role)) => {
-                Some(a::State::new(role).into())
+                Some(state(role))
             }
             _ => None,
         },
+    }
+}
+fn image_tag_roles(n: &a::ObsNode, out: &mut Vec<String>) {
+    match n {
+        a::ObsNode::Dict(v) => v.values().for_each(|n| image_tag_roles(n, out)),
+        a::ObsNode::Tuple(v) => v.iter().for_each(|n| image_tag_roles(n, out)),
+        a::ObsNode::Leaf(a::ObsLeaf::Image(t)) => out.push(t.role.clone()),
+        a::ObsNode::Leaf(_) => {}
     }
 }
 pub(crate) fn reader(contract: &EnvContract, items: &[ReadItem]) -> Result<Reader> {
     if items.is_empty() {
         return Err(Error::Type("reader() needs at least one item".into()));
     }
-    let tags = a::EnvTags::from_metadata(contract.metadata().unwrap_or(&Metadata::new()))?
-        .ok_or_else(|| {
-            Error::adapter_resolution(
-                "the env publishes no adapter tags, so there are no roles to read",
-            )
-        })?;
+    let tags = a::driver_tags(contract)?.ok_or_else(|| {
+        Error::adapter_resolution(
+            "the env publishes no adapter tags, so there are no roles to read",
+        )
+    })?;
     let mut pairs = Vec::new();
     let mut roles = Vec::new();
     for item in items {
         let (role, leaf) = match item {
             ReadItem::Role(r) => (
                 r.clone(),
-                find(tags.observation(), r).ok_or_else(|| {
+                find(&tags.observation, r).ok_or_else(|| {
                     Error::adapter_resolution(format!(
                         "the env declares no observation role {r:?} to read"
                     ))
                 })?,
             ),
             ReadItem::Image(i) => (i.role.clone(), i.clone().into()),
-            ReadItem::State(s) => (s.role.clone(), s.clone().into()),
+            ReadItem::State(s) => (
+                s.components
+                    .iter()
+                    .find_map(|part| part.role.clone())
+                    .ok_or_else(|| {
+                        Error::adapter_resolution("a state read item needs a roled part")
+                    })?,
+                s.clone().into(),
+            ),
             ReadItem::Text(t) => (t.role.clone(), t.clone().into()),
         };
         if roles.contains(&role) {
@@ -111,12 +131,12 @@ pub(crate) fn reader(contract: &EnvContract, items: &[ReadItem]) -> Result<Reade
         roles.push(role.clone());
         pairs.push((role, leaf));
     }
-    let mut output = tags.action().clone();
+    let mut output = tags.action.clone();
     output.clip = None;
     for c in &mut output.components {
         c.clip = false;
     }
-    let spec = a::ModelSpec::new(a::InputNode::dict(pairs), output).map_err(a::resolution_error)?;
+    let spec = a::ModelSpec::new(a::InputNode::Dict(pairs.into_iter().collect()), output);
     Ok(Reader::new(
         a::resolve_from_contract(contract, &spec, Default::default())?,
         roles,
@@ -126,10 +146,11 @@ pub(crate) fn image_roles(contract: Option<&EnvContract>) -> Result<Vec<String>>
     let Some(c) = contract else {
         return Ok(Vec::new());
     };
-    Ok(
-        a::EnvTags::from_metadata(c.metadata().unwrap_or(&Metadata::new()))?
-            .map_or_else(Vec::new, |t| t.observation_roles().images),
-    )
+    let mut roles = Vec::new();
+    if let Some(tags) = a::driver_tags(c)? {
+        image_tag_roles(&tags.observation, &mut roles);
+    }
+    Ok(roles)
 }
 /// An observation-bound read callback carried by `StepEvent`.
 pub type ReadFn = Arc<dyn Fn(&ReadItem) -> Result<Value> + Send + Sync>;
@@ -200,12 +221,15 @@ impl FrameSources<'_> {
 }
 impl fmt::Display for FrameSources<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use crate::adapters::repr::Repr;
+        let roles: Vec<String> = self.roles.iter().map(|role| py_str(role)).collect();
         write!(
             f,
-            "FrameSources(roles={}, render_label={}, render={})",
-            self.roles.repr(),
-            self.render_label.repr(),
+            "FrameSources(roles=({}{}), render_label={}, render={})",
+            roles.join(", "),
+            if roles.len() == 1 { "," } else { "" },
+            self.render_label
+                .as_deref()
+                .map_or_else(|| "None".into(), py_str),
             self.render
                 .as_ref()
                 .map_or_else(|| "None".into(), |r| format!("{r:?}"))
@@ -244,14 +268,14 @@ impl<'a, 'b: 'a> scoped_tls_hkt::ReborrowMut<'a> for Dispatch<'b> {
 scoped_tls_hkt::scoped_thread_local!(static mut DISPATCH: for<'a> Dispatch<'a>);
 pub(crate) fn dispatch<R>(
     id: u64,
-    env: Option<&mut super::drive::LocalEnv<'_>>,
+    env: Option<&mut crate::drive::LocalEnv<'_>>,
     call: impl FnOnce() -> R,
 ) -> R {
     match env {
         Some(env) => {
             let mut render = || match env {
-                super::drive::LocalEnv::Env(e) => e.render().map(|v| v.unwrap_or(Value::None)),
-                super::drive::LocalEnv::Vector(e) => e.render().map(|v| v.unwrap_or(Value::None)),
+                crate::drive::LocalEnv::Env(e) => e.render().map(|v| v.unwrap_or(Value::None)),
+                crate::drive::LocalEnv::Vector(e) => e.render().map(|v| v.unwrap_or(Value::None)),
             };
             DISPATCH.set(
                 Dispatch {

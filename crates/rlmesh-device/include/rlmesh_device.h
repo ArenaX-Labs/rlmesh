@@ -30,13 +30,11 @@ typedef struct rlmesh_device_timing_t {
   uint32_t handshake_start_us;
   /* Reading msg 2 and splitting the keys: two key exchanges. */
   uint32_t handshake_finish_us;
-  /* Verifying a signed 1 KiB authority state. */
-  uint32_t state_verify_us;
-  /* Opening a signed 256-byte chunk, the default. */
+  /* Opening a signed 256-byte chunk, from a host run with --no-seal. */
   uint32_t chunk_open_sign_us;
-  /* Opening an encrypted chunk, for a part declared `seal`. */
+  /* Opening an encrypted chunk, what `rlmesh host` sends a board by default. */
   uint32_t chunk_open_seal_us;
-  /* Sealing a signed 64-byte sample, the default. */
+  /* Sealing a signed 64-byte sample, for a host run with --no-seal. */
   uint32_t sample_seal_sign_us;
 } rlmesh_device_timing_t;
 
@@ -50,7 +48,7 @@ int rlmesh_device_timing(rlmesh_device_now_us_fn now_us, rlmesh_device_random_fn
 #define RLMESH_DEVICE_ERR_CONFIG (-4)
 /* Not running yet, or the stream's key hasn't arrived: nothing was sent. */
 #define RLMESH_DEVICE_ERR_NOT_READY (-5)
-/* A value not in its part's dense layout. */
+/* A value not in its part's packed layout (rlmesh_device_robot_publish). */
 #define RLMESH_DEVICE_ERR_INVALID (-6)
 /* The heap had no room for it now: nothing was sent (counted in
  * rlmesh_device_robot_unsent). */
@@ -63,13 +61,7 @@ typedef struct rlmesh_device_robot_config_t {
   /* The address the host printed, with its key:
    * "{host}:{port}[/{session}]#{secret}.{host key}[/{name}]". */
   const char* address;
-  /* A provisioned board's device key (32 bytes) and stored record, with address
-   * NULL. */
-  const uint8_t* device_key;
-  const uint8_t* record;
-  size_t record_len;
-  /* Name for an address (NULL takes the address's); provisioned boards use the
-   * stored record's name, ignoring this field. */
+  /* This robot's name (NULL takes the address's). */
   const char* name;
   /* The robot's map, as authored JSON. */
   const char* robot_json;
@@ -84,8 +76,7 @@ typedef struct rlmesh_device_robot_config_t {
 #define RLMESH_DEVICE_TOKEN 2
 #define RLMESH_DEVICE_QUERY 3
 #define RLMESH_DEVICE_PUBLISH 4
-/* Drop every subscription and token: the robot moves to another session (the
- * lobby, or a run) on the same host. */
+/* Drop every subscription and token: the robot starts over. */
 #define RLMESH_DEVICE_RESET 5
 /* Close every session to the host, however healthy it looks: replies stopped. */
 #define RLMESH_DEVICE_RECONNECT 6
@@ -129,10 +120,9 @@ typedef struct rlmesh_device_action_t {
 
 typedef struct rlmesh_device_robot_status_t {
   /* 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running,
-   * 5 waiting to retry, 6 waiting in the lobby for a run, 7 stopped (another
-   * process of this device took its name). */
+   * 5 waiting to retry. */
   uint8_t phase;
-  /* Why it last started over: 0 never, 1 no reply (none its signed state), 2 the
+  /* Why it last started over: 0 not since it last joined, 1 no reply (none its signed state), 2 the
    * handshake failed (another host's key), 3 refused (refused_status, the proto's
    * CtlStatus number), 4 the host lost, 5 internal. */
   uint8_t fault;
@@ -149,14 +139,6 @@ typedef struct rlmesh_device_robot_status_t {
   uint64_t chunks_accepted;
   /* The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal. */
   uint8_t estop;
-  /* Whether it is in a run it joined from the lobby. */
-  uint8_t in_run;
-  /* Every home address failed in a row: look for the home (mDNS, TXT id ==
-   * rlmesh_device_robot_home_id) and give it rlmesh_device_robot_add_home. */
-  uint8_t home_unreachable;
-  /* Why it last left a run: 0 never, 1 the run closed, 2 the run lost it, 3
-   * superseded (it stopped). */
-  uint8_t left;
   /* Why the edges last refused a chunk, this attach: 0 none, or a code
    * rlmesh_device_refusal_name names. */
   uint8_t last_refusal;
@@ -188,7 +170,8 @@ typedef struct rlmesh_device_tick_t {
   uint8_t handover;
   uint8_t handover_from;
   uint8_t handover_to;
-  /* The action, in the part's dense command layout. */
+  /* The action: the command's fields one after another, each starting at a
+   * multiple of 8 bytes, ending at the last field. One float is 4 bytes. */
   const uint8_t* value;
   size_t value_len;
   /* The declared safe behaviour to run now ("hold", "stop", ...), or NULL. */
@@ -200,16 +183,16 @@ int rlmesh_device_robot_new(const rlmesh_device_robot_config_t* config,
                             rlmesh_device_robot_t** out);
 /* Frees a robot; NULL is a no-op. */
 void rlmesh_device_robot_free(rlmesh_device_robot_t* robot);
+/* Why rlmesh_device_robot_new refuses config, as text into out (cut to len bytes,
+ * NUL included): empty when it does not. */
+void rlmesh_device_config_error(const rlmesh_device_robot_config_t* config, char* out, size_t len);
+/* Why the robot last started over, as text into out (cut to len bytes, NUL
+ * included): empty when it has not since it last joined. A refusal carries the host's own words,
+ * which name both builds when they speak different wire revisions. */
+void rlmesh_device_robot_fault(const rlmesh_device_robot_t* robot, char* out, size_t len);
 /* The host to connect to (owned by the robot), and in *port its port, which
  * every class dials. */
 const char* rlmesh_device_robot_host(const rlmesh_device_robot_t* robot, uint16_t* port);
-/* The home's host id ("rlm-…", owned by the robot), empty when not known: what
- * an mDNS answer's TXT id must equal. */
-const char* rlmesh_device_robot_home_id(const rlmesh_device_robot_t* robot);
-/* Another base address of the home ("host:port"), found by mDNS: tried next, at
- * once. */
-int rlmesh_device_robot_add_home(rlmesh_device_robot_t* robot, const char* address,
-                                 uint64_t now_us);
 /* The index of the part at path in the robot's map, or -1. */
 int rlmesh_device_robot_part(const rlmesh_device_robot_t* robot, const char* path);
 /* Runs the timers and hands out the next action: 1 with *out written, 0 when
@@ -230,23 +213,11 @@ int rlmesh_device_robot_sample(rlmesh_device_robot_t* robot, uint8_t sub, const 
  * input (a heartbeat, a retry, a query's deadline, a part's next control tick):
  * 0 when that is now, UINT64_MAX when nothing is scheduled. */
 uint64_t rlmesh_device_robot_next_due(const rlmesh_device_robot_t* robot, uint64_t now_us);
-/* A verifier of a robot's signed broadcasts, and a broadcast it verified: a
- * signature check takes longer than a control period on a board, so a transport
- * can run it on another task. */
+/* This robot's view of the session is this subscription. */
 #define RLMESH_DEVICE_SUB_VIEW 0
-/* This robot's view sealed under its own link key, from a host that seals it: a
- * sample for rlmesh_device_robot_sample. */
-#define RLMESH_DEVICE_SUB_VIEW_SEALED 255
 /* Part i's commands (action chunks) are subscription RLMESH_DEVICE_SUB_COMMANDS
  * + i. */
 #define RLMESH_DEVICE_SUB_COMMANDS 5
-/* Whether the transport should still check signed views (1) or drop them
- * unchecked (0). */
-int rlmesh_device_robot_wants_signed_views(const rlmesh_device_robot_t* robot);
-/* Sealed views taken, signed views taken, and views refused, over every attach;
- * any pointer may be NULL. */
-int rlmesh_device_robot_view_counts(const rlmesh_device_robot_t* robot, uint64_t* sealed,
-                                    uint64_t* signed_, uint64_t* refused);
 /* Drop reasons, 1 to RLMESH_DEVICE_DROPPED: what a robot received and dropped,
  * counted, keeping what it held (its last good view). */
 #define RLMESH_DEVICE_DROPPED 6
@@ -257,38 +228,38 @@ const char* rlmesh_device_dropped_name(uint8_t code);
  * views, 1 for replies, 2 for chunks that did not open, 3 for anything else. */
 uint64_t rlmesh_device_robot_dropped(const rlmesh_device_robot_t* robot, uint8_t what,
                                      uint8_t code);
-typedef struct rlmesh_device_checker_t rlmesh_device_checker_t;
-typedef struct rlmesh_device_checked_t rlmesh_device_checked_t;
-/* The verifier for the robot's current link, once per link (free it with
- * _checker_free); NULL when there is no new one. */
-rlmesh_device_checker_t* rlmesh_device_robot_take_checker(rlmesh_device_robot_t* robot);
-void rlmesh_device_checker_free(rlmesh_device_checker_t* checker);
-/* Verifies a signed broadcast received on key (key_len bytes): the verified
- * message, or NULL when it isn't the host's. */
-rlmesh_device_checked_t* rlmesh_device_checker_check(rlmesh_device_checker_t* checker,
-                                                     const char* key, size_t key_len,
-                                                     const uint8_t* data, size_t len);
-void rlmesh_device_checked_free(rlmesh_device_checked_t* checked);
-/* A sample on subscription sub that a checker verified, consumed here. */
-int rlmesh_device_robot_sample_checked(rlmesh_device_robot_t* robot, uint8_t sub,
-                                       rlmesh_device_checked_t* checked, uint64_t now_us);
 /* Latches this robot's e-stop for its own stop (an e-stop pin; reason may be
- * NULL): every part stops at once, with or without a host, and the host is
- * told. */
+ * NULL): every commanded part's next tick is its safe behaviour, with or without
+ * a host, on a board that has never joined one too, and the host is told. */
 int rlmesh_device_robot_estop(rlmesh_device_robot_t* robot, const char* reason, uint64_t now_us);
 /* Clears the e-stop latch, whoever set it: the only way to. Call it only from a
  * local action on the board, with the e-stop released. */
 int rlmesh_device_robot_clear_estop(rlmesh_device_robot_t* robot);
+/* Leaves the session because the sketch asked to: close the transport first. A
+ * part the robot drove answers rlmesh_device_robot_tick with its safe behaviour
+ * from now on; rlmesh_device_robot_next would join again. */
+int rlmesh_device_robot_leave(rlmesh_device_robot_t* robot);
+/* Makes robot take over from before, the robot it replaces on the same motors: a
+ * part before drove runs its safe behaviour first, and a latched e-stop stays
+ * latched. Call it after rlmesh_device_robot_leave(before) and before robot's
+ * first rlmesh_device_robot_next, then free before. */
+int rlmesh_device_robot_follow(rlmesh_device_robot_t* robot, const rlmesh_device_robot_t* before);
 /* One control tick of part's command group: 1 with *out written when there is
  * something to do (an action, a safe behaviour, a handover), 0 when there is
- * nothing, RLMESH_DEVICE_ERR_NOT_READY before the robot runs or for a part that
- * takes no commands. */
+ * nothing. Call it at the part's control rate whether or not the robot runs:
+ * - once a part has applied a command, losing the host answers with its safe
+ *   behaviour until the robot joins again, and the first tick after that is the
+ *   safe behaviour too, before any new command;
+ * - a latched e-stop answers with the safe behaviour in every state.
+ * RLMESH_DEVICE_ERR_NOT_READY is for a part that takes no commands, or one
+ * nothing has driven yet while the robot isn't running. */
 int rlmesh_device_robot_tick(rlmesh_device_robot_t* robot, uint8_t part, uint64_t now_us,
                              rlmesh_device_tick_t* out);
 /* The robot finished the handover of part's group: it may dispatch again. */
 int rlmesh_device_robot_handover_done(rlmesh_device_robot_t* robot, uint8_t part);
-/* Publishes a sample of part: value in its dense layout, captured at capture_us
- * (this board's clock). */
+/* Publishes a sample of part, captured at capture_us (this board's clock): value
+ * is its fields one after another, each starting at a multiple of 8 bytes. The
+ * wire's padding after the last field may be there or not. */
 int rlmesh_device_robot_publish(rlmesh_device_robot_t* robot, uint8_t part, uint64_t capture_us,
                                 const uint8_t* value, size_t len, uint64_t now_us);
 int rlmesh_device_robot_status(const rlmesh_device_robot_t* robot,
@@ -298,8 +269,6 @@ int rlmesh_device_robot_status(const rlmesh_device_robot_t* robot,
 #define RLMESH_DEVICE_REFUSALS 17
 /* The name of a refusal's code ("stale_token"), static, or NULL for any other. */
 const char* rlmesh_device_refusal_name(uint8_t code);
-/* Chunks refused this attach for the refusal code; 0 for any other. */
-uint64_t rlmesh_device_robot_refusals(const rlmesh_device_robot_t* robot, uint8_t code);
 /* Chunks refused for the refusal code over every attach, this one included;
  * code 0 counts every reason. */
 uint64_t rlmesh_device_robot_refusals_total(const rlmesh_device_robot_t* robot, uint8_t code);
@@ -400,36 +369,6 @@ typedef struct rlmesh_device_datagram_stats_t {
  * take it). */
 int rlmesh_device_robot_datagram_stats(const rlmesh_device_robot_t* robot,
                                        rlmesh_device_datagram_stats_t* out);
-
-/* USB provisioning: the board keeps a device key it makes on first boot (32
- * random bytes from a cryptographic RNG) and the record the daemon sends; the
- * responder answers the daemon over the serial port. */
-typedef struct rlmesh_device_provision rlmesh_device_provision_t;
-
-#define RLMESH_DEVICE_PROVISION_NONE 0
-/* Write *data to the serial port. */
-#define RLMESH_DEVICE_PROVISION_REPLY 1
-/* Store *data as the record (one atomic write), then call
- * rlmesh_device_provision_stored. */
-#define RLMESH_DEVICE_PROVISION_STORE 2
-
-/* The public key of a device key: what the daemon enrolls. */
-int rlmesh_device_key_public(const uint8_t* device_key, uint8_t* public_key);
-/* Whether record (len bytes) is a valid provisioning record: 1 or 0. */
-int rlmesh_device_record_valid(const uint8_t* record, size_t len);
-/* A responder with device_key (32 bytes), holding record (NULL or 0 when not
- * provisioned). */
-int rlmesh_device_provision_new(const uint8_t* device_key, uint8_t arch, const uint8_t* record,
-                                size_t record_len, rlmesh_device_provision_t** out);
-void rlmesh_device_provision_free(rlmesh_device_provision_t* p);
-/* One byte from the serial port: RLMESH_DEVICE_PROVISION_NONE, or _REPLY /
- * _STORE with *data and *len set (valid until the next call on p). */
-int rlmesh_device_provision_push(rlmesh_device_provision_t* p, uint8_t byte, const uint8_t** data,
-                                 size_t* len);
-/* The record from _STORE was stored (ok non-zero) or not: *data and *len are
- * the reply to write. */
-int rlmesh_device_provision_stored(rlmesh_device_provision_t* p, int ok, const uint8_t** data,
-                                   size_t* len);
 
 #ifdef __cplusplus
 }

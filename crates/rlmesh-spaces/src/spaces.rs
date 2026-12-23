@@ -8,6 +8,7 @@ pub use crate::{SpaceKind, SpaceSpec, SpaceType};
 pub use composite::{DictSpaceBuilder, TupleSpaceBuilder};
 pub use fundamental::{
     BoxSpaceBuilder, DiscreteBuilder, MultiBinaryBuilder, MultiDiscreteBuilder, TextBuilder,
+    multi_binary_bits,
 };
 pub use space::validate_space;
 pub(crate) use space::validate_space_at;

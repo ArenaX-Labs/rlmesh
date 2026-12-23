@@ -8,7 +8,7 @@
         ],
         [
           0,
-          1
+          7
         ],
         [
           0
@@ -31,14 +31,8 @@
       2,
       1,
       2,
-      1,
-      1,
       1
     ]
-  },
-  "prefetching_whole_batch_tripwire": {
-    "one_lane": 0,
-    "two_lanes": 1
   },
   "replay": {
     "actions_received": 6,

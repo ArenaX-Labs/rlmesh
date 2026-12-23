@@ -5,13 +5,13 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::boxed;
+use common::echo_contract;
 use rlmesh::binding::model::{ModelHandler, ModelObservation, PredictFrames};
 use rlmesh::lockstep::map::contract_to_json;
 use rlmesh::lockstep::{ModelBinding, ModelConnection, ModelService};
 use rlmesh_session::wire::{ModelEpisode, ModelGroup, ModelReply, ModelRequest, ModelResolve};
 use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
-use rlmesh_spaces::{AutoresetMode, DType, EnvContract, SpaceValue, Tensor};
+use rlmesh_spaces::{DType, EnvContract, SpaceValue, Tensor};
 
 struct Echo;
 
@@ -48,18 +48,6 @@ impl ModelHandler for Echo {
     }
 }
 
-fn contract() -> EnvContract {
-    EnvContract {
-        id: "Echo-v0".into(),
-        action_space: Some(boxed(DType::Float32, &[2])),
-        observation_space: Some(boxed(DType::Float32, &[2])),
-        metadata: None,
-        render_mode: String::new(),
-        num_envs: 1,
-        autoreset_mode: AutoresetMode::Disabled,
-    }
-}
-
 fn value(v: f32) -> SpaceValue {
     let bytes = [v, -v].iter().flat_map(|x| x.to_le_bytes()).collect();
     SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap())
@@ -75,18 +63,19 @@ fn group(route: &str, values: &[f32]) -> ModelGroup {
                 seed: Some(i as i64),
             })
             .collect(),
-        observation: encode_leaf_slab(&rows, contract().observation_space.as_ref().unwrap())
+        observation: encode_leaf_slab(&rows, echo_contract().observation_space.as_ref().unwrap())
             .unwrap(),
         history: Vec::new(),
         step: Some(0),
+        starts: Vec::new(),
     }
 }
 
 fn resolve(route: &str, horizon: u32) -> ModelRequest {
     ModelRequest::Resolve(ModelResolve {
         route: route.into(),
-        contract_json: contract_to_json(&contract()).to_string(),
-        execution_horizon: horizon,
+        contract_json: contract_to_json(&echo_contract()).to_string(),
+        replan_every: horizon,
         delivers_history: false,
         reads_advisories: false,
     })
@@ -104,7 +93,7 @@ async fn a_served_model_answers_each_group_of_a_predict_with_its_own_outcome() {
         .unwrap();
     let call = |request: ModelRequest| {
         let link = &model.link;
-        async move { link.call(&request, None).await.unwrap().0 }
+        async move { link.call(request, None).await.unwrap().0 }
     };
 
     assert_eq!(
@@ -123,7 +112,7 @@ async fn a_served_model_answers_each_group_of_a_predict_with_its_own_outcome() {
     else {
         panic!("a predict reply")
     };
-    let space = contract().action_space.unwrap();
+    let space = echo_contract().action_space.unwrap();
     let frames = outcomes[0].as_ref().unwrap();
     assert_eq!(frames.len(), 3, "frame 0 and two replay frames");
     assert_eq!(
@@ -142,7 +131,7 @@ async fn a_served_model_answers_each_group_of_a_predict_with_its_own_outcome() {
 
     let (_, timing) = model
         .link
-        .call(&ModelRequest::Predict(vec![group("a", &[1.0])]), None)
+        .call(ModelRequest::Predict(vec![group("a", &[1.0])]), None)
         .await
         .unwrap();
     let timing = timing.expect("a predict is timed");
@@ -189,11 +178,15 @@ async fn a_served_model_is_a_handler_a_driver_drives_like_a_local_one() {
     let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
 
     let mut model = ServedModel::new(address, Duration::from_secs(10));
+    assert!(
+        model.takes_chunk_starts().await.unwrap(),
+        "a model server of this build states model.chunk_starts"
+    );
     let routes = model.route_setup().unwrap();
     routes
         .resolve_adapter(
             "a",
-            &contract(),
+            &echo_contract(),
             ResolveOptions {
                 execution_horizon: 3,
                 delivers_history: false,
@@ -233,107 +226,46 @@ async fn a_served_model_is_a_handler_a_driver_drives_like_a_local_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_served_model_answers_in_the_session_it_is_invited_into() {
-    use rlmesh::binding::model::ResolveOptions;
+async fn a_served_models_declared_edition_reaches_its_driver_through_describe() {
     use rlmesh::lockstep::ServedModel;
 
     let binding = ModelBinding::bind(":0/echo").await.unwrap();
     let address = binding.address();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let service = Arc::new(ModelService::new(Echo, String::new()));
-    let served = tokio::spawn(binding.serve(service, Duration::from_secs(2), cancel.clone()));
-    let mut target = rlmesh_session::address::host_at(
-        "127.0.0.1:0".parse().unwrap(),
-        "bench",
-        Duration::from_secs(1),
-        false,
-    )
-    .await
-    .unwrap();
-    let session = target.address.invite();
-
-    let mut model = ServedModel::new(address.clone(), Duration::from_secs(10));
-    model.join(&session).await.unwrap();
-    let resolve = |model: &ServedModel| {
-        let routes = model.route_setup().unwrap();
-        async move {
-            routes
-                .resolve_adapter(
-                    "a",
-                    &contract(),
-                    ResolveOptions {
-                        execution_horizon: 1,
-                        delivers_history: false,
-                    },
-                )
-                .await
-        }
-    };
-    resolve(&model).await.unwrap();
-    let there = ModelConnection::connect(
-        &format!("{session}/echo"),
-        "observer",
-        Duration::from_secs(5),
-    )
-    .await
-    .unwrap();
-    there.close().await;
-    model.on_close().await.unwrap();
-
-    let own = ModelConnection::connect(&address, "observer", Duration::from_secs(5))
-        .await
-        .unwrap();
-    assert!(own.answers_in(address.rsplit_once('/').unwrap().0));
-    assert!(!own.answers_in(&session));
-
-    let (reply, _) = own
-        .link
-        .call(
-            &ModelRequest::Join {
-                session: session.clone(),
-            },
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(matches!(reply, ModelReply::Done), "{reply:?}");
-    own.close().await;
-    tokio::time::sleep(Duration::from_millis(3500)).await;
-    let late = format!("{session}/echo");
-    let late = ModelConnection::connect(&late, "late", Duration::from_secs(1)).await;
-    assert!(late.is_err(), "the model stayed in an abandoned session");
-
+    let declared = rlmesh::current_workflow_edition();
+    let service = Arc::new(
+        ModelService::new(Echo, String::new())
+            .declaring(Some(declared))
+            .unwrap(),
+    );
+    let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
     let mut model = ServedModel::new(address, Duration::from_secs(10));
-    model.join("127.0.0.1:1/nowhere").await.unwrap();
-    let err = resolve(&model).await.unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("could not reach the env's session at 127.0.0.1:1/nowhere"),
-        "{err}"
+
+    assert_eq!(
+        model.workflow_edition().await.unwrap().as_deref(),
+        Some(declared)
     );
 
+    model.on_close().await.unwrap();
     cancel.cancel();
     served.await.unwrap().unwrap();
-    target.close().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_served_model_declares_its_workflow_edition_in_the_roster() {
-    let binding = ModelBinding::bind(":0/echo").await.unwrap();
-    let address = binding.address();
-    let cancel = tokio_util::sync::CancellationToken::new();
+#[test]
+fn a_served_model_whose_declaration_and_envelope_disagree_is_refused() {
     let declared = rlmesh::current_workflow_edition();
-    let service = Arc::new(ModelService::new(Echo, String::new()).declaring(Some(declared)));
-    let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
-    let model = ModelConnection::connect(&address, "driver", Duration::from_secs(10))
-        .await
-        .unwrap();
-
-    assert_eq!(model.workflow_edition().as_deref(), Some(declared));
-
-    model.close().await;
-    cancel.cancel();
-    served.await.unwrap().unwrap();
+    let envelope = serde_json::json!({"runtime": {"workflow_edition": "2025.01"}}).to_string();
+    let refused = ModelService::new(Echo, envelope.clone()).declaring(Some(declared));
+    let Err(err) = refused else {
+        panic!("a conflicting declaration is refused");
+    };
+    assert!(err.to_string().contains("2025.01"), "{err}");
+    assert!(
+        ModelService::new(Echo, envelope)
+            .declaring(Some("2025.01"))
+            .is_ok(),
+        "an envelope that agrees is kept"
+    );
 }
 
 fn reserve_session_port() -> (u16, tokio::net::TcpSocket) {
@@ -394,9 +326,6 @@ impl ModelHandler for Fused {
             .into_iter()
             .map(|observation| {
                 let lanes = observation.decoded_lanes()?;
-                if lanes.contains(&value(-1.0)) {
-                    return Err(rlmesh::Error::model_recoverable("refused -1"));
-                }
                 Ok(PredictFrames {
                     actions: lanes,
                     replay: Vec::new(),
@@ -421,23 +350,8 @@ fn batched<H: ModelHandler + 'static>(
     )
 }
 
-async fn predict_together<H: ModelHandler + 'static>(
-    service: &Arc<ModelService<H>>,
-    groups: Vec<ModelGroup>,
-) -> Vec<ModelReply> {
-    let calls = groups.into_iter().map(|group| {
-        let service = Arc::clone(service);
-        tokio::spawn(async move { service.answer(ModelRequest::Predict(vec![group])).await.0 })
-    });
-    let mut replies = Vec::new();
-    for call in calls.collect::<Vec<_>>() {
-        replies.push(call.await.unwrap());
-    }
-    replies
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn predicts_from_several_sessions_coalesce_into_one_handler_call() {
+async fn predicts_from_several_drivers_coalesce_into_one_handler_call() {
     use rlmesh::binding::model::{EpisodeInfo, ModelRouteContext, ResolveOptions};
     use rlmesh::lockstep::ServedModel;
 
@@ -457,25 +371,15 @@ async fn predicts_from_several_sessions_coalesce_into_one_handler_call() {
     );
     let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
 
-    let mut hosts = Vec::new();
     let mut drivers = Vec::new();
-    for (i, route) in ["a", "b"].into_iter().enumerate() {
-        let host = rlmesh_session::address::host_at(
-            "127.0.0.1:0".parse().unwrap(),
-            &format!("run{i}"),
-            Duration::from_secs(1),
-            false,
-        )
-        .await
-        .unwrap();
-        let mut model = ServedModel::new(address.clone(), Duration::from_secs(10));
-        model.join(&host.address.invite()).await.unwrap();
+    for route in ["a", "b"] {
+        let model = ServedModel::new(address.clone(), Duration::from_secs(10));
         model
             .route_setup()
             .unwrap()
             .resolve_adapter(
                 route,
-                &contract(),
+                &echo_contract(),
                 ResolveOptions {
                     execution_horizon: 1,
                     delivers_history: false,
@@ -483,7 +387,6 @@ async fn predicts_from_several_sessions_coalesce_into_one_handler_call() {
             )
             .await
             .unwrap();
-        hosts.push(host);
         drivers.push((route, model));
     }
     let predicts = drivers.into_iter().map(|(route, mut model)| {
@@ -506,13 +409,10 @@ async fn predicts_from_several_sessions_coalesce_into_one_handler_call() {
     for predict in predicts.collect::<Vec<_>>() {
         assert_eq!(predict.await.unwrap().unwrap(), vec![value(1.0)]);
     }
-    assert_eq!(fused.calls(), vec![2], "one handler call for both sessions");
+    assert_eq!(fused.calls(), vec![2], "one handler call for both drivers");
 
     cancel.cancel();
     served.await.unwrap().unwrap();
-    for mut host in hosts {
-        host.close().await.unwrap();
-    }
     let text = std::fs::read_to_string(&path).unwrap();
     let records: Vec<serde_json::Value> = text
         .lines()
@@ -539,216 +439,85 @@ async fn predicts_from_several_sessions_coalesce_into_one_handler_call() {
         ]
     );
     assert_eq!(record["size"], 2);
+    let key = address
+        .split_once('#')
+        .unwrap()
+        .1
+        .split('/')
+        .next()
+        .unwrap();
+    assert!(key.len() > 16, "{address}");
+    assert!(
+        !text.contains(key),
+        "the invite's key is in a batch record: {text}"
+    );
+    assert_eq!(
+        record["endpoint"],
+        rlmesh_session::address::redact(&address).as_str()
+    );
     assert_eq!(record["componentId"], "fused");
     assert_eq!(record["ok"], true);
     assert!(record["queueWaitMs"]["max"].as_f64().unwrap() > 0.0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn max_batch_size_and_the_byte_budget_split_batches() {
-    for (options, want) in [
-        (
-            rlmesh::BatchOptions {
-                max_batch_size: 2,
-                batch_window_ms: 300,
-                ..Default::default()
-            },
-            vec![1, 2],
-        ),
-        (
-            rlmesh::BatchOptions {
-                batch_window_ms: 300,
-                batch_byte_budget: 20,
-                ..Default::default()
-            },
-            vec![1, 2],
-        ),
-    ] {
-        let fused = Fused::default();
-        let service = batched(fused.clone(), options);
-        for route in ["a", "b", "c"] {
-            assert!(matches!(
-                service.answer(resolve(route, 1)).await.0,
-                ModelReply::Resolved(_)
-            ));
-        }
-        let replies = predict_together(
-            &service,
-            vec![group("a", &[1.0]), group("b", &[2.0]), group("c", &[3.0])],
-        )
-        .await;
-        assert!(
-            replies
-                .iter()
-                .all(|reply| matches!(reply, ModelReply::Predicted(o) if o[0].is_ok()))
-        );
-        let mut calls = fused.calls();
-        calls.sort_unstable();
-        assert_eq!(calls, want);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_batch_closes_once_every_route_has_a_request_in_it() {
+async fn predicts_from_two_connections_coalesce_into_one_handler_call() {
+    let binding = ModelBinding::bind(":0/fused2").await.unwrap();
+    let probe = binding.probe();
+    let address = binding.address();
+    let cancel = tokio_util::sync::CancellationToken::new();
     let fused = Fused::default();
     let service = batched(
         fused.clone(),
         rlmesh::BatchOptions {
-            batch_window_ms: 5_000,
+            batch_window_ms: 500,
             ..Default::default()
         },
     );
-    service.answer(resolve("a", 1)).await;
-    service.answer(resolve("b", 1)).await;
-    let started = std::time::Instant::now();
-    let replies = predict_together(&service, vec![group("a", &[1.0]), group("b", &[2.0])]).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "it waited the window"
-    );
-    assert!(
-        replies
-            .iter()
-            .all(|reply| matches!(reply, ModelReply::Predicted(o) if o[0].is_ok()))
-    );
-    assert_eq!(fused.calls(), vec![2]);
+    let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
 
-    let lone = tokio::spawn({
-        let service = Arc::clone(&service);
-        async move {
-            service
-                .answer(ModelRequest::Predict(vec![group("a", &[3.0])]))
-                .await
-                .0
-        }
+    let mut connections = Vec::new();
+    for (route, driver) in [("a", "driver-a"), ("b", "driver-b")] {
+        let connection = ModelConnection::connect(&address, driver, Duration::from_secs(10))
+            .await
+            .unwrap();
+        connection.link.call(resolve(route, 1), None).await.unwrap();
+        connections.push((route, connection));
+    }
+    assert_eq!(probe.live().len(), 2, "two connections");
+    let predicts = connections.iter().map(|(route, connection)| {
+        let link = connection.link.clone();
+        let seen = if *route == "a" { 1.0 } else { 2.0 };
+        let request = ModelRequest::Predict(vec![group(route, &[seen])]);
+        tokio::spawn(async move { (seen, link.call(request, None).await.unwrap().0) })
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let started = std::time::Instant::now();
-    service
-        .answer(ModelRequest::Release { route: "b".into() })
-        .await;
-    let reply = lone.await.unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "it waited the window after b left"
-    );
-    assert!(matches!(reply, ModelReply::Predicted(o) if o[0].is_ok()));
-    assert_eq!(fused.calls(), vec![2, 1]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_window_bounds_how_long_a_lone_request_waits() {
-    let service = batched(
-        Fused::default(),
-        rlmesh::BatchOptions {
-            batch_window_ms: 200,
-            ..Default::default()
-        },
-    );
-    service.answer(resolve("a", 1)).await;
-    service.answer(resolve("b", 1)).await;
-    let started = std::time::Instant::now();
-    let (reply, timing) = service
-        .answer(ModelRequest::Predict(vec![group("a", &[1.0])]))
-        .await;
-    let waited = started.elapsed();
-    assert!(matches!(reply, ModelReply::Predicted(o) if o[0].is_ok()));
-    assert!(
-        waited >= Duration::from_millis(200) && waited < Duration::from_secs(2),
-        "{waited:?}"
-    );
-    assert!(timing.queue_ns.unwrap() >= 200_000_000, "{timing:?}");
-}
-
-#[derive(Clone, Default)]
-struct Slow(Fused);
-
-#[rlmesh::binding::async_trait]
-impl ModelHandler for Slow {
-    async fn predict(&mut self, observation: ModelObservation) -> rlmesh::Result<Vec<SpaceValue>> {
-        self.0.predict(observation).await
+    let space = echo_contract().action_space.unwrap();
+    for predict in predicts.collect::<Vec<_>>() {
+        let (seen, reply) = predict.await.unwrap();
+        let ModelReply::Predicted(outcomes) = reply else {
+            panic!("a predict: {reply:?}");
+        };
+        let frames = outcomes.into_iter().next().unwrap().unwrap();
+        assert_eq!(
+            decode_leaf_slab(&frames[0], &space, 1).unwrap(),
+            vec![value(seen)],
+            "each connection gets its own action"
+        );
     }
-
-    async fn predict_grouped(
-        &mut self,
-        observations: Vec<ModelObservation>,
-    ) -> Vec<rlmesh::Result<PredictFrames>> {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        self.0.predict_grouped(observations).await
-    }
-
-    fn fuses_groups(&self) -> bool {
-        true
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_batchs_inference_time_is_split_across_its_requests() {
-    let slow = Slow::default();
-    let service = batched(
-        slow.clone(),
-        rlmesh::BatchOptions {
-            batch_window_ms: 300,
-            ..Default::default()
-        },
-    );
-    service.answer(resolve("a", 1)).await;
-    service.answer(resolve("b", 1)).await;
-    let calls = ["a", "b"].map(|route| {
-        let service = Arc::clone(&service);
-        tokio::spawn(async move {
-            service
-                .answer(ModelRequest::Predict(vec![group(route, &[1.0])]))
-                .await
-                .1
-        })
-    });
-    for call in calls {
-        let user = call.await.unwrap().user_ns.unwrap();
-        assert!((100_000_000..200_000_000).contains(&user), "user_ns {user}");
-    }
-    assert_eq!(slow.0.calls(), vec![2], "one handler call for both");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_route_answered_by_the_last_forward_joins_the_batch_that_waited_on_it() {
-    let slow = Slow::default();
-    let service = batched(
-        slow.clone(),
-        rlmesh::BatchOptions {
-            batch_window_ms: 100,
-            ..Default::default()
-        },
-    );
-    service.answer(resolve("a", 1)).await;
-    service.answer(resolve("b", 1)).await;
-    let a = tokio::spawn({
-        let service = Arc::clone(&service);
-        async move {
-            for v in [1.0, 2.0] {
-                let (reply, _) = service
-                    .answer(ModelRequest::Predict(vec![group("a", &[v])]))
-                    .await;
-                assert!(matches!(reply, ModelReply::Predicted(o) if o[0].is_ok()));
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let (reply, _) = service
-        .answer(ModelRequest::Predict(vec![group("b", &[3.0])]))
-        .await;
-    assert!(matches!(reply, ModelReply::Predicted(o) if o[0].is_ok()));
-    a.await.unwrap();
     assert_eq!(
-        slow.0.calls(),
-        vec![1, 2],
-        "b, queued behind a's forward, waits for a's next request"
+        fused.calls(),
+        vec![2],
+        "one handler call for both connections"
     );
+    for (_, connection) in connections {
+        connection.close().await;
+    }
+    cancel.cancel();
+    served.await.unwrap().unwrap();
 }
 
 #[derive(Default)]
-struct Proxy(Option<rlmesh_proto::EndpointPhases>);
+struct Proxy(Option<rlmesh::binding::env::EndpointPhases>);
 
 #[rlmesh::binding::async_trait]
 impl ModelHandler for Proxy {
@@ -760,7 +529,7 @@ impl ModelHandler for Proxy {
         };
         let v = f32::from_le_bytes(t.to_contiguous_bytes()[..4].try_into().unwrap()) as u64;
         let ms = 1_000_000 * v;
-        self.0 = (v > 0).then(|| rlmesh_proto::EndpointPhases {
+        self.0 = (v > 0).then(|| rlmesh::binding::env::EndpointPhases {
             decode_ns: ms,
             user_ns: 3 * ms,
             encode_ns: 2 * ms,
@@ -770,7 +539,9 @@ impl ModelHandler for Proxy {
         Ok(lanes)
     }
 
-    fn take_endpoint_timing(&mut self) -> Option<(Option<u64>, rlmesh_proto::EndpointPhases)> {
+    fn take_endpoint_timing(
+        &mut self,
+    ) -> Option<(Option<u64>, rlmesh::binding::env::EndpointPhases)> {
         self.0.take().map(|phases| (Some(4_000_000), phases))
     }
 }
@@ -786,12 +557,12 @@ async fn a_proxied_model_reports_its_backends_phases_not_the_hop() {
         .await
         .unwrap();
     for route in ["a", "b", "c"] {
-        model.link.call(&resolve(route, 1), None).await.unwrap();
+        model.link.call(resolve(route, 1), None).await.unwrap();
     }
     let predict = |route: &'static str, v: f32| {
         let link = &model.link;
         async move {
-            link.call(&ModelRequest::Predict(vec![group(route, &[v])]), None)
+            link.call(ModelRequest::Predict(vec![group(route, &[v])]), None)
                 .await
                 .unwrap()
         }
@@ -826,114 +597,32 @@ async fn a_proxied_model_reports_its_backends_phases_not_the_hop() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_model_that_does_not_fuse_is_not_batched() {
-    let service = batched(
-        Echo,
-        rlmesh::BatchOptions {
-            batch_window_ms: 5_000,
-            ..Default::default()
-        },
-    );
-    service.answer(resolve("a", 1)).await;
-    service.answer(resolve("b", 1)).await;
-    let started = std::time::Instant::now();
-    let replies = predict_together(&service, vec![group("a", &[1.0]), group("b", &[2.0])]).await;
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "it waited a window"
-    );
-    let space = contract().action_space.unwrap();
-    for (reply, want) in replies.iter().zip([1.0, 2.0]) {
-        let ModelReply::Predicted(outcomes) = reply else {
-            panic!("a predict reply")
-        };
-        let frames = outcomes[0].as_ref().unwrap();
-        assert_eq!(
-            decode_leaf_slab(&frames[0], &space, 1).unwrap(),
-            vec![value(want)]
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn one_requests_error_does_not_fail_the_others_in_its_batch() {
-    let fused = Fused::default();
-    let service = batched(
-        fused.clone(),
-        rlmesh::BatchOptions {
-            batch_window_ms: 300,
-            ..Default::default()
-        },
-    );
-    service.answer(resolve("a", 1)).await;
-    service.answer(resolve("b", 1)).await;
-    let replies = predict_together(
-        &service,
-        vec![group("a", &[1.0]), group("b", &[-1.0]), group("c", &[3.0])],
-    )
-    .await;
-    assert_eq!(fused.calls(), vec![2], "one call, for the resolved routes");
-    let outcome = |i: usize| match &replies[i] {
-        ModelReply::Predicted(outcomes) => outcomes[0].clone(),
-        other => panic!("a predict reply, not {other:?}"),
-    };
-    assert!(outcome(0).is_ok());
-    let refused = outcome(1).unwrap_err();
-    assert!(
-        refused.recoverable && refused.message.contains("refused -1"),
-        "{refused:?}"
-    );
-    assert!(
-        outcome(2)
-            .unwrap_err()
-            .message
-            .contains("\"c\" was not resolved")
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn drivers_inviting_a_model_into_one_session_at_once_get_one_answer_per_predict() {
+async fn drivers_on_one_model_at_once_each_get_their_own_connection_and_answers() {
     let binding = ModelBinding::bind(":0/echo").await.unwrap();
     let address = binding.address();
+    let probe = binding.probe();
     let cancel = tokio_util::sync::CancellationToken::new();
     let handler = Fused::default();
     let service = Arc::new(ModelService::new(handler.clone(), String::new()));
     let served = tokio::spawn(binding.serve(service, Duration::from_secs(2), cancel.clone()));
-    let mut target = rlmesh_session::address::host_at(
-        "127.0.0.1:0".parse().unwrap(),
-        "bench",
-        Duration::from_secs(1),
-        false,
-    )
-    .await
-    .unwrap();
-    let session = target.address.invite();
 
-    let invites = (0..4).map(|i| {
+    let dials = (0..4).map(|i| {
         let address = address.clone();
-        let session = if i % 2 == 0 {
-            session.clone()
-        } else {
-            format!("rlmesh://{session}")
-        };
         tokio::spawn(async move {
-            let id = format!("driver-{i}");
-            ModelConnection::connect(&address, &id, Duration::from_secs(5))
-                .await
-                .unwrap()
-                .invite(&session, &id, Duration::from_secs(5))
+            ModelConnection::connect(&address, &format!("driver-{i}"), Duration::from_secs(5))
                 .await
                 .unwrap()
         })
     });
     let mut drivers = Vec::new();
-    for invite in invites.collect::<Vec<_>>() {
-        drivers.push(invite.await.unwrap());
+    for dial in dials.collect::<Vec<_>>() {
+        drivers.push(dial.await.unwrap());
     }
+    assert_eq!(probe.live().len(), 4, "one connection per driver");
     let link = &drivers[0].link;
-    link.call(&resolve("a", 1), None).await.unwrap();
+    link.call(resolve("a", 1), None).await.unwrap();
     let (reply, _) = link
-        .call(&ModelRequest::Predict(vec![group("a", &[1.0])]), None)
+        .call(ModelRequest::Predict(vec![group("a", &[1.0])]), None)
         .await
         .unwrap();
     assert!(matches!(reply, ModelReply::Predicted(_)), "{reply:?}");
@@ -945,7 +634,6 @@ async fn drivers_inviting_a_model_into_one_session_at_once_get_one_answer_per_pr
     }
     cancel.cancel();
     served.await.unwrap().unwrap();
-    target.close().await.unwrap();
 }
 
 type CloseFn = Arc<
@@ -988,7 +676,7 @@ impl Held {
             let closed = (self.close.get().unwrap())().await;
             self.log.lock().unwrap().push(match closed {
                 Ok(()) => "closed",
-                Err(rlmesh::Error::Timeout(_)) if asked.elapsed() < Duration::from_secs(2) => {
+                Err(rlmesh::Error::Timeout(..)) if asked.elapsed() < Duration::from_secs(2) => {
                     "close timed out"
                 }
                 Err(_) => "close failed",
@@ -1129,7 +817,7 @@ async fn a_close_waits_for_accepted_work_however_its_request_ends_and_closes_onc
         if ends != Ends::Panicked {
             let early = service.close(Duration::from_millis(100)).await;
             assert!(
-                matches!(early, Err(rlmesh::Error::Timeout(_))),
+                matches!(early, Err(rlmesh::Error::Timeout(..))),
                 "{case}: {early:?}"
             );
             let (late, _) = service

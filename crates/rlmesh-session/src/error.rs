@@ -25,21 +25,29 @@ pub enum SessionError {
     /// too), so the verb's outcome is unknown.
     #[error("no authenticated reply from the session host; an unauthenticated one said: {0}")]
     Unverified(CtlError),
-    /// The host did not answer in time.
-    #[error("no reply from the session host within {0:?}")]
+    /// The host did not answer: how long the call waited. That is less than
+    /// its time limit when no host was there to answer.
+    #[error("no reply from the session host after {0:.1?}")]
     NoReply(Duration),
-    /// The host did not answer a verb in time, and it stays pending: its
-    /// outcome is unknown until [`Pending::reply`] resolves.
+    /// The host did not answer a verb, and it stays pending: its outcome is
+    /// unknown until [`Pending::reply`] resolves.
     #[error(
-        "no reply from the session host within {timeout:?}: request {} is pending, its outcome unknown",
+        "no reply from the session host after {waited:.1?}: request {} is pending, its outcome unknown",
         .pending.id()
     )]
     Pending {
-        /// How long the call waited.
-        timeout: Duration,
+        /// How long the call waited, as in [`Self::NoReply`].
+        waited: Duration,
         /// The request, still being sent.
         pending: Pending,
     },
+    /// The host let this participant in and was gone before it had joined: how
+    /// long after the last request that showed. Joining again starts over.
+    #[error(
+        "the session ended while joining it, or the link to its host was lost ({0:.1?} after the \
+         last request): join again"
+    )]
+    Ended(Duration),
     /// What listens at an address is no session host: it speaks another
     /// protocol (an RLMesh 0.1 gRPC server, say). Final: retrying cannot
     /// link.
@@ -70,6 +78,12 @@ pub enum SessionError {
     /// The host reached serves other sessions, and never this one.
     #[error("{0}")]
     NotServed(String),
+    /// Another process joined under this robot's name, so this one drives and publishes nothing
+    /// more.
+    #[error(
+        "another process joined as robot {0}: this one drives and publishes nothing more; close it"
+    )]
+    TakenOver(String),
     /// A configuration value is unusable.
     #[error("config: {0}")]
     Config(String),
@@ -86,6 +100,15 @@ pub enum SessionError {
     /// The session (or one of its tasks) has stopped.
     #[error("the session has stopped")]
     Closed,
+    /// This process was forked from one that had opened a session. The
+    /// threads a session runs on do not survive a fork, so a session opened
+    /// here would never come up.
+    #[error(
+        "RLMesh cannot connect from a process forked after its parent opened an RLMesh \
+         connection. The threads a connection runs on do not survive a fork, so start the process \
+         with spawn or forkserver instead"
+    )]
+    Forked,
 }
 
 impl SessionError {

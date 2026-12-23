@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="On macOS, build the universal rlmesh CLI (with the cockpit) into target/macos-cli"
+#MISE description="On macOS, build the universal rlmesh CLI into target/macos-cli"
 #MISE dir="{{ config_root }}"
 
 set -euo pipefail
@@ -8,7 +8,7 @@ set -euo pipefail
 binary=target/macos-cli/rlmesh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 for triple in aarch64-apple-darwin x86_64-apple-darwin; do
-  cargo build -p rlmesh-cli --release --locked --bin rlmesh --features cockpit --target "$triple"
+  cargo build -p rlmesh-cli --release --locked --bin rlmesh --target "$triple"
 done
 mkdir -p target/macos-cli
 rm -f target/macos-cli/*

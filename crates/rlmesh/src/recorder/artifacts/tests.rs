@@ -82,10 +82,10 @@ impl RunHooks for Inverted {
     fn on_run_start(&mut self, context: std::sync::Arc<dyn RunContext>) -> Result<()> {
         self.0.on_run_start(context)
     }
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<()> {
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
         self.0.on_episode_start(episode, seed)
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
         self.0.on_step(event)
     }
     fn on_episode_end(&mut self, result: &crate::EpisodeResult) -> Result<()> {
@@ -165,18 +165,20 @@ fn a_recorded_run_writes_the_managed_episode_layout() {
             episode: 0,
             step: 0,
         },
-        &EnvTags::new(
-            ObsNode::dict([
-                ("agentview", ImageTag::new(IMAGE_PRIMARY).into()),
-                ("eef", StateTag::new(EEF_POS).into()),
-            ]),
-            Action::new([Actuator {
+        &EnvTags {
+            observation: ObsNode::Dict(
+                [
+                    ("agentview".to_owned(), ImageTag::new(IMAGE_PRIMARY).into()),
+                    ("eef".to_owned(), StateTag::new(EEF_POS).into()),
+                ]
+                .into(),
+            ),
+            action: Action::new([Actuator {
                 role: Some(ACTION_GRIPPER.into()),
                 dim: 1,
                 ..Default::default()
             }]),
-        )
-        .unwrap(),
+        },
         Default::default(),
     )
     .unwrap();
@@ -446,13 +448,21 @@ impl crate::VectorEnv for Staggered {
                 terminated[lane] = self.ended[lane];
             }
         }
-        Ok((
-            lanes(2),
-            vec![1.; 2],
-            terminated,
-            vec![false; 2],
-            InfoDict::new(),
-        ))
+        let counted = |count: &u32| Value::Int(i64::from(*count));
+        let mut info = InfoDict::new();
+        info.insert(
+            "tick",
+            Value::List(self.counts.iter().map(counted).collect()),
+        );
+        info.insert(
+            "lost",
+            Value::List(vec![Value::Bool(true), Value::Bool(false)]),
+        );
+        info.insert(
+            "_lost",
+            Value::List(vec![Value::Bool(true), Value::Bool(false)]),
+        );
+        Ok((lanes(2), vec![1.; 2], terminated, vec![false; 2], info))
     }
     fn metadata(&self) -> Option<crate::Metadata> {
         let mut metadata = crate::Metadata::new();
@@ -466,10 +476,12 @@ fn lanes(count: usize) -> Value {
 }
 
 #[test]
-fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
+fn a_next_step_autoreset_roll_is_not_a_trajectory_row_and_hides_no_other_lane_s_info() {
     let mut recorder = Recorder::new(RecorderOptions::default()).unwrap();
-    let record: RecordSpec =
-        serde_json::from_value(json!({"trajectory": {"action": "raw", "obs": "raw"}})).unwrap();
+    let record: RecordSpec = serde_json::from_value(
+        json!({"trajectory": {"action": "raw", "obs": "raw", "info": true}}),
+    )
+    .unwrap();
     let mut capture = recorder
         .capture(
             "policy",
@@ -519,6 +531,7 @@ fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
         .unwrap();
         let mut steps: Vec<i64> = Vec::new();
         let mut finals: Vec<bool> = Vec::new();
+        let mut infos: Vec<Json> = Vec::new();
         for batch in reader {
             let batch = batch.unwrap();
             steps.extend(
@@ -531,6 +544,15 @@ fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
                     .values()
                     .iter(),
             );
+            let info = batch.column_by_name("info").unwrap();
+            let info = info
+                .as_any()
+                .downcast_ref::<arrow_array::StringArray>()
+                .unwrap();
+            infos.extend(
+                info.iter()
+                    .map(|row| serde_json::from_str(row.unwrap()).unwrap()),
+            );
             let column = batch.column_by_name("final_obs").unwrap();
             finals.extend((0..column.len()).map(|row| column.is_valid(row)));
         }
@@ -540,7 +562,13 @@ fn a_next_step_autoreset_roll_is_not_a_trajectory_row() {
             finals, last,
             "only an episode's last row has its final observation"
         );
-        rows.insert((episode["envIndex"].as_i64().unwrap(), steps));
+        let lane = episode["envIndex"].as_i64().unwrap();
+        let own = |&step: &i64| match lane {
+            0 => json!({"tick": step, "lost": true}),
+            _ => json!({"tick": step}),
+        };
+        assert_eq!(infos, steps.iter().map(own).collect::<Vec<_>>());
+        rows.insert((lane, steps));
     }
     assert_eq!(
         rows,
@@ -652,4 +680,147 @@ fn episodes_of_a_lane_endpoint_record_their_own_lane() {
         episode_rows(&bundle.join("workloads/c0001/attempts/a001")),
         [(0, 4), (0, 4), (1, 4), (1, 4)]
     );
+}
+
+struct Ending(Box<dyn RunHooks>);
+impl RunHooks for Ending {
+    fn on_run_start(&mut self, context: std::sync::Arc<dyn RunContext>) -> Result<()> {
+        self.0.on_run_start(context)
+    }
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
+        self.0.on_episode_start(episode, seed)
+    }
+    fn on_step(&mut self, event: &StepEvent) -> Result<crate::Flow> {
+        self.0.on_step(event)?;
+        Ok(match (event.episode, event.step) {
+            (0, 1) => crate::Flow::end_episode("unsafe"),
+            (1, 0) => crate::Flow::stop("enough"),
+            _ => crate::Flow::Continue,
+        })
+    }
+    fn on_episode_end(&mut self, result: &crate::EpisodeResult) -> Result<()> {
+        self.0.on_episode_end(result)
+    }
+    fn on_run_end(&mut self, result: &RunResult) -> Result<()> {
+        self.0.on_run_end(result)
+    }
+    fn artifacts(&mut self) -> Option<super::ArtifactTap> {
+        self.0.artifacts()
+    }
+}
+
+#[test]
+fn a_bundle_keeps_the_reasons_a_hook_ended_episodes_and_stopped_the_run() {
+    let mut recorder = Recorder::new(RecorderOptions::default()).unwrap();
+    let record: RecordSpec =
+        serde_json::from_value(json!({"trajectory": {"action": "raw"}})).unwrap();
+    let capture = recorder
+        .capture(
+            "policy",
+            "scene",
+            RecorderCaptureOptions {
+                record: Some(record),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut hooks = Ending(capture);
+    let model = Model::new(
+        |_: Value| Ok(Value::List(vec![Value::Float(0.)])),
+        ModelOptions {
+            spec: Some(crate::NO_ADAPTER),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut env = Scene {
+        episode: 0,
+        step: 0,
+    };
+    model
+        .run(
+            &mut env,
+            RunOptions {
+                episodes: Some(3),
+                hooks: Some(&mut hooks),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let bundle = recorder
+        .export_(out.path().join("bundle"), RecorderExportOptions::default())
+        .unwrap();
+    let mut reasons: Vec<_> =
+        std::fs::read_dir(bundle.join("workloads/c0001/attempts/a001/episodes"))
+            .unwrap()
+            .map(|dir| {
+                let episode = read_json(&dir.unwrap().path().join("episode.json"));
+                (
+                    episode["episodeIndex"].as_i64().unwrap(),
+                    episode.get("endReason").cloned(),
+                )
+            })
+            .collect();
+    reasons.sort_by_key(|(index, _)| *index);
+    assert_eq!(
+        reasons,
+        [(1, Some(json!("unsafe"))), (2, Some(json!("enough")))]
+    );
+    let loaded = RunResult::load(&bundle).unwrap();
+    let ends: Vec<_> = loaded
+        .episodes
+        .iter()
+        .map(|e| (e.steps, e.end_reason.as_deref()))
+        .collect();
+    assert_eq!(ends, [(2, Some("unsafe")), (1, Some("enough"))]);
+    assert_eq!(loaded.stop_reason.as_deref(), Some("enough"));
+}
+
+#[test]
+fn a_later_envs_camera_keeps_its_name_and_is_turned_upright() {
+    let scene = Scene {
+        episode: 0,
+        step: 0,
+    };
+    let camera = |later: fn(&mut Json)| {
+        let mut tags = json!({
+            "observation": {
+                "agentview": {"type": "image", "role": "image/primary", "upside_down": true},
+            },
+            "action": {"components": [{"role": "action/gripper", "dim": 1}]},
+        });
+        later(&mut tags);
+        let mut metadata = crate::Metadata::new();
+        metadata.insert(EnvTags::KEY, crate::specs::json_to_value(tags));
+        let contract = crate::specs::EnvContract::new(
+            "Later-v0".into(),
+            scene.observation_space().spec().clone(),
+            scene.action_space().spec().clone(),
+            None,
+            1,
+            Some(metadata),
+            rlmesh_spaces::AutoresetMode::Disabled,
+        );
+        let spec = VideoRecordSpec {
+            raw: vec!["primary".into()],
+            ..Default::default()
+        };
+        super::video::Video::resolve(&spec, Default::default(), &contract.to_wire().unwrap())
+            .unwrap()
+            .cameras
+            .into_iter()
+            .map(|(_, camera)| (camera.name, camera.upside_down))
+            .collect::<Vec<_>>()
+    };
+    let today = camera(|_| {});
+    assert_eq!(today, [("primary".to_string(), true)]);
+    for later in [
+        (|tags| tags["later"] = json!(1)) as fn(&mut Json),
+        |tags| tags["action"]["later"] = json!(1),
+        |tags| tags["observation"]["agentview"]["later"] = json!(1),
+        |tags| tags["observation"]["x-note"] = json!({"type": "pinhole"}),
+    ] {
+        assert_eq!(camera(later), today);
+    }
 }

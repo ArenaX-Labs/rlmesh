@@ -49,6 +49,9 @@ where
     ) -> Result<RuntimeReport, RuntimeError> {
         self.cancellation_reason = reason.into();
         self.spec.validate().map_err(RuntimeError::InvalidSpec)?;
+        self.schedule
+            .for_route(self.deliver_history)
+            .map_err(|err| RuntimeError::InvalidSpec(err.to_string()))?;
         self.action_space = Arc::new(self.spec.action_space_validated().clone());
         self.observation_space = Arc::new(self.spec.observation_space_validated().clone());
         self.instruction_leaf = instruction_leaf(&self.contract);
@@ -135,6 +138,11 @@ where
                     episodes: state.take_episode_summaries(),
                     telemetry: final_snapshot,
                     advisories: Vec::new(),
+                    clock: self.clock.take().map(|clock| crate::clock::ClockSummary {
+                        transport: self.transport,
+                        ..clock
+                    }),
+                    transport: self.transport,
                 })
             }
             Err(error) => {
@@ -175,9 +183,45 @@ where
                 env_id: self.spec.env_id.clone(),
                 env_contract: Arc::new(self.spec.env_contract.clone()),
                 success_info_keys: self.spec.driver_defaults.success_info_keys.clone(),
+                driver_resets: self.driver_owns_resets(),
             }
         );
 
+        if self.scheduled && self.schedule.replan_every() > 1 && self.deliver_history {
+            let takes = self.model.lock().await.takes_chunk_starts().await;
+            if !takes.map_err(|err| RuntimeError::model_rpc(state.model_component_id(), err))? {
+                return Err(RuntimeError::InvalidSpec(format!(
+                    "the model's server does not state `{}`: this run replans every {} ticks and \
+                     may run fewer of a chunk than the model returned, and a model that reads \
+                     observation history must then be told where the next chunk starts; serve \
+                     the model with a build of this release",
+                    rlmesh_protocol::wire::version::PAIR_MODEL_CHUNK_STARTS,
+                    self.schedule.replan_every()
+                )));
+            }
+        }
+        self.needs = self.hooks.stream_needs(&state.env_context());
+        self.renders = self.needs.renders;
+        let transport = self.stream_plan()?;
+        self.stream = match transport {
+            super::play::Transport::Plays(stream) => Some(stream),
+            super::play::Transport::PerTick(_) => None,
+        };
+        self.transport = Some(crate::clock::EnvTransport::new(transport.kind()));
+        fan_out_event!(
+            self,
+            log,
+            crate::run::runtime::hooks::LogEvent {
+                session_id: state.session_id().to_string(),
+                route: state.env_context(),
+                level: crate::run::runtime::hooks::LogLevel::Info,
+                message: format!(
+                    "env transport: {}",
+                    crate::clock::EnvTransport::new(transport.kind())
+                ),
+                source: Some("runtime".to_string()),
+            }
+        );
         let mut groups = self.groups();
         let group_count = groups.len();
         for gid in 0..group_count {
@@ -206,9 +250,11 @@ where
             }
             self.dispatch_steps(&mut groups, state, env_ops, telemetry)
                 .await?;
-            let force = env_ops.is_empty() && predicts.is_empty();
-            self.dispatch_predict(&mut groups, state, predicts, force);
+            let wait = self.dispatch_predict(&mut groups, state, predicts, telemetry);
             if env_ops.is_empty() && predicts.is_empty() {
+                if groups.iter().all(|group| group.phase == EnvPhase::Idle) {
+                    return Ok("completed requested episodes");
+                }
                 return Err(RuntimeError::Protocol(format!(
                     "route {} stalled with no operation in flight",
                     state.env_id()
@@ -225,7 +271,12 @@ where
                     )))?;
                     self.on_env_outcome(outcome, &mut groups, state, env_ops, telemetry)
                         .await?;
+                    for gid in 0..groups.len() {
+                        self.retire_play(gid, &mut groups, telemetry);
+                    }
                 }
+                () = tokio::time::sleep_until(wait.unwrap_or_else(tokio::time::Instant::now)),
+                    if wait.is_some() => {}
                 Some(outcome) = predicts.next(), if !predicts.is_empty() => {
                     self.on_predict_outcome(outcome, &mut groups, state, telemetry)?;
                 }

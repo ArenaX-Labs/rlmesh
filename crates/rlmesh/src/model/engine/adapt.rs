@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rlmesh_adapters::v1::{
-    FrameBuffers, ObsPlan, Value, apply_actions, assemble_obs, observe_obs, space_value_to_obs_map,
+    FrameBuffers, ObsPlan, Value, apply_actions, assemble_obs, convert_action, observe_obs,
+    space_value_to_obs_map,
 };
 
 use super::route::{RouteEntry, admit_fresh_lanes};
@@ -87,7 +88,7 @@ pub(super) fn assemble_route_inputs(
     admit_fresh_lanes(entry, &observation.route.episodes)?;
     let started = Instant::now();
     let result = assemble_route_inputs_inner(entry, observation);
-    adapter_ns.fetch_add(rlmesh_proto::elapsed_ns(started), Ordering::Relaxed);
+    adapter_ns.fetch_add(crate::timing::elapsed_ns(started), Ordering::Relaxed);
     entry.publish_held();
     result
 }
@@ -108,6 +109,11 @@ fn assemble_route_inputs_inner(
     let customs: &dyn rlmesh_adapters::v1::CustomTransform = config.customs.as_ref();
     let encodings: &dyn rlmesh_adapters::v1::EncodingTransform = config.encodings.as_ref();
 
+    for &(row, step) in &observation.starts {
+        if let Some(episode) = episodes.get(row as usize) {
+            buffers.forget_actions_from(&episode.episode_id, step);
+        }
+    }
     let stamped = if config.delivers_history {
         ingest_history(config, buffers, observation, &referenced)?;
         Some(observation.step.ok_or_else(|| {
@@ -214,7 +220,7 @@ pub(super) fn finish_route_frames(
         guard.publish_held();
         result
     };
-    adapter_ns.fetch_add(rlmesh_proto::elapsed_ns(started), Ordering::Relaxed);
+    adapter_ns.fetch_add(crate::timing::elapsed_ns(started), Ordering::Relaxed);
     result
 }
 
@@ -230,15 +236,31 @@ fn finish_route_frames_inner(
     let encodings: &dyn rlmesh_adapters::v1::EncodingTransform = config.encodings.as_ref();
     let mut frame0 = Vec::with_capacity(num_envs);
     let mut lane_replays: Vec<Vec<SpaceValue>> = Vec::with_capacity(num_envs);
-    for (lane, raw_steps) in lane_raw_steps.into_iter().enumerate() {
+    // Rows run only their common prefix, so a row records no action past it.
+    let common = lane_raw_steps.iter().map(Vec::len).min().unwrap_or(0);
+    for (lane, mut raw_steps) in lane_raw_steps.into_iter().enumerate() {
+        raw_steps.truncate(common.max(1));
         let episode_id = episodes
             .get(lane)
             .map_or("", |episode| episode.episode_id.as_str());
-        let step = buffers.chunk_start(episode_id);
+        let start = buffers.chunk_start(episode_id);
+        // Must agree with `ChunkSchedule::first_action`: the driver drops the actions before `start`.
+        let first = match raw_steps.len() {
+            1 => start,
+            _ => buffers.last_step(episode_id).unwrap_or(start),
+        };
         let mut applied = raw_steps
             .into_iter()
-            .enumerate()
-            .map(|(frame, raw_action)| {
+            .zip(first..)
+            .map(|(mut raw_action, step)| {
+                if step < start {
+                    return convert_action(
+                        &config.adapter,
+                        &mut raw_action,
+                        &config.action_space,
+                        encodings,
+                    );
+                }
                 apply_actions(
                     &config.adapter,
                     raw_action,
@@ -246,7 +268,7 @@ fn finish_route_frames_inner(
                     encodings,
                     buffers,
                     episode_id,
-                    step + frame as i64,
+                    step,
                 )
             })
             .collect::<std::result::Result<Vec<SpaceValue>, _>>()
@@ -276,7 +298,7 @@ fn finish_route_frames_inner(
 }
 
 #[cfg(test)]
-mod input_context_tests {
+mod tests {
     use std::collections::BTreeMap;
 
     use rlmesh_spaces::{DType, Tensor};

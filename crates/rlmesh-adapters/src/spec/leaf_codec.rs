@@ -20,35 +20,11 @@ macro_rules! leaf_codec {
     };
     (
         leaf: $leaf:ident,
-        known: $known:ident,
         known_ref: $known_ref:ident,
-        vocab: $vocab:ident = $vocab_doc:literal,
         missing_type_msg: $missing_type_msg:literal,
         lift_role: $lift_role:tt,
         variants: { $( $variant:ident($payload:ty) = $tag:literal ),+ $(,)? }
     ) => {
-        #[doc = $vocab_doc]
-        pub const $vocab: &[&str] = &[ $( $tag ),+ ];
-
-        #[derive(serde::Deserialize)]
-        #[serde(tag = "type", rename_all = "lowercase")]
-        #[allow(
-            clippy::large_enum_variant,
-            reason = "a transient decode mirror of the leaf enum, which carries the same \
-                      allowance; it lives only until the `From` lift below"
-        )]
-        enum $known {
-            $( $variant($payload) ),+
-        }
-
-        impl From<$known> for $leaf {
-            fn from(known: $known) -> Self {
-                match known {
-                    $( $known::$variant(inner) => $leaf::$variant(inner) ),+
-                }
-            }
-        }
-
         #[derive(serde::Serialize)]
         #[serde(tag = "type", rename_all = "lowercase")]
         enum $known_ref<'a> {
@@ -71,16 +47,15 @@ macro_rules! leaf_codec {
                 let kind = value
                     .get("type")
                     .and_then(|tag| tag.as_str())
-                    .ok_or_else(|| D::Error::custom($missing_type_msg))?;
-                if $vocab.contains(&kind) {
-                    $known::deserialize(value)
-                        .map($leaf::from)
-                        .map_err(D::Error::custom)
-                } else {
-                    Ok($crate::spec::leaf_codec::leaf_codec!(
-                        @unknown $lift_role, $leaf, kind.to_owned(), value
-                    ))
+                    .ok_or_else(|| D::Error::custom($missing_type_msg))?
+                    .to_owned();
+                match &*kind {
+                    $( $tag => $crate::spec::parse::payload(value).map($leaf::$variant), )+
+                    _ => Ok($crate::spec::leaf_codec::leaf_codec!(
+                        @unknown $lift_role, $leaf, kind, value
+                    )),
                 }
+                .map_err(D::Error::custom)
             }
         }
     };

@@ -4,16 +4,16 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
 use crate::cancel::RLMeshExtCancelToken;
-use crate::codec::RLMeshBytes;
 use crate::env_server::RLMeshServeOptions;
 use crate::ffi;
+use crate::spaces::RLMeshSpaceSpec;
 use crate::value::handle::{RLMeshValue, value_ref, write_out};
 use rlmesh::binding::model::{DynPolicy, PolicyDecl, corners_from_bits, new_model};
 use rlmesh::types::{EpisodeState, PredictContext};
 use rlmesh::{Error, Metadata, Model, ModelOptions, Value};
 use std::ffi::{CString, c_char, c_void};
 use std::sync::{
-    Arc,
+    Arc, RwLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -140,6 +140,13 @@ pub struct RLMeshPredictContext {
     pub _reserved1: [u8; 7],
     pub predict_seed: i64,
     pub state: *mut RLMeshEpisodeState,
+    pub observation_space: *const RLMeshSpaceSpec,
+    pub action_space: *const RLMeshSpaceSpec,
+}
+fn lent_space(space: Option<&rlmesh::spaces::SpaceSpec>) -> *const RLMeshSpaceSpec {
+    space.map_or(std::ptr::null(), |space| {
+        std::ptr::from_ref(rlmesh::binding::space_spec_wire(space)).cast()
+    })
 }
 struct Context {
     _id: CString,
@@ -159,6 +166,8 @@ impl Context {
             _reserved1: [0; 7],
             predict_seed: c.predict_seed.unwrap_or_default(),
             state: std::ptr::from_mut(c.state).cast(),
+            observation_space: lent_space(c.observation_space),
+            action_space: lent_space(c.action_space),
         };
         Self { _id: id, raw }
     }
@@ -198,6 +207,14 @@ type ChunkBatch = unsafe extern "C" fn(
     *const *const RLMeshPredictContext,
     *mut *mut RLMeshValue,
 ) -> i32;
+type Preprocess =
+    unsafe extern "C" fn(*mut c_void, *const RLMeshValue, *mut *mut RLMeshValue) -> i32;
+type PreprocessBatch = unsafe extern "C" fn(
+    *mut c_void,
+    *const *const RLMeshValue,
+    usize,
+    *mut *mut RLMeshValue,
+) -> i32;
 type EpisodeHook = unsafe extern "C" fn(*mut c_void, *const c_char) -> i32;
 type CloseHook = unsafe extern "C" fn(*mut c_void) -> i32;
 #[repr(C)]
@@ -208,6 +225,8 @@ pub struct RLMeshModelVtable {
     pub predict_chunk: Option<Chunk>,
     pub predict_batch: Option<Batch>,
     pub predict_chunk_batch: Option<ChunkBatch>,
+    pub preprocess: Option<Preprocess>,
+    pub preprocess_batch: Option<PreprocessBatch>,
     pub on_episode_end: Option<EpisodeHook>,
     pub close: Option<CloseHook>,
     pub load: Option<unsafe extern "C" fn(*mut c_void, *const RLMeshValue) -> i32>,
@@ -230,6 +249,15 @@ pub struct RLMeshModelVtable {
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct RLMeshRemoteModelOptions {
+    pub struct_size: usize,
+    pub suites: *const *const c_char,
+    pub suites_len: usize,
+    pub post_quantum_integrity: bool,
+    pub _reserved: [u8; std::mem::size_of::<usize>() - 1],
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct RLMeshModelOptions {
     pub struct_size: usize,
     pub spec: RLMeshSpecArg,
@@ -244,11 +272,8 @@ pub struct RLMeshModelOptions {
 #[derive(Clone, Copy)]
 pub struct RLMeshExtModelServeOptions {
     pub struct_size: usize,
-    pub predict_concurrency: usize,
-    pub has_predict_concurrency: bool,
-    pub _reserved: [u8; std::mem::size_of::<usize>() - 1],
     pub no_signal_handlers: bool,
-    pub _reserved1: [u8; std::mem::size_of::<usize>() - 1],
+    pub _reserved: [u8; std::mem::size_of::<usize>() - 1],
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -263,13 +288,28 @@ struct Owner {
     ptr: *mut c_void,
     free: Option<unsafe extern "C" fn(*mut c_void)>,
     owned: AtomicBool,
+    /// Whether preprocess may still call into `ptr`. A preprocess holds it shared for its call,
+    /// so close and release wait for one a cancelled run left behind.
+    open: RwLock<bool>,
 }
 // SAFETY: owners are transferred between threads, and callbacks are serialized
 // by the facade's model queue. Drop only runs after the final reference.
 unsafe impl Send for Owner {}
 unsafe impl Sync for Owner {}
 impl Owner {
+    fn new(ptr: *mut c_void, free: Option<unsafe extern "C" fn(*mut c_void)>) -> Self {
+        Self {
+            ptr,
+            free,
+            owned: AtomicBool::new(false),
+            open: RwLock::new(true),
+        }
+    }
+    fn shut(&self) {
+        *self.open.write().unwrap_or_else(|e| e.into_inner()) = false;
+    }
     fn release(&self) {
+        self.shut();
         if self.owned.swap(false, Ordering::AcqRel)
             && let Some(f) = self.free
         {
@@ -295,7 +335,7 @@ fn status(s: i32) -> rlmesh::Result<()> {
     if s == 0 {
         Ok(())
     } else {
-        Err(ffi::callback_error("model"))
+        Err(ffi::callback_error("model", s))
     }
 }
 fn action(s: i32, out: *mut RLMeshValue) -> rlmesh::Result<Value> {
@@ -392,6 +432,56 @@ impl CPolicy {
             .collect()
     }
 }
+struct CPreprocess {
+    row: Option<Preprocess>,
+    batch: Option<PreprocessBatch>,
+    owner: Arc<Owner>,
+}
+impl CPreprocess {
+    fn call<R>(&self, f: impl FnOnce(*mut c_void) -> rlmesh::Result<R>) -> rlmesh::Result<R> {
+        let open = self.owner.open.read().unwrap_or_else(|e| e.into_inner());
+        if !*open {
+            return Err(Error::Runtime("the model is closed".into()));
+        }
+        let _callback_frame = crate::abi::status::CallbackFrame::enter();
+        f(self.owner.ptr)
+    }
+}
+impl rlmesh::Preprocess for CPreprocess {
+    fn preprocess(&self, observation: Value) -> rlmesh::Result<Value> {
+        let Some(f) = self.row else {
+            return Ok(observation);
+        };
+        let observation = RLMeshValue::new(observation);
+        self.call(|ptr| {
+            let mut out = std::ptr::null_mut();
+            let s = unsafe { f(ptr, &observation, &mut out) };
+            let value = unsafe { ffi::take(out) };
+            status(s)?;
+            value.ok_or_else(|| Error::Type("preprocess wrote no value".into()))
+        })
+    }
+    fn preprocess_batch(&self, observations: Vec<Value>) -> rlmesh::Result<Vec<Value>> {
+        let Some(f) = self.batch else {
+            return observations
+                .into_iter()
+                .map(|observation| self.preprocess(observation))
+                .collect();
+        };
+        let observations: Vec<_> = observations.into_iter().map(RLMeshValue::new).collect();
+        let rows: Vec<_> = observations.iter().map(std::ptr::from_ref).collect();
+        self.call(|ptr| {
+            let mut out = vec![std::ptr::null_mut(); rows.len()];
+            let s = unsafe { f(ptr, rows.as_ptr(), rows.len(), out.as_mut_ptr()) };
+            let values: Vec<_> = out.into_iter().map(|p| unsafe { ffi::take(p) }).collect();
+            status(s)?;
+            values
+                .into_iter()
+                .map(|v| v.ok_or_else(|| Error::Type("preprocess_batch left a row unset".into())))
+                .collect()
+        })
+    }
+}
 impl DynPolicy for CPolicy {
     fn load(&mut self, config: &Metadata) -> rlmesh::Result<()> {
         if let Some(load) = self.vt.load {
@@ -425,6 +515,15 @@ impl DynPolicy for CPolicy {
     }
     fn execution_horizon(&self) -> Option<u32> {
         self.execution_horizon
+    }
+    fn preprocessor(&self) -> Option<Arc<dyn rlmesh::Preprocess>> {
+        (self.vt.preprocess.is_some() || self.vt.preprocess_batch.is_some()).then(|| {
+            Arc::new(CPreprocess {
+                row: self.vt.preprocess,
+                batch: self.vt.preprocess_batch,
+                owner: Arc::clone(&self.owner),
+            }) as _
+        })
     }
     fn predict(&mut self, o: Value, c: Option<&mut PredictContext<'_>>) -> rlmesh::Result<Value> {
         self.one(o, c, None)
@@ -469,12 +568,10 @@ impl DynPolicy for CPolicy {
         };
         let episode = RLMeshValue::new(Value::Dict(episode.clone()));
         let mut out = std::ptr::null_mut();
-        let s = {
-            let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            unsafe { f(self.owner.ptr, &episode, &mut out) }
-        };
+        let _callback_frame = crate::abi::status::CallbackFrame::enter();
+        let returned = unsafe { f(self.owner.ptr, &episode, &mut out) };
         let options = unsafe { ffi::take(out) };
-        status(s)?;
+        status(returned)?;
         match options {
             None | Some(Value::None) => Ok(None),
             Some(Value::Dict(options)) => Ok(Some(options)),
@@ -484,6 +581,7 @@ impl DynPolicy for CPolicy {
         }
     }
     fn close(&mut self) -> rlmesh::Result<()> {
+        self.owner.shut();
         if self.owner.owned.load(Ordering::Acquire)
             && let Some(f) = self.vt.close
         {
@@ -495,11 +593,10 @@ impl DynPolicy for CPolicy {
 }
 struct Info {
     _policy_owner: Arc<Owner>,
-    spec: Option<RLMeshModelSpec>,
     _hook_owner: Option<Arc<Owner>>,
 }
 /// A model this process runs (a vtable's), or one served elsewhere and
-/// reached by its participant address, as Python's `Model(address)`.
+/// reached by its address.
 #[derive(Clone)]
 pub struct RLMeshModel {
     held: Held,
@@ -509,12 +606,29 @@ enum Held {
     Local { model: Model, info: Arc<Info> },
     Served(rlmesh::RemoteModel),
 }
+impl Drop for RLMeshModel {
+    fn drop(&mut self) {
+        if let Held::Local { model, info } = &self.held
+            && Arc::strong_count(info) == 1
+        {
+            let closed = model.close().is_ok() || model.close().is_ok();
+            // The worker can retain an inert policy briefly after close's reply: release C state
+            // synchronously here so its later Arc drop is a no-op.
+            if closed {
+                info._policy_owner.release();
+                if let Some(owner) = &info._hook_owner {
+                    owner.release();
+                }
+            }
+        }
+    }
+}
 impl RLMeshModel {
     pub(crate) fn local(&self, what: &str) -> Result<&Model, CapiError> {
         match &self.held {
             Held::Local { model, .. } => Ok(model),
             Held::Served(served) => Err(CapiError::type_error(format!(
-                "Model('{}') is served elsewhere: {what} needs a model this process runs",
+                "the model at {} is served elsewhere: {what} needs a model this process runs",
                 served.address()
             ))),
         }
@@ -555,8 +669,11 @@ pub(crate) unsafe fn declaration(vt: RLMeshModelVtable) -> Result<PolicyDecl, Ca
     };
     Ok(PolicyDecl {
         corners: corners_from_bits(bits)?,
-        context: corners_from_bits(vt.context_corners)?,
-        native_chunk: vt.has_native_chunk.then_some(vt.native_chunk),
+        context: match vt.context_corners {
+            0 => corners_from_bits(bits)?,
+            some => corners_from_bits(some)?,
+        },
+        native_chunk: ffi::given(vt.has_native_chunk, vt.native_chunk),
         load_keys: keys,
         spec: vt.spec.read()?,
         workflow_edition: unsafe { ffi::text(vt.workflow_edition) }?,
@@ -579,21 +696,13 @@ unsafe fn construct(
         .ok_or_else(|| CapiError::type_error("null model vtable"))?;
     let decl = unsafe { declaration(vt) }?;
     let options = unsafe { sizing::read(options, "RLMeshModelOptions") }?;
-    let owner = Arc::new(Owner {
-        ptr: ud,
-        free: vt.free_user_data,
-        owned: AtomicBool::new(false),
-    });
+    let owner = Arc::new(Owner::new(ud, vt.free_user_data));
     let mut hook_owner = None;
     let mut opts = ModelOptions::default();
     if let Some(o) = options {
         opts.spec = o.spec.read()?;
         opts.trust_entrypoints = o.trust_entrypoints;
-        let hooks = Arc::new(Owner {
-            ptr: o.hook_user_data,
-            free: o.free_hook_user_data,
-            owned: AtomicBool::new(false),
-        });
+        let hooks = Arc::new(Owner::new(o.hook_user_data, o.free_hook_user_data));
         if let Some(f) = o.on_episode_end {
             let hooks = Arc::clone(&hooks);
             opts.on_episode_end = Some(Box::new(move |id| {
@@ -619,17 +728,12 @@ unsafe fn construct(
         execution_horizon: None,
     };
     let model = new_model(Box::new(policy), decl, opts, config)?;
-    let spec = match model.spec() {
-        Some(rlmesh::types::SpecArg::ModelSpec(s)) => Some(RLMeshModelSpec::new(s.clone())),
-        _ => None,
-    };
     owner.owned.store(true, Ordering::Release);
     if let Some(h) = &hook_owner {
         h.owned.store(true, Ordering::Release);
     }
     let info = Arc::new(Info {
         _policy_owner: owner,
-        spec,
         _hook_owner: hook_owner,
     });
     let handle = RLMeshModel {
@@ -678,6 +782,7 @@ pub unsafe extern "C" fn rlmesh_model_from_config(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_from_address(
     address: *const c_char,
+    options: *const RLMeshRemoteModelOptions,
     out: *mut *mut RLMeshModel,
 ) -> RLMeshStatus {
     guard(|| {
@@ -687,7 +792,21 @@ pub unsafe extern "C" fn rlmesh_model_from_address(
         }?;
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
-        let served = rlmesh::binding::model::served_model(&address)?;
+        crate::abi::ignore_sigpipe();
+        let mut served = rlmesh::binding::model::served_model(&address)?;
+        if let Some(o) = unsafe { sizing::read(options, "RLMeshRemoteModelOptions") }? {
+            if o._reserved.iter().any(|&byte| byte != 0) {
+                return Err(CapiError::type_error(
+                    "reserved remote model bytes must be zero",
+                ));
+            }
+            served = rlmesh::RemoteModel::new(rlmesh::RemoteModelOptions {
+                address: Some(address),
+                suites: unsafe { ffi::suites(o.suites, o.suites_len) }?,
+                post_quantum_integrity: o.post_quantum_integrity,
+                ..Default::default()
+            })?;
+        }
         unsafe {
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(
@@ -696,21 +815,6 @@ pub unsafe extern "C" fn rlmesh_model_from_address(
                     held: Held::Served(served),
                 })),
             )
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_clone(
-    model: *const RLMeshModel,
-    out: *mut *mut RLMeshModel,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(require(model)?.clone())))
         }
     })
 }
@@ -732,156 +836,9 @@ pub extern "C" fn rlmesh_model_close(model: *mut RLMeshModel) -> RLMeshStatus {
 pub unsafe extern "C" fn rlmesh_model_free(model: *mut RLMeshModel) {
     guard_value((), || {
         if !model.is_null() {
-            let model = unsafe { Box::from_raw(model) };
-            if let Held::Local { model, info } = &model.held
-                && Arc::strong_count(info) == 1
-            {
-                let closed = model.close().is_ok() || model.close().is_ok();
-                // The worker can retain an inert policy briefly after close's reply: release C state
-                // synchronously here so its later Arc drop is a no-op.
-                if closed {
-                    info._policy_owner.release();
-                    if let Some(owner) = &info._hook_owner {
-                        owner.release();
-                    }
-                }
-            }
-            drop(model);
+            drop(unsafe { Box::from_raw(model) });
         }
     });
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_allow_fusion(model: *const RLMeshModel) -> bool {
-    guard_value(false, || {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }
-        .is_ok_and(|m| m.local("allow_fusion").is_ok_and(Model::allow_fusion))
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_native_chunk(
-    model: *const RLMeshModel,
-    out_has: *mut bool,
-    out: *mut u32,
-) {
-    let _ = guard(|| {
-        let k = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .local("native_chunk")
-        .map_or(None, Model::native_chunk);
-        if out.is_null() || out_has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, k.is_some())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, k.unwrap_or_default())
-        }
-    });
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_execution_horizon(
-    model: *const RLMeshModel,
-    out_has: *mut bool,
-    out: *mut u32,
-) {
-    let _ = guard(|| {
-        let k = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .local("execution_horizon")
-        .map_or(None, Model::execution_horizon);
-        if out.is_null() || out_has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, k.is_some())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, k.unwrap_or_default())
-        }
-    });
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_workflow_edition(
-    model: *const RLMeshModel,
-    out_has: *mut bool,
-    out: *mut RLMeshBytes,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() || out_has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let edition = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(model)
-        }?
-        .local("workflow_edition")
-        .map_or(None, Model::workflow_edition);
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, edition.is_some())
-        }?;
-        if let Some(e) = edition {
-            ffi::bytes(out, e.to_string())?;
-        }
-        Ok(())
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_spec(
-    model: *const RLMeshModel,
-    out: *mut RLMeshSpecArg,
-) -> RLMeshStatus {
-    guard(|| {
-        let m = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            require(model)
-        }?;
-        let (Ok(local), Held::Local { info, .. }) = (m.local("spec"), &m.held) else {
-            return unsafe {
-                /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-                write_out(
-                    out,
-                    RLMeshSpecArg {
-                        kind: 1,
-                        spec: std::ptr::null(),
-                    },
-                )
-            };
-        };
-        let spec = match local.spec() {
-            None => RLMeshSpecArg {
-                kind: 1,
-                spec: std::ptr::null(),
-            },
-            Some(rlmesh::types::SpecArg::NoAdapter) => RLMeshSpecArg {
-                kind: 3,
-                spec: std::ptr::null(),
-            },
-            Some(rlmesh::types::SpecArg::ModelSpec(_)) => RLMeshSpecArg {
-                kind: 2,
-                spec: info
-                    .spec
-                    .as_ref()
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
-            },
-        };
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, spec)
-        }
-    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_serve(
@@ -904,11 +861,7 @@ pub unsafe extern "C" fn rlmesh_model_serve(
             let ext = ext
                 .map(|e| -> Result<_, CapiError> {
                     no_signal_handlers = e.no_signal_handlers;
-                    Ok(rlmesh::ext::ModelServeOptions {
-                        predict_concurrency: e
-                            .has_predict_concurrency
-                            .then_some(e.predict_concurrency),
-                    })
+                    Ok(rlmesh::ext::ModelServeOptions {})
                 })
                 .transpose()?;
             rlmesh::ModelServeOptions {
@@ -916,7 +869,6 @@ pub unsafe extern "C" fn rlmesh_model_serve(
                 options: unsafe { crate::env_server::serve_options(o.options) }?,
                 cancel: unsafe { o.cancel.as_ref() }.map(|t| t.0.clone()),
                 ext,
-                // TODO: the C ABI takes the batch defaults; expose BatchOptions with the 0.2 C ABI rev.
                 batching: None,
             }
         } else {
@@ -932,248 +884,4 @@ pub extern "C" fn rlmesh_predict_seed(seed: i64, index: u64) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::value::handle::into_handle;
-    use rlmesh::spaces::{Discrete, DiscreteOptions, Space};
-    use rlmesh::{Env, InfoDict};
-    use std::ptr::{null, null_mut};
-    use std::sync::{Mutex, atomic::AtomicUsize};
-    #[derive(Default)]
-    struct Probe {
-        predicts: AtomicUsize,
-        ends: AtomicUsize,
-        closes: AtomicUsize,
-        frees: AtomicUsize,
-        states_freed: AtomicUsize,
-        seeds: Mutex<Vec<i64>>,
-        fail: AtomicBool,
-    }
-    struct Held {
-        probe: *const Probe,
-        index: u64,
-    }
-    unsafe extern "C" fn free_state(v: *mut c_void) {
-        let v = unsafe { Box::from_raw(v.cast::<Held>()) };
-        unsafe { &*v.probe }
-            .states_freed
-            .fetch_add(1, Ordering::Relaxed);
-    }
-    unsafe extern "C" fn predict(
-        ud: *mut c_void,
-        obs: *const RLMeshValue,
-        ctx: *const RLMeshPredictContext,
-        out: *mut *mut RLMeshValue,
-    ) -> i32 {
-        let p = unsafe { &*ud.cast::<Probe>() };
-        p.predicts.fetch_add(1, Ordering::Relaxed);
-        if p.fail.load(Ordering::Relaxed) {
-            unsafe {
-                *out = into_handle(Value::Int(0));
-                crate::model::rlmesh_callback_set_error_class(8, c"bad observation".as_ptr());
-            }
-            return RLMeshStatus::Type as i32;
-        }
-        if let Some(c) = unsafe { ctx.as_ref() } {
-            assert_eq!(c.struct_size, std::mem::size_of::<RLMeshPredictContext>());
-            assert!(c.has_episode_seed && c.has_predict_seed);
-            assert_eq!(
-                c.predict_seed,
-                rlmesh::predict_seed(c.episode_seed, c.predict_index)
-            );
-            p.seeds.lock().unwrap().push(c.episode_seed);
-            let mut ptr = null_mut();
-            if !unsafe { rlmesh_episode_state_get(c.state, c"held".as_ptr(), &mut ptr) } {
-                assert_eq!(c.predict_index, 0);
-                ptr = Box::into_raw(Box::new(Held { probe: p, index: 0 })).cast();
-                assert_eq!(
-                    unsafe {
-                        rlmesh_episode_state_set(c.state, c"held".as_ptr(), ptr, Some(free_state))
-                    },
-                    RLMeshStatus::Ok
-                );
-                assert_eq!(
-                    unsafe {
-                        rlmesh_episode_state_set(c.state, c"null".as_ptr(), null_mut(), None)
-                    },
-                    RLMeshStatus::Ok
-                );
-            }
-            let held = unsafe { &mut *ptr.cast::<Held>() };
-            assert_eq!(held.index, c.predict_index);
-            held.index += 1;
-            let mut null_value = ptr;
-            assert!(unsafe {
-                rlmesh_episode_state_get(c.state, c"null".as_ptr(), &mut null_value)
-            });
-            assert!(null_value.is_null());
-            assert_eq!(unsafe { rlmesh_episode_state_len(c.state) }, 2);
-        }
-        assert_eq!(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                value_ref(obs)
-            }
-            .ok()
-            .unwrap()
-            .as_int()
-            .unwrap(),
-            0
-        );
-        unsafe {
-            *out = into_handle(Value::Int(0));
-        }
-        0
-    }
-    unsafe extern "C" fn end(ud: *mut c_void, _id: *const c_char) -> i32 {
-        unsafe { &*ud.cast::<Probe>() }
-            .ends
-            .fetch_add(1, Ordering::Relaxed);
-        0
-    }
-    unsafe extern "C" fn close(ud: *mut c_void) -> i32 {
-        unsafe { &*ud.cast::<Probe>() }
-            .closes
-            .fetch_add(1, Ordering::Relaxed);
-        0
-    }
-    unsafe extern "C" fn free(ud: *mut c_void) {
-        unsafe { &*ud.cast::<Probe>() }
-            .frees
-            .fetch_add(1, Ordering::Relaxed);
-    }
-    fn vt(context: bool) -> RLMeshModelVtable {
-        RLMeshModelVtable {
-            struct_size: std::mem::size_of::<RLMeshModelVtable>(),
-            predict: Some(predict),
-            predict_chunk: None,
-            predict_batch: None,
-            predict_chunk_batch: None,
-            on_episode_end: Some(end),
-            close: Some(close),
-            load: None,
-            loaded_native_chunk: None,
-            free_user_data: Some(free),
-            context_corners: u32::from(context),
-            _reserved0: 0,
-            spec: RLMeshSpecArg {
-                kind: 3,
-                spec: null(),
-            },
-            allow_fusion: true,
-            has_native_chunk: false,
-            _reserved1: [0; 2],
-            native_chunk: 0,
-            workflow_edition: null(),
-            load_keys: null(),
-            load_keys_len: 0,
-            reset_options: None,
-            loaded_execution_horizon: None,
-        }
-    }
-    struct Tiny {
-        space: Space,
-        steps: u32,
-    }
-    impl Tiny {
-        fn new() -> Self {
-            Self {
-                space: Discrete::new(4, DiscreteOptions::default()).unwrap().into(),
-                steps: 0,
-            }
-        }
-    }
-    impl Env for Tiny {
-        fn observation_space(&self) -> Space {
-            self.space.clone()
-        }
-        fn action_space(&self) -> Space {
-            self.space.clone()
-        }
-        fn reset(
-            &mut self,
-            _seed: Option<i64>,
-            _opts: Option<&InfoDict>,
-        ) -> rlmesh::Result<(Value, InfoDict)> {
-            self.steps = 0;
-            Ok((Value::Int(0), Metadata::new()))
-        }
-        fn step(
-            &mut self,
-            _action: Option<Value>,
-        ) -> rlmesh::Result<(Value, f64, bool, bool, InfoDict)> {
-            self.steps += 1;
-            Ok((Value::Int(0), 1.0, self.steps == 2, false, Metadata::new()))
-        }
-    }
-    #[test]
-    fn facade_runs_c_policy_contexts_and_owns_episode_state() {
-        let p = Probe::default();
-        let mut m = null_mut();
-        assert_eq!(
-            unsafe {
-                rlmesh_model_new(
-                    &vt(true),
-                    std::ptr::from_ref(&p).cast_mut().cast(),
-                    null(),
-                    &mut m,
-                )
-            },
-            RLMeshStatus::Ok
-        );
-        let mut env = Tiny::new();
-        let Ok(model) = unsafe { &*m }.local("run") else {
-            panic!("a local model")
-        };
-        let result = model
-            .run(
-                &mut env,
-                rlmesh::RunOptions {
-                    seeds: Some(vec![7, 8]),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(result.num_episodes(), 2);
-        assert_eq!(p.predicts.load(Ordering::Relaxed), 4);
-        assert_eq!(p.ends.load(Ordering::Relaxed), 2);
-        assert_eq!(p.states_freed.load(Ordering::Relaxed), 2);
-        assert_eq!(*p.seeds.lock().unwrap(), vec![7, 7, 8, 8]);
-        assert_eq!(rlmesh_model_close(m), RLMeshStatus::Ok);
-        assert_eq!(p.frees.load(Ordering::Relaxed), 0);
-        unsafe {
-            rlmesh_model_free(m);
-        }
-        assert_eq!(p.closes.load(Ordering::Relaxed), 1);
-        assert_eq!(p.frees.load(Ordering::Relaxed), 1);
-    }
-    #[test]
-    fn callback_error_class_and_context_opt_out_use_facade_behavior() {
-        let p = Probe::default();
-        let mut m = null_mut();
-        assert_eq!(
-            unsafe {
-                rlmesh_model_new(
-                    &vt(false),
-                    std::ptr::from_ref(&p).cast_mut().cast(),
-                    null(),
-                    &mut m,
-                )
-            },
-            RLMeshStatus::Ok
-        );
-        let mut env = Tiny::new();
-        let Ok(model) = unsafe { &*m }.local("run") else {
-            panic!("a local model")
-        };
-        model.run(&mut env, Default::default()).unwrap();
-        assert!(p.seeds.lock().unwrap().is_empty());
-        p.fail.store(true, Ordering::Relaxed);
-        let error = model.run(&mut env, Default::default()).unwrap_err();
-        assert_eq!(error.class(), rlmesh::ErrorClass::TypeError);
-        assert!(error.to_string().contains("bad observation"));
-        unsafe {
-            rlmesh_model_free(m);
-        }
-    }
-}
+mod tests;

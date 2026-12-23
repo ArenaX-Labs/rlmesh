@@ -4,7 +4,6 @@ use std::ffi::{CString, c_char, c_void};
 use std::sync::LazyLock;
 
 use crate::abi::status::{CapiError, RLMeshStatus, callback_message, guard, guard_value};
-use crate::codec::RLMeshBytes;
 
 /// `RLMeshBuildSource`.
 #[repr(i32)]
@@ -104,20 +103,6 @@ pub unsafe extern "C" fn rlmesh_build_info(out: *mut RLMeshBuildInfo) -> RLMeshS
                 .map_or(std::ptr::null(), |git| git.as_ptr()),
         };
         unsafe { out.write_unaligned(filled) };
-        Ok(())
-    })
-}
-
-/// Python's `repr(build_info())` into `out` (UTF-8, not NUL-terminated; free
-/// with `rlmesh_bytes_free`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_build_info_repr(out: *mut RLMeshBytes) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let text = rlmesh::build_info().to_string();
-        unsafe { *out = RLMeshBytes::from_vec(text.into_bytes()) };
         Ok(())
     })
 }

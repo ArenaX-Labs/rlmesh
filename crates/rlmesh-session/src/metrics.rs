@@ -293,4 +293,27 @@ mod tests {
         assert_eq!(health.last_heartbeat_age_ns, Some(100));
         assert_eq!(health.rtt_ns, Some(260));
     }
+    #[test]
+    fn the_gap_window_keeps_its_newest_gaps_and_jitter_smooths_each_change() {
+        let mut stats = LinkStats::new(3);
+        for at in [0, 50, 60] {
+            stats.on_heartbeat(at);
+        }
+        let id = ParticipantId::new("p").expect("id");
+        assert_eq!(stats.health(&id, None, 60).heartbeat_gap_max_ns, 50);
+        for rtt in [100, 260, 100] {
+            stats.on_round_trip(rtt);
+        }
+        assert_eq!(stats.health(&id, None, 60).jitter_ns, 19);
+    }
+
+    #[test]
+    fn a_relay_time_lands_in_its_power_of_two_millisecond_bucket() {
+        let mut timing = RelayTiming::default();
+        for us in [999, 1_000, 3_500, 4_000, 70_000, 900_000] {
+            timing.add(std::time::Duration::from_micros(us));
+        }
+        assert_eq!(timing.ms, [1, 1, 1, 1, 0, 0, 0, 2]);
+        assert_eq!(timing.max_us, 900_000);
+    }
 }

@@ -1,174 +1,268 @@
-# RLMesh for C# — Experimental
+# RLMesh for C# (experimental)
 
-RLMesh for C# supports serving an authored environment to a client. It targets
-`netstandard2.1` and `net10.0` on 64-bit hosts. Its public API is consumable
-from C# 9. Experimental APIs may change or disappear.
+Write an environment in C# and run a model on it from Python, Rust, C or C++. The API is
+experimental and can change in any release.
+
+## Serve an environment
+
+Derive from `Env`, and give it to an `EnvServer`:
+
+```csharp
+using RLMesh;
+
+using var server = new EnvServer(new Cart(), ":5555");
+Console.WriteLine($"Serving at {server.Address}");
+server.Serve();
+
+sealed class Cart : Env
+{
+    float position, velocity;
+    int steps;
+
+    public override EnvSpace ObservationSpace { get; } = new BoxSpace(-10, 10, [2]);
+    public override EnvSpace ActionSpace { get; } = new DiscreteSpace(2);
+
+    public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options)
+    {
+        var random = seed is { } s ? new Random((int)s) : new Random();
+        (position, velocity, steps) = (random.NextSingle() - 0.5f, 0, 0);
+        return new(Observe());
+    }
+
+    public override StepResult Step(Value action)
+    {
+        velocity += action == 1 ? 0.1f : -0.1f;
+        position += velocity;
+        bool fell = Math.Abs(position) > 2.4;
+        return new(Observe(), Reward: 1, Terminated: fell, Truncated: ++steps == 200);
+    }
+
+    float[] Observe() => [position, velocity];
+}
+```
+
+Run a model on it from Python:
+
+```python
+import rlmesh
+
+result = rlmesh.Model(lambda observation: 1).run("localhost:5555", episodes=10)
+```
+
+`Serve` returns when the server stops. Ctrl-C and a termination signal stop it and close the
+environment first.
+
+`[2]` is C# 12. In an older version, write `new[] { 2 }`.
+
+## Let other machines in
+
+`":5555"` listens on this machine only. To serve on every address, use `"0.0.0.0:5555"` and give the
+server an identity, which is a secret:
+
+```sh
+rlmesh host-identity new --out cart.id --address 192.168.1.20:5555/env
+RLMESH_HOST_IDENTITY="$(cat cart.id)" dotnet run
+```
+
+The first command prints `address=`, which a client opens. Put in the address the other machine
+reaches yours at. Anyone who has the printed address can use the server.
+
+## Serve several copies
+
+Pass a function that makes the environment, and how many you want:
+
+```csharp
+using var server = new EnvServer(() => new Cart(), 8, ":5555");
+```
+
+Each copy steps on its own thread, so a slow one does not hold the others. Python opens them
+together with `rlmesh.numpy.RemoteVectorEnv("localhost:5555")`, and `Model.run` runs an episode
+on each.
+
+## Override what you need
+
+| Member                                     | When you leave it out                                   |
+| ------------------------------------------ | ------------------------------------------------------- |
+| `void Close()`                             | Nothing is released                                     |
+| `string? Id`                               | The name is `UnknownEnv-v1`                             |
+| `Value? Render()` and `string? RenderMode` | There are no frames to watch                            |
+| `double? TickHz`                           | A run takes its timing in steps only                    |
+| `int? Chunk` and `void Plan(actions)`      | The environment is not told of actions ahead of time    |
+| `EnvTags? Tags`                            | Only a model written for this environment can run on it |
+| `Metadata`                                 | There is no metadata                                    |
+
+- For frames, return an image from `Render` and `"rgb_array"` from `RenderMode`. Then
+  `Model.run(..., view=True)` in Python shows them.
+- `TickHz` is how many steps make a second of simulated time. It lets a run say
+  `replan_every="150ms"`. It does not slow your steps down.
+- With `Chunk => 5`, a run calls `Plan` with the next 5 actions, and then `Step` with each of them.
+  It needs a model that has `predict_chunk`.
+
+The server reads the properties once, when you build it. It calls one environment from one thread
+at a time, but not from the thread that built it.
+
+## Observations and actions
+
+Gymnasium's `Box` is `BoxSpace`, and every other space has the same ending. .NET and Unity already
+use the plain names.
+
+| Space                                                  | A value                                                         | Reading one               |
+| ------------------------------------------------------ | --------------------------------------------------------------- | ------------------------- |
+| `new BoxSpace(-1, 1, [3])`                             | `new float[] { 0, 0, 0 }`                                       | `action.AsArray<float>()` |
+| `new BoxSpace(0, 255, [64, 64, 3], DType.UInt8)`       | `Tensor.From(pixels, 64, 64, 3)`                                | `action.AsArray<byte>()`  |
+| `new DiscreteSpace(4)`                                 | `2`                                                             | `action.AsInt()`          |
+| `new MultiDiscreteSpace(3, 5)`                         | `new long[] { 2, 4 }`                                           | `action.AsArray<long>()`  |
+| `new MultiBinarySpace(4)`                              | `new byte[] { 1, 0, 0, 1 }`                                     | `action.AsArray<byte>()`  |
+| `new TextSpace(12)`                                    | `"pick it up"`                                                  | `action.AsText()`         |
+| `new DictSpace(new() { ["pos"] = a, ["camera"] = b })` | `new Dictionary<string, Value> { ["pos"] = x, ["camera"] = y }` | `action.AsDict()["pos"]`  |
+| `new TupleSpace(a, b)`                                 | `Value.Tuple(x, y)`                                             | `action.AsList()[0]`      |
+
+A `BoxSpace` holds `float` numbers unless you give another `DType`, and its values must have that
+type. Its bounds can be infinite. `Sample`, `Seed` and `Contains` work on every space.
+
+Read reset options the same way. Python's `reset(options={"start": [1, 2]})` arrives so:
+
+```csharp
+if (options.TryGetValue("start", out var start)) cell = start.AsArray<int>();
+```
+
+Report whether an episode succeeded in the info of its last step. RLMesh reads `is_success` only
+there:
+
+```csharp
+return new(Observe(), Reward: 1, Terminated: true, Info: new() { ["is_success"] = true });
+```
+
+## Say what the numbers mean
+
+Tags let a model that was written for other environments run on yours. This is the cart with a push
+between -1 and 1 as its action, and its tags:
+
+```csharp
+using RLMesh.Adapters;
+
+public override EnvSpace ActionSpace { get; } = new BoxSpace(-1, 1, [1]);
+
+public override EnvTags? Tags => new(
+    Observation: new Split(new Field(Roles.JointPos, 1), new Field(Roles.JointVel, 1)),
+    Action: new Actuator(Roles.ActionJointVel, 1));
+
+public override StepResult Step(Value action)
+{
+    velocity += 0.1f * action.AsArray<float>()[0];
+    ...
+}
+```
+
+A Python model that names the same roles then runs on it, in its own order and format:
+
+```python
+from rlmesh import adapters
+
+class Push(rlmesh.Model):
+    spec = adapters.ModelSpec(
+        input=adapters.State(adapters.JOINT_VEL),
+        output=adapters.Action(adapters.Actuator(adapters.ACTION_JOINT_VEL, 1)),
+    )
+
+    def predict(self, velocity):
+        return [0.5]
+```
+
+| Tag                                                  | For                                      |
+| ---------------------------------------------------- | ---------------------------------------- |
+| `new ImageTag(Roles.ImagePrimary)`                   | A camera                                 |
+| `new StateTag(Roles.EefPos) { Frame = Frame.World }` | Numbers that mean one thing              |
+| `new Split(new Field(...), ...)`                     | One array that holds several things      |
+| `new TextTag(Roles.Instruction)`                     | Text                                     |
+| `new DictTag(new() { ["camera"] = ... })`            | A `DictSpace`, with a tag for each entry |
+
+The server refuses tags that do not fit the spaces, and names the place that is wrong. It warns about
+a word it does not know, on the error output or in Unity's Console.
+
+## Errors
+
+An exception from an environment reaches the client with its message. Throw an `ArgumentException`
+for a reset option you do not know. Throw `RecoverableEnvironmentException` when a reset puts things
+right, which Python reads as `error.is_recoverable`.
+
+Python sees the closest class of its own:
+
+| .NET                        | Python                        |
+| --------------------------- | ----------------------------- |
+| `ArgumentException`         | `ValueError`                  |
+| `InvalidCastException`      | `TypeError`                   |
+| `InvalidOperationException` | `RuntimeError`                |
+| `IOException`               | `OSError`                     |
+| `SocketException`           | `ConnectionError`             |
+| `TimeoutException`          | `TimeoutError`                |
+| Any other                   | `rlmesh.EnvironmentException` |
+
+The message starts with the .NET type's name when Python has no class for it, as in
+`NullReferenceException: Object reference not set to an instance of an object.`
+
+RLMesh throws the same .NET exceptions at you, and `RLMeshException` for a failure of its own.
+
+## Serve beside your own main loop
+
+`Start` serves in the background and returns at once. `Wait(TimeSpan.Zero)` asks whether the server
+has stopped:
+
+```csharp
+using var server = new EnvServer(new Cart(), ":5555");
+server.Start();
+while (!server.Wait(TimeSpan.Zero))
+{
+    DrawFrame();
+    if (Console.KeyAvailable) server.Shutdown();
+}
+```
+
+Handle Ctrl-C yourself in such a program, with `Console.CancelKeyPress` and `Shutdown`. Otherwise it
+ends the process before your environment closes.
+
+The server owns its environment and closes it exactly once, also when the constructor throws.
+
+| Call                             | What it does                                                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `Shutdown()`                     | Finishes the call in progress, stops, and throws if `Close` failed                                                  |
+| `Dispose()`                      | Does the same and frees the address. It never throws, and you can call it twice.                                    |
+| `EnvServer.ShutdownAll(timeout)` | Stops every server. Call it before you unload an assembly that uses RLMesh, and unload only when it returns `true`. |
+
+You can call `Shutdown` and `Dispose` inside `Step` too. They return at once there, and the server
+stops after the step.
+
+Give each server an environment of its own.
+
+## Options
+
+Pass `new EnvServerOptions { ... }` as the last argument of `EnvServer`:
+
+| Option                 | Default                                                            |
+| ---------------------- | ------------------------------------------------------------------ |
+| `CloseTimeout`         | 5 seconds for `Close` to return                                    |
+| `Protection`           | `Integrity` when it listens on this machine only, else `Encrypted` |
+| `Suites`               | `classical`                                                        |
+| `PostQuantumIntegrity` | `false`                                                            |
+
+`RLMESH_PAIR_PROTECTION`, `RLMESH_PAIR_SUITES` and `RLMESH_PAIR_ALLOW_PQ_INTEGRITY` set the last
+three for a server that leaves them out.
 
 ## Install
 
-Download `RLMesh.<version>.nupkg` from the matching
-[GitHub Release](https://github.com/ArenaX-Labs/rlmesh/releases) into a local feed,
-then install it in a .NET application:
+0.2 does not publish a package. Build the library from source, and reference
+`csharp/src/RLMesh.csproj` from your project:
 
 ```sh
-dotnet add package RLMesh --version <version> --source /path/to/feed
+cargo build -p rlmesh-capi --release
+export LD_LIBRARY_PATH="$PWD/target/release"   # DYLD_LIBRARY_PATH on macOS
 ```
 
-The package includes `netstandard2.1` and `net10.0` assemblies plus Linux x64,
-Windows x64 and universal macOS arm64/x64 native libraries. NuGet selects the
-native asset automatically. The `.snupkg` is available for portable symbols.
-nuget.org publication activates once the maintainer configures trusted publishing;
-GitHub Release packages remain available as a local feed. When the version is
-available on nuget.org, omit `--source /path/to/feed`.
+You can also copy `librlmesh_capi.so`, `librlmesh_capi.dylib` or `rlmesh_capi.dll` beside your
+program. It must come from the same version as `RLMesh.dll`, and the first call throws when it does
+not.
 
-For Unity 2021.3 or later using .NET Standard 2.1, download
-`com.rlmesh.rlmesh-<version>.tgz` and select **Add package from tarball** in Package
-Manager. The prebuilt DLL is auto-referenced, and native importers select desktop
-Editor/Standalone by OS and CPU. 32-bit, WebGL, iOS and Android are unsupported.
-No asmdef is needed: an asmdef defines compilation of sources; this package
-supplies a prebuilt assembly with its PluginImporter enabled and auto-referenced.
+RLMesh targets `net10.0` and `netstandard2.1` on 64-bit machines, works with NativeAOT, and needs
+C# 9.
 
-For a git URL installation, unpack the generated `package/` directory into a
-versioned distribution repository and use Package Manager's **Add package from
-git URL**, for example `https://your-host/your-team/rlmesh-upm.git#v<version>`.
-A subdirectory distribution uses `?path=/path/to/package#v<version>`. Pin the
-revision and retain all `.meta` files. The framework source repository does not
-commit generated binaries, so its source URL alone is not an installable UPM
-package. You can also unpack a release tarball and use **Add package from disk**
-with its `package.json`.
-
-Source development uses the SDK pinned in `global.json`; `mise run check:csharp`
-installs it on demand. Build the native library and make `rlmesh_capi`
-(`librlmesh_capi.so`, `rlmesh_capi.dll` or `librlmesh_capi.dylib`) available to the
-platform loader when consuming a source build.
-
-The first native call checks ABI generation 6 and the
-header's package version, currently `0.1.0`. Loader and version failures
-throw `RLMesh.RuntimeError` with the cause.
-
-```csharp
-using System;
-using RLMesh;
-using RLMesh.Spaces;
-
-sealed class Counter : IEnv, IClose
-{
-    private int steps;
-    public Space ObservationSpace { get; } = new Discrete(100);
-    public Space ActionSpace { get; } = new Discrete(2);
-
-    public ResetResult Reset(long? seed, Metadata? options)
-    {
-        steps = 0;
-        return new ResetResult(0, new Metadata());
-    }
-
-    public StepResult Step(Value? action)
-    {
-        steps++;
-        return new StepResult(steps, 1.0, steps == 2, false, new Metadata());
-    }
-
-    public void Close() { }
-}
-
-static class Program
-{
-    static void Main()
-    {
-        using var server = new EnvServer(new Counter());
-        Console.WriteLine(server.Address);
-        server.Start();
-        Console.ReadLine();
-        server.Shutdown();
-    }
-}
-```
-
-Construction binds the address and can throw `ConnectionError`. The default
-address is `:0/env`, the env `env` in a session of its own on an OS-assigned
-local port; pass `EnvServerOptions.Address` (`host:port/session/name`, or
-`host:port`, short for `host:port/env`) to choose one. Python dials the printed address: `rlmesh.numpy.RemoteEnv(address)`.
-`Wait(TimeSpan.Zero)` polls; `Shutdown()` drains and closes the environment
-once if it implements `IClose` and `CloseEnvOnShutdown` is true (the default).
-`Dispose()` releases resources and never throws. After disposal, native
-operations throw `ObjectDisposedException`. Dispose servers before borrowed
-`Env` wrappers.
-
-An engine can start the server and poll from its tick. Callbacks execute on
-native library threads. Dispatch to an engine's main thread in the integration
-when necessary; avoid blocking that main thread on a call waiting for the same
-callback. `ShutdownAsync(cancellationToken)` drains on a library worker. Cancelling
-its token stops waiting with `RLMesh.Ext.CancelledError`; the drain continues.
-An already-cancelled token leaves the server untouched.
-
-## Shutdown before unloading
-
-Before an engine host unloads its managed runtime or a collectible context, call
-`RLMesh.Ext.Lifetime.Shutdown(TimeSpan.FromSeconds(5))` outside a callback.
-Unload only when it returns `true`. If it returns `false`, do not unload: inspect
-`Lifetime.Pending()`, release any blocked environment code, and retry. Shutdown
-is terminal; later native operations throw `ObjectDisposedException`.
-`Lifetime.ShuttingDown` lets a host fail queued main-thread dispatch requests
-before the drain waits for them. Its registrations run on a library thread, so
-marshal any engine work to the appropriate thread.
-
-`Lifetime.WaitFreed(envOrServer, timeout)` waits for native release after disposal.
-The unload and process-exit hooks provide diagnostics and best-effort cleanup;
-they do not replace the host’s preflight.
-
-## Authoring values
-
-`Env.For(obj)` returns the unique caller-owned wrapper for that object. A
-server constructed from `IEnv` borrows an existing caller wrapper or owns a new
-handle until it is disposed. `Env.For` refuses a library-owned or disposed but
-still borrowed handle with `RuntimeError`. Collection can retire an unborrowed
-handle; a subsequent `For` safely adopts or rebuilds it.
-
-Values have strict kinds: integers, floats and booleans are distinct even for
-equality. `char` and `ulong` implicit conversions to `Value` are compile errors;
-use a string for text, and `Value.FromUInt64` for an integer checked against
-`long.MaxValue`. `Metadata` preserves insertion order and compares without
-regard to order. Its count-based hash agrees with equality; do not mutate it
-while using it as a dictionary key. Text values and metadata keys may contain
-NUL; NUL-terminated arguments such as addresses refuse NUL and unpaired
-surrogates. Callback error text is sanitized for transport; local rethrows
-preserve the original exception object and stack.
-
-Tensor construction copies bytes. `Buffer()` returns an owning lease:
-
-```csharp
-using var tensor = new Tensor(new byte[] { 1, 2 }, new long[] { 2 }, DType.Uint8);
-using var lease = tensor.Buffer();
-ReadOnlySpan<byte> bytes = lease.Span;
-```
-
-Disposing the tensor does not invalidate an open lease. Dispose the lease after
-its last span or memory use; a span must never be used after lease disposal.
-A pin acquired through `Memory.Pin()` keeps storage alive until the pin is
-disposed, including after lease disposal. A lease intentionally has no finalizer, so abandoning it leaks its native
-reference instead of freeing memory beneath an outstanding span.
-
-The server reports `language: "csharp"` and the detected `dotnet` or `mono`
-version under `framework_versions`. Set
-`Ext.EnvServerOptions.HostRuntimeJson` to replace this advisory information.
-The detection does not distinguish IL2CPP from Mono.
-
-`Dict` accepts an enumeration of string/space pairs. Construction copies child
-specs and sorts keys; reads and `foreach` then follow that declaration order,
-with `foreach` yielding `KeyValuePair<string, Space>`. Child wrappers are cached.
-For example:
-
-```csharp
-var observationSpace = new Dict(new System.Collections.Generic.KeyValuePair<string, Space>[]
-{
-    new("image", new Box(0, 255, new long[] { 64, 64, 3 }, new BoxOptions { Dtype = DType.Uint8 })),
-    new("state", new Box(-1, 1, new long[] { 3 })),
-});
-```
-
-Space getters must return promptly. A getter must not wait for another thread
-that calls `Env.For` on the same environment: that call waits for the first
-construction to finish. Same-thread reentry throws `RuntimeError`.
-
-For source development and tests, see [the maintainer guide](../docs/csharp.md).
+See [the maintainer guide](MAINTAINING.md) to work on RLMesh for C# itself.

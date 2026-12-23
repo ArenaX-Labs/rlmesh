@@ -20,8 +20,8 @@ esac
 alias=linux-x86
 [ "$arch" = aarch64 ] && alias=linux-arm
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' python/rlmesh/pyproject.toml | head -1)
-dist=python/rlmesh/dist
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' python/pyproject.toml | head -1)
+dist=python/dist
 if [ "${usage_force:-false}" != true ] \
   && compgen -G "$dist/rlmesh-${version}-cp310-cp310-manylinux*${arch}*.whl" >/dev/null \
   && compgen -G "$dist/rlmesh-${version}-cp311-abi3-manylinux*${arch}*.whl" >/dev/null; then
@@ -29,8 +29,8 @@ if [ "${usage_force:-false}" != true ] \
   exit 0
 fi
 
-mise run setup:python:release
+mise install python@3.10
 rustup target add "${arch}-unknown-linux-gnu"
-mise run stubs:generate
+mise run generate:python
 mise run build:python:wheel "$alias"
-python scripts/check_python_wheels.py "$dist" --allow-partial --allow-local-platform-tags
+python python/tools/check_python_wheels.py "$dist" --allow-partial --allow-local-platform-tags

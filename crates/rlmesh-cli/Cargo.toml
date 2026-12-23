@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-cli"
-description = "Internal RLMesh crate (unstable Rust API): the rlmesh command-line binary."
+description = "The rlmesh command-line tool. Its Rust API is internal to RLMesh."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
@@ -28,19 +28,18 @@ name = "docker-credential-rlmesh"
 path = "src/bin/docker_credential_rlmesh.rs"
 
 [features]
-fleet = ["rlmesh-session/fleet"]
-cockpit = ["dep:rlmesh-cockpit"]
+# Unreleased: `rlmesh pair HOST --browser`, for the browser gateway.
+gateway = ["rlmesh-session/gateway"]
 
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 dirs = { workspace = true }
 reqwest = { workspace = true, features = ["form"] }
-rlmesh = { workspace = true, default-features = false, features = ["managed"] }
-rlmesh-proto = { workspace = true }
-rlmesh-cockpit = { workspace = true, optional = true }
+rlmesh = { workspace = true, default-features = false }
+rlmesh-doctor = { workspace = true }
+rlmesh-managed = { workspace = true }
 rlmesh-session = { workspace = true, features = ["record"] }
-rlmesh-tether = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = [

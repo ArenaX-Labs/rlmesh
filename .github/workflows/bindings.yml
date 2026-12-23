@@ -1,0 +1,83 @@
+name: Bindings
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUSTC_WRAPPER: sccache
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changed:
+    name: Changed bindings
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      csharp: ${{ steps.affected.outputs.csharp }}
+      javascript: ${{ steps.affected.outputs.javascript }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Select the bindings whose files in registry.toml changed
+        id: affected
+        run: python3 tools/dev/affected.py --base HEAD^1 --dry-run --github-output "$GITHUB_OUTPUT"
+
+  csharp:
+    name: C#
+    needs: changed
+    if: needs.changed.outputs.csharp == 'true'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup
+
+      - name: Interop, public API and tests
+        run: mise run --skip-tools test:csharp
+
+      - name: Lifetime checks under NativeAOT
+        run: mise run --skip-tools test:csharp:aot
+
+  javascript:
+    name: JavaScript
+    needs: changed
+    if: needs.changed.outputs.javascript == 'true'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 30
+    env:
+      UV_CACHE_DIR: /tmp/.uv-cache
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup
+        with:
+          python: "true"
+
+      - name: Browser package
+        run: mise run --skip-tools test:javascript
+
+      - name: Node addon, against Python too
+        run: mise run --skip-tools test:javascript:native

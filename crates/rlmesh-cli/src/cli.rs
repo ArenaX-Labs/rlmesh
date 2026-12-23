@@ -3,21 +3,13 @@ use clap::{Args, Parser, Subcommand};
 #[derive(Parser, Debug)]
 #[command(
     name = "rlmesh",
-    about = "RLMesh - Gymnasium-compatible infrastructure for model-environment evaluation",
+    about = "RLMesh, a rollout runtime that runs any model against any environment",
     version,
     arg_required_else_help = true
 )]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
-}
-
-/// `rlmesh cockpit` in a build without the window.
-#[cfg(not(feature = "cockpit"))]
-#[derive(Args, Debug)]
-pub struct NoCockpitArgs {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
-    pub args: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -56,25 +48,10 @@ pub enum Command {
     /// kept in its state directory, admitting the devices of its device
     /// table.
     Host(HostArgs),
-    /// Open the cockpit on a live session (`rlmesh cockpit ADDRESS`) or a
-    /// recording (`--replay FILE`): live channels, rates, why each robot is
-    /// or isn't moving, the timeline, and arm and e-stop.
-    #[cfg(feature = "cockpit")]
-    Cockpit(Box<rlmesh_cockpit::CockpitArgs>),
-    /// Open the cockpit (not in this build: install `rlmesh` on a desktop
-    /// machine).
-    #[cfg(not(feature = "cockpit"))]
-    Cockpit(NoCockpitArgs),
     /// List and change the devices and robot pins of this machine's
-    /// rlmeshd, and provision boards over USB; it applies a change at once.
+    /// rlmeshd; it applies a change at once.
     #[command(visible_alias = "device")]
     Devices(DevicesArgs),
-    /// Check, run, stop and arm scenes on their robots' home rlmeshd.
-    #[cfg(feature = "fleet")]
-    Scene(SceneArgs),
-    /// List the robots waiting in the home rlmeshd's lobby.
-    #[cfg(feature = "fleet")]
-    Lobby(HomeArgs),
     /// Pair this machine with a robot's rlmeshd (shows a code to type on
     /// the robot), or, on the robot, approve a machine by its code.
     Pair(PairArgs),
@@ -284,20 +261,50 @@ pub enum EvalCommand {
     Cancel(EvalIdArgs),
     /// Print per-task, per-suite and overall success of saved result bundles.
     Report(EvalReportArgs),
-    /// Run an evaluation request on this machine, in Docker.
+    /// Run an evaluation on this machine, in Docker: models and an env by name,
+    /// or an `eval submit` request file.
     Run(EvalRunArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct EvalRunArgs {
-    /// Path to the request JSON (`-` reads stdin), the file `eval submit` takes.
-    pub request: String,
-    /// Resolve catalog names (`prebuilt/<model>/<env>`, `prebuilt/<env>`): a
-    /// local build `rlmesh-<model>-<env>:TAG` when there is one (TAG is
-    /// `latest` unless given), else the registry's image.
-    #[arg(long, value_name = "TAG", num_args = 0..=1, default_missing_value = "latest")]
-    pub catalog: Option<String>,
-    /// `docker run --gpus` for the images whose package declares a GPU, e.g. `all`.
+    /// One or more models, then the env: catalog names (`smolvla/libero`,
+    /// `libero`) or image references (`docker://IMAGE`, a digest, a registry
+    /// path).
+    #[arg(
+        value_name = "NAME",
+        required_unless_present = "file",
+        conflicts_with = "file"
+    )]
+    pub names: Vec<String>,
+    /// The `eval submit` request file (`-` reads stdin), in place of names.
+    #[arg(short = 'f', long, value_name = "PATH")]
+    pub file: Option<String>,
+    /// A scenario (`GROUP/SCENARIO`) or a whole group of the env; repeatable.
+    /// Needed for an env that offers scenarios.
+    #[arg(long = "task", value_name = "TASK", conflicts_with = "file")]
+    pub tasks: Vec<String>,
+    /// Episodes per task.
+    #[arg(short = 'n', long, default_value_t = 5, value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "file")]
+    pub episodes: i64,
+    /// Env containers each task's episodes split over; 1 when not given, where
+    /// the platform starts one per episode.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..), conflicts_with = "file")]
+    pub workers: Option<i64>,
+    /// The seed base every episode's seed derives from; 0 when not given.
+    #[arg(long, conflicts_with = "file")]
+    pub seed: Option<i64>,
+    /// A checkpoint the model's package declares; needs exactly one model.
+    #[arg(long, conflicts_with = "file")]
+    pub checkpoint: Option<String>,
+    /// The tag of the local build a catalog name resolves to.
+    #[arg(long, default_value = "latest")]
+    pub tag: String,
+    /// Print the request the arguments build, as `eval submit` takes it, and exit.
+    #[arg(long)]
+    pub print_request: bool,
+    /// `docker run --gpus` for the images whose package declares a GPU; `all`
+    /// when not given and Docker here has GPUs.
     #[arg(long)]
     pub gpus: Option<String>,
     /// A `docker run -v` mount for every container, e.g. a checkpoint store
@@ -540,7 +547,7 @@ pub struct BenchArgs {
 pub struct HostArgs {
     /// Keep the host's keys and device table here (default: `rlmesh/daemon`
     /// in the user state directory). They are made on first start and
-    /// kept, so boards provisioned for this host stay valid across restarts.
+    /// kept, so paired devices and printed addresses stay valid across restarts.
     #[arg(long, value_name = "DIR", env = "RLMESH_STATE_DIR")]
     pub state_dir: Option<std::path::PathBuf>,
     /// Listen here instead of every interface on the well-known port
@@ -603,25 +610,15 @@ pub struct HostArgs {
     /// its probes arrive, and runs on TCP alone, after one warning, when the
     /// port won't open. `udp-only` is a measurement setting: the parts stay
     /// on UDP whatever it loses, and loss is simply loss. A board that can't
-    /// take the datagram path, a virtual-clock session and every non-board
-    /// participant keep TCP. Boards re-attach to switch.
+    /// take the datagram path and every non-board participant keep TCP.
+    /// Boards re-attach to switch.
     #[arg(long, value_enum, env = "RLMESH_BOARD_DATA", default_value_t)]
     pub board_data: BoardData,
-    /// Bound the bytes each accepted TCP link may hold unsent
-    /// (`TCP_NOTSENT_LOWAT`, Linux only): what a slow link can't take waits
-    /// in the host's queues, where stale samples are dropped, instead of in
-    /// the socket. Off by default; for measuring lossy links.
-    #[arg(long, value_name = "BYTES", value_parser = clap::value_parser!(u32).range(1..))]
-    pub tcp_notsent_lowat: Option<u32>,
     /// Host at most this many sessions: the default one and those its
     /// participants name. A session no participant attaches to within 10 s
     /// stops.
     #[arg(long, value_name = "N", default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
     pub max_sessions: u32,
-    /// Also host the lobby and run scenes (unreleased).
-    #[cfg(feature = "fleet")]
-    #[arg(long)]
-    pub lobby: bool,
 }
 
 /// How boards carry their realtime parts (`rlmesh host --board-data`).
@@ -682,7 +679,6 @@ fn duration(text: &str) -> Result<std::time::Duration, String> {
     Ok(std::time::Duration::from_secs_f64(value * scale))
 }
 
-/// A span flag: a number with `s`, `m`, `h` or `d` (`30m`, `14d`).
 fn json_object(text: &str) -> Result<String, String> {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(serde_json::Value::Object(_)) => Ok(text.to_owned()),
@@ -691,6 +687,7 @@ fn json_object(text: &str) -> Result<String, String> {
     }
 }
 
+/// A span flag: a number with `s`, `m`, `h` or `d` (`30m`, `14d`).
 fn span(text: &str) -> Result<std::time::Duration, String> {
     let wrong = || format!("{text:?}: a span with its unit, 90s, 30m, 2h or 14d");
     let unit = text.chars().last().ok_or_else(wrong)?;
@@ -778,125 +775,20 @@ pub enum DevicesCommand {
         /// The device.
         device: String,
     },
-    /// Pin a robot name to another device (or board); its embodiment is
-    /// detached, and an active session goes SAFE.
+    /// Pin a robot name to another device; its embodiment is detached, and an
+    /// active session goes SAFE.
     Move {
         /// The robot name.
         robot: String,
         /// The device that embodies it from now on (`local`: this machine).
         #[arg(long, value_name = "DEVICE")]
         to: String,
-        /// The tethered board behind that device, 16 hex digits.
-        #[arg(long, value_name = "ID", conflicts_with = "no_board_id")]
-        board_id: Option<String>,
-        /// The robot has no board behind the device any more.
-        #[arg(long)]
-        no_board_id: bool,
     },
     /// Remove a robot name's pin; its embodiment is detached.
     Unpin {
         /// The robot name.
         robot: String,
     },
-    /// Provision a networked board (an ESP32) plugged in over USB: give it
-    /// a robot name and this rlmeshd's key, id and addresses, enroll its key as a board and
-    /// pin its robot name to it. Run it on the robot's machine, with
-    /// rlmeshd running; the board keeps its key when provisioned again.
-    Provision {
-        /// The board's serial port (`/dev/ttyUSB0`, `/dev/ttyACM0`).
-        #[arg(long, value_name = "TTY")]
-        port: std::path::PathBuf,
-        /// Assign this robot name (1–128 bytes of [A-Za-z0-9._-]); may rename a board.
-        #[arg(long, value_name = "ROBOT")]
-        name: String,
-        /// The highest class it may attach and lease at (default: model,
-        /// or what it already has).
-        #[arg(long, value_name = "CLASS")]
-        max: Option<String>,
-    },
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene`.
-#[derive(Args, Debug)]
-pub struct SceneArgs {
-    /// rlmeshd's state directory (default: `rlmesh/daemon` in the user
-    /// state directory).
-    #[arg(long, value_name = "DIR", env = "RLMESH_STATE_DIR", global = true)]
-    pub state_dir: Option<std::path::PathBuf>,
-    #[command(subcommand)]
-    pub command: SceneCommand,
-}
-
-#[cfg(feature = "fleet")]
-#[derive(Subcommand, Debug)]
-pub enum SceneCommand {
-    /// Check a scene file offline, as a run's first stage will: its
-    /// format, members, places and security, and its robots and
-    /// controllers against the device table and pins. Prints every problem
-    /// with its line and fix, and exits 1 if there is one.
-    Check {
-        /// The scene file.
-        #[arg(value_name = "SCENE.TOML")]
-        file: std::path::PathBuf,
-    },
-    /// Run a scene on its robots' home rlmeshd and follow its stages until
-    /// it ends; Ctrl-C stops it.
-    Run(RunArgs),
-    /// Stop a run.
-    Stop(RunIdArgs),
-    /// Arm a run that waits for an explicit arm (`--arm manual`, or after a
-    /// lost member rejoined), or re-arm one robot of a running run.
-    Arm(ArmArgs),
-}
-
-#[cfg(feature = "fleet")]
-/// Where the home rlmeshd is.
-#[derive(Args, Debug)]
-pub struct HomeArgs {
-    /// The home daemon (`rig-pi.local`, `10.0.0.5:7447`, or the host id
-    /// this machine paired with, `rlm-3f9a2c`, found again over mDNS when
-    /// its address changed; default: this machine's).
-    #[arg(long, value_name = "HOST")]
-    pub home: Option<String>,
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene run`.
-#[derive(Args, Debug)]
-pub struct RunArgs {
-    /// The scene file.
-    #[arg(value_name = "SCENE.TOML")]
-    pub file: std::path::PathBuf,
-    /// `manual`: wait for `rlmesh scene arm` even when the scene arms itself.
-    #[arg(long, value_name = "auto|manual", default_value = "auto")]
-    pub arm: String,
-    #[command(flatten)]
-    pub home: HomeArgs,
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene stop`.
-#[derive(Args, Debug)]
-pub struct RunIdArgs {
-    /// The run (`r-7k2m`), as `rlmesh scene run` printed it.
-    pub run: String,
-    #[command(flatten)]
-    pub home: HomeArgs,
-}
-
-#[cfg(feature = "fleet")]
-/// Flags for `rlmesh scene arm`.
-#[derive(Args, Debug)]
-pub struct ArmArgs {
-    /// The run (`r-7k2m`), as `rlmesh scene run` printed it.
-    pub run: String,
-    /// Re-arm this robot alone: it stopped on its own (a fault, a restart)
-    /// and the run went on without it.
-    #[arg(value_name = "ROBOT")]
-    pub robot: Option<String>,
-    #[command(flatten)]
-    pub home: HomeArgs,
 }
 
 /// Flags for `rlmesh pair`.
@@ -912,6 +804,7 @@ pub struct PairArgs {
     /// Pair a browser token instead: a device of its own (default cap
     /// model), which this machine's rlmesh-gateway attaches its browser
     /// with. Prints the token once.
+    #[cfg(feature = "gateway")]
     #[arg(long)]
     pub browser: bool,
     #[command(subcommand)]
@@ -920,14 +813,13 @@ pub struct PairArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PairCommand {
-    /// On the robot: list the machines and browsers waiting, and approve
-    /// the one showing CODE (typed, or asked for).
+    /// On the robot: list the machines waiting, and approve the one
+    /// showing CODE (typed, or asked for).
     Approve {
         /// The 6-digit code the machine shows.
         code: Option<String>,
         /// The highest class it may attach and lease at: observer,
-        /// scripted, model or operator (default operator for a machine,
-        /// model for a browser).
+        /// scripted, model or operator (default operator for a machine).
         #[arg(long, value_name = "CLASS")]
         max: Option<String>,
         /// rlmeshd's state directory (default: `rlmesh/daemon` in the user
@@ -979,32 +871,24 @@ mod tests {
 
         use super::{BoardData, Cli, Command};
         let host = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.command) {
-            Ok(Command::Host(host)) => Ok((host.board_data, host.tcp_notsent_lowat)),
+            Ok(Command::Host(host)) => Ok(host.board_data),
             Ok(_) => Err("not host".to_string()),
             Err(err) => Err(err.to_string()),
         };
-        assert_eq!(host(&["rlmesh", "host"]), Ok((BoardData::Udp, None)));
+        assert_eq!(host(&["rlmesh", "host"]), Ok(BoardData::Udp));
         assert_eq!(
             host(&["rlmesh", "host", "--board-data", "tcp"]),
-            Ok((BoardData::Tcp, None))
+            Ok(BoardData::Tcp)
         );
         assert_eq!(
-            host(&[
-                "rlmesh",
-                "host",
-                "--board-data",
-                "udp",
-                "--tcp-notsent-lowat",
-                "4096"
-            ]),
-            Ok((BoardData::Udp, Some(4096)))
+            host(&["rlmesh", "host", "--board-data", "udp"]),
+            Ok(BoardData::Udp)
         );
         assert_eq!(
             host(&["rlmesh", "host", "--board-data", "udp-only"]),
-            Ok((BoardData::UdpOnly, None))
+            Ok(BoardData::UdpOnly)
         );
         assert!(host(&["rlmesh", "host", "--board-data", "quic"]).is_err());
-        assert!(host(&["rlmesh", "host", "--tcp-notsent-lowat", "0"]).is_err());
     }
 
     /// An in-process host reads RLMESH_BOARD_DATA as `rlmesh host` does:
@@ -1029,5 +913,16 @@ mod tests {
             .to_string();
         let ours = Session::parse("quic", "--board-data <BOARD_DATA>").expect_err("refused");
         assert!(cli.contains(&ours), "{cli:?} vs {ours:?}");
+    }
+
+    #[test]
+    fn only_a_gateway_build_pairs_a_browser() {
+        use clap::Parser;
+
+        let refused = super::Cli::try_parse_from(["rlmesh", "pair", "robot.local", "--browser"])
+            .err()
+            .map(|err| err.kind());
+        let want = (!cfg!(feature = "gateway")).then_some(clap::error::ErrorKind::UnknownArgument);
+        assert_eq!(refused, want);
     }
 }

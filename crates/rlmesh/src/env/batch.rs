@@ -7,6 +7,7 @@ use rlmesh_spaces::types::SpaceKind as WireKind;
 use rlmesh_spaces::{DType as CoreDType, Scalar, SpaceSpec as WireSpec, decode_scalars};
 
 use crate::ext::TensorExt;
+use crate::value::place::Place;
 use crate::{DType, Error, Metadata, Result, Tensor, Value};
 
 fn is_stacked(spec: &WireSpec) -> bool {
@@ -96,14 +97,19 @@ pub(crate) fn stack_lanes(spec: &WireSpec, lanes: Vec<Value>) -> Result<Value> {
 }
 
 pub(crate) fn unstack_lanes(spec: &WireSpec, batch: Value, num_envs: usize) -> Result<Vec<Value>> {
-    let lanes = unstack_lanes_unchecked(spec, batch, num_envs)?;
+    let lanes = split_lanes(spec, batch, num_envs, &Place::root(None))?;
     for lane in &lanes {
         crate::value::space_codec::value_to_space(spec, lane)?;
     }
     Ok(lanes)
 }
 
-fn unstack_lanes_unchecked(spec: &WireSpec, batch: Value, num_envs: usize) -> Result<Vec<Value>> {
+pub(crate) fn split_lanes(
+    spec: &WireSpec,
+    batch: Value,
+    num_envs: usize,
+    place: &Place<'_>,
+) -> Result<Vec<Value>> {
     if let Value::List(items) = batch {
         return check_width(items, num_envs);
     }
@@ -114,21 +120,26 @@ fn unstack_lanes_unchecked(spec: &WireSpec, batch: Value, num_envs: usize) -> Re
                 let Some(column) = map.remove(key) else {
                     continue;
                 };
-                for (lane, value) in lanes
-                    .iter_mut()
-                    .zip(unstack_lanes_unchecked(child, column, num_envs)?)
+                for (lane, value) in
+                    lanes
+                        .iter_mut()
+                        .zip(split_lanes(child, column, num_envs, &place.key(key))?)
                 {
                     lane.insert(key.clone(), value);
                 }
+            }
+            for key in map.keys() {
+                place.undeclared(key);
             }
             Ok(lanes.into_iter().map(Value::Dict).collect())
         }
         (Some(WireKind::Tuple(tuple)), Value::Tuple(children)) => {
             let mut lanes = vec![Vec::with_capacity(children.len()); num_envs];
-            for (child, column) in tuple.spaces.iter().zip(children) {
-                for (lane, value) in lanes
-                    .iter_mut()
-                    .zip(unstack_lanes_unchecked(child, column, num_envs)?)
+            for (index, (child, column)) in tuple.spaces.iter().zip(children).enumerate() {
+                for (lane, value) in
+                    lanes
+                        .iter_mut()
+                        .zip(split_lanes(child, column, num_envs, &place.item(index))?)
                 {
                     lane.push(value);
                 }
@@ -153,7 +164,7 @@ fn unstack_lanes_unchecked(spec: &WireSpec, batch: Value, num_envs: usize) -> Re
 
 fn check_width(items: Vec<Value>, num_envs: usize) -> Result<Vec<Value>> {
     if items.len() != num_envs {
-        return Err(batch_error(format!(
+        return Err(Error::invalid_argument(format!(
             "a batch of {} values for {num_envs} envs",
             items.len()
         )));
@@ -319,6 +330,56 @@ fn mask_lane0(mask: &Value) -> bool {
     }
 }
 
+fn frame_shape(frame: &Value) -> Vec<usize> {
+    match frame {
+        Value::Tensor(tensor) => tensor.shape().to_vec(),
+        Value::List(items) | Value::Tuple(items) => std::iter::once(items.len())
+            .chain(items.first().map(frame_shape).unwrap_or_default())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `lane`'s frame of what the `render()` of a vector env of `lanes` returned: its item of the
+/// frames, one per lane. One frame of the whole vector is lane 0's.
+pub(crate) fn lane_frame(rendered: Value, lane: usize, lanes: usize) -> Result<Value> {
+    let listed = match &rendered {
+        Value::List(items) | Value::Tuple(items) => {
+            matches!(items.first(), None | Some(Value::Tensor(_) | Value::None))
+        }
+        _ => false,
+    };
+    let shape = frame_shape(&rendered);
+    let per_lane = match shape[..] {
+        _ if listed => true,
+        [_, _, _, _] => true,
+        [_, _, 3 | 4] => false,
+        [first, _, _] => first == lanes,
+        _ => false,
+    };
+    if !per_lane {
+        if lane > 0 && matches!(shape.len(), 2 | 3) {
+            return Err(Error::invalid_argument(format!(
+                "no frame for lane {lane}: this env renders one frame for all its lanes, which is \
+                 lane 0's; have its render() return one frame per lane"
+            )));
+        }
+        return Ok(rendered);
+    }
+    let mut frames = match rendered {
+        Value::List(items) | Value::Tuple(items) => items,
+        Value::Tensor(tensor) => tensor.unstack()?.into_iter().map(Value::Tensor).collect(),
+        other => vec![other],
+    };
+    if lane >= frames.len() {
+        return Err(Error::invalid_argument(format!(
+            "no frame for lane {lane}: the env rendered {}",
+            frames.len()
+        )));
+    }
+    Ok(frames.swap_remove(lane))
+}
+
 pub(crate) fn encode_frame(frame: &Value) -> Result<Option<Vec<u8>>> {
     let Some((shape, bytes)) = frame_u8(frame)? else {
         return Ok(None);
@@ -340,12 +401,17 @@ pub(crate) fn encode_frame(frame: &Value) -> Result<Option<Vec<u8>>> {
             chw_to_hwc(&bytes, 4, *h, *w),
         ),
         [h, w] => (dim(*w), dim(*h), image::ExtendedColorType::L8, bytes),
-        _ => return Ok(None),
+        _ => {
+            return Err(Error::Type(format!(
+                "render() returned a {} of shape {shape:?}, which is no image",
+                frame.kind().python_name()
+            )));
+        }
     };
     let mut encoded = Vec::new();
     PngEncoder::new(&mut encoded)
         .write_image(&data, width, height, color)
-        .map_err(|err| Error::Internal(format!("encode render frame: {err}")))?;
+        .map_err(|err| Error::Runtime(format!("encode render frame: {err}")))?;
     Ok(Some(encoded))
 }
 
@@ -382,7 +448,11 @@ fn frame_u8(frame: &Value) -> Result<Option<(Vec<usize>, Vec<u8>)>> {
             nested_u8(frame, 0, &mut shape, &mut data)?;
             Ok(Some((shape, data)))
         }
-        _ => Ok(None),
+        Value::None => Ok(None),
+        other => Err(Error::Type(format!(
+            "render() returned a {}, which is no image",
+            other.kind().python_name()
+        ))),
     }
 }
 
@@ -531,7 +601,12 @@ mod tests {
         .unwrap();
         assert!(encode_frame(&Value::Tensor(chw)).unwrap().is_some());
         let odd = Tensor::from_vec(vec![0u8; 5], &[5], DType::Uint8).unwrap();
-        assert!(encode_frame(&Value::Tensor(odd)).unwrap().is_none());
+        let refused = encode_frame(&Value::Tensor(odd)).unwrap_err();
+        assert_eq!(refused.class(), crate::ErrorClass::TypeError, "{refused}");
+        assert_eq!(encode_frame(&Value::None).unwrap(), None);
+        let empty = Tensor::from_vec(Vec::new(), &[4, 0, 3], DType::Uint8).unwrap();
+        let failed = encode_frame(&Value::Tensor(empty)).unwrap_err();
+        assert_eq!(failed.class(), crate::ErrorClass::RuntimeError, "{failed}");
         let nested = Value::List(vec![Value::List(vec![Value::Int(1), Value::Int(300)])]);
         assert!(encode_frame(&nested).unwrap().is_some());
     }

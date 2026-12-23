@@ -8,8 +8,10 @@ use rlmesh_adapters::v1::ENV_BRANCH_METADATA_KEY;
 use super::server::{EnvServer, EnvServerOptions, Publish, Tagged};
 use super::{Env, VectorEnv, VectorSeed};
 use crate::adapters::EnvTags;
+use crate::model::facade::CancelWatcher;
 use crate::spaces::Space;
 use crate::specs::value_to_json;
+use crate::value::repr::py_repr;
 use crate::{
     ENV_RESET_OPTIONS_KEY, Error, InfoDict, Kwargs, Metadata, Result, ServeOptions, Value,
 };
@@ -110,6 +112,7 @@ pub trait EnvFactory: Sized {
 
     /// Construct an env. `kwargs` holds every discriminant, its default
     /// applied. The returned env is unstamped; library paths call
+    /// [`EnvFactoryExt::make_env`].
     fn make(&mut self, kwargs: &Kwargs) -> Result<MadeEnv>;
 
     /// Release resources (default nothing). The library never closes a
@@ -150,6 +153,9 @@ impl Default for EnvFactoryServeOptions {
 pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
     /// `make` with the kwargs bound (each discriminant's default applied;
     /// a value outside its choices is the ValueError class before `make`
+    /// runs), then stamped: its tags, the branch under
+    /// `ENV_BRANCH_METADATA_KEY`, and `reset_options` under
+    /// `ENV_RESET_OPTIONS_KEY`.
     fn make_env(&mut self, kwargs: &Kwargs) -> Result<MadeEnv> {
         check_branch_table::<Self>()?;
         let (bound, branch) = bind_discriminants::<Self>(kwargs)?;
@@ -174,6 +180,7 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
 
     /// This factory type's describe envelope. Best-effort: each build
     /// default-constructs a factory, and a failed build or space read is an
+    /// `env_spec` badge.
     fn describe() -> Result<Metadata>
     where
         Self: Default,
@@ -189,23 +196,28 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
 
     /// Host this factory's env on `address`, blocking. Runs the branch check
     /// and `prepare()`, makes one env (or `num_envs` lanes), resolves the
+    /// edition, publishes the describe envelope on the handshake, and serves
+    /// in the foreground. The factory is not closed.
     fn serve(&mut self, address: &str, options: EnvFactoryServeOptions) -> Result<()> {
         serve_host(self, address, options, &crate::describe::Host::rust())
     }
 
     /// The async twin of [`serve`](Self::serve): the pre-serve hooks run on
     /// the polling thread inside the first poll, then every lane serves from
+    /// library threads. Dropping the future stops the server and closes the
+    /// envs it made.
     fn serve_async(
         &mut self,
         address: &str,
-        options: EnvFactoryServeOptions,
+        mut options: EnvFactoryServeOptions,
     ) -> impl std::future::Future<Output = Result<()>> {
         async move {
-            let cancel = options.cancel.clone();
-            let server = prepare_serve(self, address, &options, &crate::describe::Host::rust())?;
-            let watcher = cancel.map(|cancel| CancelWatcher::start(cancel, &server));
+            let cancels = crate::ext::subscribe_all(options.cancel.take())?;
+            let server = prepare_serve(self, address, &options, &crate::describe::Host::rust());
+            let server = crate::ext::or_cancelled(server, &cancels)?;
+            let watcher = CancelWatcher::start(cancels, server.shutdown_handle());
             let result = server.serve_async().await;
-            let cancelled = watcher.is_some_and(|watcher| watcher.stop());
+            let cancelled = watcher.stop();
             match result {
                 Ok(()) if cancelled => Err(Error::Cancelled),
                 other => other,
@@ -219,7 +231,7 @@ impl<F: EnvFactory> EnvFactoryExt for F {}
 pub(crate) fn serve_host<F: EnvFactory>(
     factory: &mut F,
     address: &str,
-    options: EnvFactoryServeOptions,
+    mut options: EnvFactoryServeOptions,
     host: &crate::describe::Host,
 ) -> Result<()> {
     if tokio::task::try_id().is_some() {
@@ -227,11 +239,12 @@ pub(crate) fn serve_host<F: EnvFactory>(
             "EnvFactoryExt::serve() blocks; call serve_async() from async code".to_string(),
         ));
     }
-    let cancel = options.cancel.clone();
-    let server = prepare_serve(factory, address, &options, host)?;
-    let watcher = cancel.map(|cancel| CancelWatcher::start(cancel, &server));
+    let cancels = crate::ext::subscribe_all(options.cancel.take())?;
+    let server = prepare_serve(factory, address, &options, host);
+    let server = crate::ext::or_cancelled(server, &cancels)?;
+    let watcher = CancelWatcher::start(cancels, server.shutdown_handle());
     let result = server.serve();
-    let cancelled = watcher.is_some_and(|watcher| watcher.stop());
+    let cancelled = watcher.stop();
     match result {
         Ok(()) if cancelled => Err(Error::Cancelled),
         other => other,
@@ -245,13 +258,6 @@ pub(crate) fn prepare_serve<F: EnvFactory>(
     host: &crate::describe::Host,
 ) -> Result<EnvServer> {
     let started = Instant::now();
-    if options
-        .cancel
-        .as_ref()
-        .is_some_and(crate::ext::CancelToken::take)
-    {
-        return Err(Error::Cancelled);
-    }
     check_branch_table::<F>()?;
     factory.prepare()?;
     let num_envs = options.num_envs.max(1);
@@ -340,50 +346,6 @@ fn variant_json(variant: &Variant) -> Result<serde_json::Value> {
         "params": value_to_json(&Value::Dict(variant.params.clone()))?,
         "metadata": value_to_json(&Value::Dict(variant.metadata.clone()))?,
     }))
-}
-
-struct CancelWatcher {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl CancelWatcher {
-    fn start(cancel: crate::ext::CancelToken, server: &EnvServer) -> CancelWatcher {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let stop = Arc::new(AtomicBool::new(false));
-        let fired = Arc::new(AtomicBool::new(false));
-        let trigger = server.shutdown_handle();
-        let (stop_flag, fired_flag) = (Arc::clone(&stop), Arc::clone(&fired));
-        let thread = std::thread::Builder::new()
-            .name("rlmesh-cancel".to_string())
-            .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
-                    if cancel.take() {
-                        fired_flag.store(true, Ordering::SeqCst);
-                        trigger.trigger("cancelled");
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            })
-            .ok();
-        CancelWatcher {
-            stop,
-            fired,
-            thread,
-        }
-    }
-
-    fn stop(mut self) -> bool {
-        use std::sync::atomic::Ordering;
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        self.fired.load(Ordering::SeqCst)
-    }
 }
 
 pub(crate) fn bind_discriminants<F: EnvFactory>(
@@ -517,7 +479,7 @@ fn stamp(made: MadeEnv, tags: Option<EnvTags>, fragment: Metadata) -> Result<Mad
     let merge = |metadata: Option<Metadata>| {
         let mut metadata = metadata.unwrap_or_default();
         if let Some(tags) = &tags {
-            tags.stamp(&mut metadata)?;
+            crate::adapters::stamp(tags, &mut metadata)?;
         }
         for (key, value) in &fragment {
             metadata.insert(key.to_string(), value.clone());
@@ -626,97 +588,4 @@ impl fmt::Debug for Variant {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
-}
-
-pub(crate) fn py_repr(value: &Value) -> String {
-    match value {
-        Value::None => "None".to_string(),
-        Value::Bool(true) => "True".to_string(),
-        Value::Bool(false) => "False".to_string(),
-        Value::Int(int) => int.to_string(),
-        Value::Float(float) => py_float(*float),
-        Value::Text(text) => py_str(text),
-        Value::Bytes(bytes) => {
-            let mut out = String::from("b'");
-            for &byte in bytes {
-                match byte {
-                    b'\\' => out.push_str("\\\\"),
-                    b'\'' => out.push_str("\\'"),
-                    b'\n' => out.push_str("\\n"),
-                    b'\r' => out.push_str("\\r"),
-                    b'\t' => out.push_str("\\t"),
-                    0x20..=0x7e => out.push(byte as char),
-                    other => out.push_str(&format!("\\x{other:02x}")),
-                }
-            }
-            out.push('\'');
-            out
-        }
-        Value::Tensor(tensor) => tensor.to_string(),
-        Value::List(items) => format!(
-            "[{}]",
-            items.iter().map(py_repr).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Tuple(items) if items.len() == 1 => format!("({},)", py_repr(&items[0])),
-        Value::Tuple(items) => format!(
-            "({})",
-            items.iter().map(py_repr).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Dict(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(key, value)| format!("{}: {}", py_str(key), py_repr(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
-}
-
-pub(crate) fn py_float(float: f64) -> String {
-    if float.is_nan() {
-        "nan".to_string()
-    } else if float.is_infinite() {
-        if float > 0.0 { "inf" } else { "-inf" }.to_string()
-    } else if float.fract() == 0.0 && float.abs() < 1e16 {
-        format!("{float:.1}")
-    } else {
-        let text = format!("{float:?}");
-        match text.split_once('e') {
-            Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-                format!("{mantissa}e+{exponent:0>2}")
-            }
-            Some((mantissa, exponent)) => {
-                format!("{mantissa}e-{:0>2}", exponent.trim_start_matches('-'))
-            }
-            None => text,
-        }
-    }
-}
-
-pub(crate) fn py_str(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::new();
-    out.push(quote);
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if ch == quote => {
-                out.push('\\');
-                out.push(ch);
-            }
-            ch if (ch as u32) < 0x20 || ch as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", ch as u32));
-            }
-            ch => out.push(ch),
-        }
-    }
-    out.push(quote);
-    out
 }

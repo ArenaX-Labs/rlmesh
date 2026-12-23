@@ -17,7 +17,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshModelTarget {
@@ -73,43 +72,31 @@ pub struct RLMeshRunOptions {
     pub episodes: u64,
     pub max_episode_steps: u64,
     pub max_episode_seconds: f64,
-    pub prefetch_lead: u64,
     pub trial_index_base: u64,
-    pub execution_horizon: u32,
     pub has_episodes: bool,
     pub has_max_episode_steps: bool,
     pub has_max_episode_seconds: bool,
     pub close_env: bool,
     pub has_trust_entrypoints: bool,
     pub trust_entrypoints: bool,
-    pub has_execution_horizon: bool,
-    pub _reserved: [u8; 5],
+    pub post_quantum_integrity: bool,
+    pub _reserved: [u8; 1],
     pub instruction: *const c_char,
-    pub view: *const crate::view::RLMeshView,
-}
-pub(crate) fn seconds(v: f64) -> Result<Option<Duration>, CapiError> {
-    if v.is_nan() || v <= 0.0 {
-        return Err(CapiError::invalid_arg("max_episode_seconds must be > 0"));
-    }
-    if v == f64::INFINITY {
-        Ok(None)
-    } else {
-        Ok(Some(
-            Duration::try_from_secs_f64(v).unwrap_or(Duration::MAX),
-        ))
-    }
+    pub clock: *const crate::clock::RLMeshClock,
+    pub suites: *const *const c_char,
+    pub suites_len: usize,
 }
 pub(crate) unsafe fn options(
     p: *const RLMeshRunOptions,
 ) -> Result<rlmesh::RunOptions<'static>, CapiError> {
     let mut r = rlmesh::RunOptions::default();
     if let Some(o) = unsafe { sizing::read(p, "RLMeshRunOptions") }? {
-        if o._reserved != [0; 5] {
+        if o._reserved != [0; 1] {
             return Err(CapiError::type_error(
                 "reserved run option bytes must be zero",
             ));
         }
-        r.episodes = o.has_episodes.then_some(o.episodes);
+        r.episodes = ffi::given(o.has_episodes, o.episodes);
         r.seeds = if o.seeds.is_null() {
             if o.seeds_len != 0 {
                 return Err(CapiError::invalid_arg("null seeds with nonzero length"));
@@ -118,35 +105,37 @@ pub(crate) unsafe fn options(
         } else {
             Some(unsafe { crate::spaces::slice_arg(o.seeds, o.seeds_len, "seeds") }?.to_vec())
         };
-        r.max_episode_steps = o.has_max_episode_steps.then_some(o.max_episode_steps);
-        r.max_episode = if o.has_max_episode_seconds {
-            seconds(o.max_episode_seconds)?
-        } else {
-            None
-        };
+        r.max_episode_steps = ffi::given(o.has_max_episode_steps, o.max_episode_steps);
+        r.max_episode = ffi::given(o.has_max_episode_seconds, o.max_episode_seconds)
+            .map(rlmesh::binding::max_episode_from_secs)
+            .transpose()?;
         r.close_env = o.close_env;
         r.trust_entrypoints = o.has_trust_entrypoints.then_some(o.trust_entrypoints);
-        r.execution_horizon =
-            (o.has_execution_horizon || o.execution_horizon != 0).then_some(o.execution_horizon);
-        r.prefetch_lead = o.prefetch_lead;
+        r.clock = unsafe { crate::clock::read(o.clock) }?.map(Into::into);
+        r.suites = unsafe { ffi::suites(o.suites, o.suites_len) }?;
+        r.post_quantum_integrity = o.post_quantum_integrity;
         r.instruction = unsafe { ffi::text(o.instruction) }?;
-        r.view = unsafe { crate::view::read(o.view) }?;
         r.trial_index_base = o.trial_index_base;
         r.cancel = unsafe { o.cancel.as_ref() }.map(|c| c.0.clone());
     }
     Ok(r)
 }
-pub(crate) unsafe fn model<'a>(t: RLMeshModelTarget) -> Result<rlmesh::ModelTarget<'a>, CapiError> {
+/// The model a target names, held for as long as the run or binding lives; `None` is random.
+pub(crate) unsafe fn model(t: RLMeshModelTarget) -> Result<Option<Box<RLMeshModel>>, CapiError> {
     match t.kind {
-        1 => Ok(unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(t.handle.cast())
-        }?
-        .target()),
-        3 => Ok(rlmesh::RANDOM_SAMPLE.into()),
+        1 => Ok(Some(Box::new(unsafe { require(t.handle.cast()) }?.clone()))),
+        3 => Ok(None),
         _ => Err(CapiError::invalid_arg(
             "invalid or unsupported model target",
         )),
+    }
+}
+/// # Safety
+/// `model` outlives the target.
+pub(crate) unsafe fn target<'a>(model: &Option<Box<RLMeshModel>>) -> rlmesh::ModelTarget<'a> {
+    match model {
+        Some(model) => unsafe { &*std::ptr::from_ref(&**model) }.target(),
+        None => rlmesh::RANDOM_SAMPLE.into(),
     }
 }
 pub(crate) unsafe fn with_env<R>(
@@ -157,18 +146,9 @@ pub(crate) unsafe fn with_env<R>(
         1 => f(unsafe { ffi::text(t.address) }?
             .ok_or_else(|| CapiError::invalid_arg("null address"))?
             .into()),
-        2 => f(unsafe { t.handle.cast::<RLMeshEnvServer>().as_ref() }
-            .ok_or_else(|| CapiError::invalid_arg("null server"))?
-            .facade()
+        2 => f(unsafe { crate::env_server::require(t.handle.cast()) }?
+            .server()
             .into()),
-        3 => {
-            let mut lease = unsafe { crate::remote_api::borrow_env(t.handle.cast()) }?;
-            f(lease.get().into())
-        }
-        4 => {
-            let mut lease = unsafe { crate::remote_api::borrow_vector(t.handle.cast()) }?;
-            f(lease.get().into())
-        }
         5 => {
             let h = unsafe { t.handle.cast::<RLMeshEnv>().as_ref() }
                 .ok_or_else(|| CapiError::invalid_arg("null env"))?;
@@ -215,25 +195,23 @@ pub unsafe extern "C" fn rlmesh_run(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out, std::ptr::null_mut())
         }?;
+        let held = unsafe { model(model_target) }?;
         let opts = unsafe { options(p) }?;
         let raw = unsafe { sizing::read(p, "RLMeshRunOptions") }?;
-        let mut hooks =
-            unsafe { run_hooks::borrow(raw.map_or(std::ptr::null_mut(), |o| o.hooks)) }?;
+        let hooks = raw.and_then(|o| unsafe { run_hooks::hold(o.hooks) });
+        let mut hooks = hooks.as_deref().map(run_hooks::lock).transpose()?;
         let options = rlmesh::RunOptions {
             hooks: hooks.as_deref_mut().map(|h| h as &mut dyn rlmesh::RunHooks),
             ..opts
         };
-        let m = unsafe { model(model_target) }?;
-        let result = unsafe { with_env(env, |e| Ok(rlmesh::run(m, e, options)?)) }?;
+        let token = options.cancel.clone().unwrap_or_default();
+        let options = rlmesh::RunOptions {
+            cancel: Some(token.clone()),
+            ..options
+        };
+        let result = rlmesh::binding::interruptible(&token, || unsafe {
+            with_env(env, |e| Ok(rlmesh::run(target(&held), e, options)?))
+        })?;
         run_results::output(out, result)
     })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_model_run(
-    model: *mut RLMeshModel,
-    env: RLMeshEnvTarget,
-    p: *const RLMeshRunOptions,
-    out: *mut *mut RLMeshRunResult,
-) -> RLMeshStatus {
-    unsafe { rlmesh_run(rlmesh_model_target(model), env, p, out) }
 }

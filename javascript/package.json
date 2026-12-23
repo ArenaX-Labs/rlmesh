@@ -1,0 +1,52 @@
+{
+  "name": "rlmesh",
+  "version": "0.2.0-alpha.8",
+  "private": true,
+  "description": "RLMesh in JavaScript: serve environments, run models and put robots on a session from Node, and watch and drive robots from a page",
+  "license": "MIT OR Apache-2.0",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "./dist/managed.js",
+    "./dist/managed.node.js"
+  ],
+  "exports": {
+    ".": {
+      "browser": {
+        "types": "./dist/browser.d.ts",
+        "default": "./dist/browser.js"
+      },
+      "default": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      }
+    },
+    "./managed": {
+      "node": {
+        "types": "./dist/managed/node.d.ts",
+        "default": "./dist/managed.node.js"
+      },
+      "default": {
+        "types": "./dist/managed/index.d.ts",
+        "default": "./dist/managed.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/run.mjs",
+    "test:e2e": "node tests/run.mjs --e2e"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

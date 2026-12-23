@@ -11,7 +11,9 @@ mod factories;
 mod redaction;
 mod remote_client;
 mod serving;
+mod shapes;
 mod shutdown;
+mod unknown_step;
 
 thread_local! {
     static CLIENT: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
@@ -40,6 +42,7 @@ struct Counter {
     fail_step: Option<Error>,
     metadata: Option<Metadata>,
     slow: Option<Duration>,
+    gate: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl Counter {
@@ -50,6 +53,7 @@ impl Counter {
             fail_step: None,
             metadata: None,
             slow: None,
+            gate: None,
         }
     }
 
@@ -90,6 +94,9 @@ impl Env for Counter {
         if let Some(slow) = self.slow {
             std::thread::sleep(slow);
         }
+        if let Some(gate) = &self.gate {
+            let _ = gate.recv();
+        }
         self.step += 1;
         let reward = match action {
             Some(Value::Int(action)) => action as f64,
@@ -127,6 +134,18 @@ fn step(remote: &mut RemoteEnv, action: i64) -> crate::Result<(Value, f64, bool,
 
 fn dial(address: &str) -> crate::Result<RemoteEnv> {
     RemoteEnv::new(RemoteEnvOptions::default().address(address))
+}
+
+/// The builtin class an env's failure reached the client with.
+fn raised(err: &Error) -> Option<&str> {
+    match err {
+        Error::Environment(err) => err.class.as_deref(),
+        _ => None,
+    }
+}
+
+fn dial_vector(address: &str) -> RemoteVectorEnv {
+    RemoteVectorEnv::new(RemoteEnvOptions::default().address(address)).unwrap()
 }
 
 struct Pair {

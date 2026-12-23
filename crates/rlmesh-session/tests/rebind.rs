@@ -16,10 +16,19 @@ use rlmesh_session::{
 };
 
 const WAIT: Duration = Duration::from_secs(20);
+// For a holder that must stay live throughout: longer than a loaded machine holds its heartbeats.
+const LIVE_GRACE: Duration = Duration::from_secs(5);
 
 const ARM: &str = r#"{
     "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
             "command": "position", "safe": "stop", "hold_max_ms": 100, "max_action_age_ms": 1000}
+}"#;
+
+// For an arm that gets no chunk while a publisher is away: it holds for longer than the absence,
+// where `ARM` would go safe and end its lease.
+const PATIENT_ARM: &str = r#"{
+    "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
+            "command": "position", "safe": "stop", "hold_max_ms": 5000, "max_action_age_ms": 1000}
 }"#;
 
 const TRACKER: &str = r#"{"target": {"kind": "joints", "count": 2, "fields": ["pos"], "hz": 50}}"#;
@@ -45,6 +54,10 @@ struct World {
 
 impl World {
     async fn start() -> Self {
+        Self::start_with(Duration::from_millis(300)).await
+    }
+
+    async fn start_with(lease_grace: Duration) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(
                 tracing_subscriber::EnvFilter::try_from_default_env()
@@ -59,8 +72,8 @@ impl World {
         let session = SessionId::new();
         let mut config = HostConfig::new(tenant.clone(), session);
         config.clock = SystemMonotonicClock.shared();
-        config.lease_grace = Duration::from_millis(300);
-        config.presence_grace = Duration::from_millis(600);
+        config.lease_grace = lease_grace;
+        config.presence_grace = lease_grace * 2;
         config.rearm_robots = true;
         config.health_log = None;
         let host = SessionHost::start(transport, config).await.expect("host");
@@ -335,8 +348,9 @@ fn run(controller: &Arc<Controller>) -> std::thread::JoinHandle<Result<(), RunEr
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_restarts() {
-    let world = World::start().await;
-    let arm = world.robot("ur10e", ARM).await;
+    // The host takes this long to miss the killed tracker, and the arm holds for longer.
+    let world = World::start_with(Duration::from_secs(2)).await;
+    let arm = world.robot("ur10e", PATIENT_ARM).await;
     arm.participant().arm().await.expect("arm");
     let log: Log = Arc::default();
     let arm_loop = spin_arm(arm.clone(), log.clone());
@@ -359,8 +373,8 @@ async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_re
         driven_since(&log, 0.25, started)
     })
     .await;
-    wait_until("the tracker past seq 40", || {
-        first_seq.load(Ordering::Relaxed) >= 40
+    wait_until("the tracker past seq 100", || {
+        first_seq.load(Ordering::Relaxed) >= 100
     })
     .await;
 
@@ -377,7 +391,11 @@ async fn a_controller_reading_a_publishing_controller_reads_it_again_after_it_re
         driver.stats().skipped(SkipReason::PublisherGone) > 0
     })
     .await;
-    assert!(driver.holds(), "the arm's lease is kept meanwhile");
+    let ended = world.host.snapshot().ended;
+    assert!(
+        driver.holds() && ended.is_empty(),
+        "the arm's lease is kept meanwhile: {ended:?}"
+    );
 
     let tracker = world.publisher("tracker", TRACKER).await;
     let second_seq = Arc::new(AtomicU64::new(0));
@@ -415,8 +433,8 @@ const BASE: &str = r#"{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_robot_whose_state_is_read_leaves_and_comes_back_and_the_arm_keeps_its_lease() {
-    let world = World::start().await;
-    let arm = world.robot("ur10e", ARM).await;
+    let world = World::start_with(LIVE_GRACE).await;
+    let arm = world.robot("ur10e", PATIENT_ARM).await;
     arm.participant().arm().await.expect("arm");
     let log: Log = Arc::default();
     let arm_loop = spin_arm(arm.clone(), log.clone());

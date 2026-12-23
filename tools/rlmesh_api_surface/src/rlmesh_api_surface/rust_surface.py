@@ -145,7 +145,7 @@ class _CrateLoader:
                 "rustdoc",
                 "--quiet",
                 "--package",
-                package,
+                f"{package}@{self.workspace[package]}",
                 "--lib",
                 *(
                     ["--features", ",".join(self.features[package])]
@@ -166,7 +166,7 @@ class _CrateLoader:
         return self.target_dir / "doc" / f"{crate}.json"
 
 
-def _cargo_workspace(repo_root: Path) -> tuple[set[str], Path]:
+def _cargo_workspace(repo_root: Path) -> tuple[dict[str, str], Path]:
     metadata = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps"],
@@ -176,8 +176,8 @@ def _cargo_workspace(repo_root: Path) -> tuple[set[str], Path]:
             text=True,
         ).stdout
     )
-    names = {package["name"] for package in metadata["packages"]}
-    return names, Path(metadata["target_directory"])
+    versions = {package["name"]: package["version"] for package in metadata["packages"]}
+    return versions, Path(metadata["target_directory"])
 
 
 @dataclass

@@ -8,15 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use rlmesh::{ErrorClass, ErrorCode, ModelErrorCode};
 
-/// Integer values are stable (ABI). Values 0-8 and 99 keep their original
-/// discriminants; 9-12 are the cross-language error classes.
+/// Integer values are stable (ABI).
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RLMeshStatus {
     Ok = 0,
     InvalidArgument = 1,
-    #[allow(dead_code)]
-    InvalidValue = 2,
     Environment = 3,
     Model = 4,
     Connection = 5,
@@ -90,16 +87,11 @@ impl RLMeshErrorClass {
         }
     }
 
-    fn to_rust(value: c_int) -> Option<ErrorClass> {
-        let index = usize::try_from(value).ok()?.checked_sub(1)?;
-        ErrorClass::ALL.get(index).copied()
-    }
-
     fn for_status(status: RLMeshStatus) -> Self {
         match status {
             RLMeshStatus::Ok => Self::Invalid,
             RLMeshStatus::InvalidArgument => Self::ValueError,
-            RLMeshStatus::InvalidValue | RLMeshStatus::Type => Self::TypeError,
+            RLMeshStatus::Type => Self::TypeError,
             RLMeshStatus::Environment => Self::EnvironmentException,
             RLMeshStatus::Model => Self::ModelException,
             RLMeshStatus::Connection => Self::ConnectionError,
@@ -245,7 +237,7 @@ impl CallbackFrame {
             payload: CALLBACK_PAYLOAD.with(|s| s.borrow_mut().take()),
         };
         // A new callback must not observe an earlier request's last error.
-        let previous = LAST_ERROR.with(|slot| slot.borrow_mut().take());
+        let previous = last_error(|slot| slot.borrow_mut().take());
         drop(previous);
         frame
     }
@@ -267,6 +259,15 @@ thread_local! {
 pub(crate) fn callback_message() -> String {
     CALLBACK_MESSAGE.with(|s| s.borrow().as_ref().map(|v| v.0.clone()).unwrap_or_default())
 }
+/// The text of the library call that failed with `status` in this callback, if it is the one the
+/// callback returns.
+pub(crate) fn failed_call_text(status: i32) -> Option<String> {
+    last_error(|slot| {
+        let slot = slot.borrow();
+        let last = slot.as_ref().filter(|last| last.status as i32 == status)?;
+        Some(last.text.to_string_lossy().into_owned())
+    })
+}
 pub(crate) fn callback_recoverable() -> bool {
     CALLBACK_MESSAGE.with(|s| s.borrow().as_ref().is_some_and(|v| v.1))
 }
@@ -276,14 +277,6 @@ pub(crate) fn attach_callback_payload(error: rlmesh::Error) -> rlmesh::Error {
         Some(p) => rlmesh::binding::AttachedError::attach(error, p),
         None => error,
     }
-}
-/// Record an owned opaque payload for the current callback failure.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_ext_callback_set_error_payload(
-    pointer: *mut c_void,
-    free: Option<unsafe extern "C" fn(*mut c_void)>,
-) {
-    rlmesh_ext_callback_set_tagged_error_payload(pointer, free, std::ptr::null());
 }
 /// Attach an opaque type/domain tag; the library never dereferences it.
 #[unsafe(no_mangle)]
@@ -301,17 +294,8 @@ pub extern "C" fn rlmesh_ext_callback_set_tagged_error_payload(
     });
     drop(previous);
 }
-/// Transfer the failing caller's last host exception. A second take is NULL.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_ext_last_error_take_payload() -> *mut c_void {
-    let Some(mut owned) = take_last_payload() else {
-        return std::ptr::null_mut();
-    };
-    owned.free = None;
-    owned.pointer
-}
 fn take_last_payload() -> Option<OpaquePayload> {
-    let payload = LAST_ERROR.with(|slot| slot.borrow_mut().as_mut()?.payload.take())?;
+    let payload = last_error(|slot| slot.borrow_mut().as_mut()?.payload.take())?;
     payload.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 /// Transfer a payload together with its owner's deleter and opaque tag.
@@ -405,6 +389,7 @@ impl From<rlmesh::Error> for CapiError {
 struct LastError {
     payload: Option<HostPayload>,
     message: CString,
+    text: CString,
     recoverable: bool,
     status: RLMeshStatus,
     class: RLMeshErrorClass,
@@ -416,16 +401,70 @@ thread_local! {
     static LAST_ERROR: RefCell<Option<LastError>> = const { RefCell::new(None) };
 }
 
+/// A thread's slots go before the objects that live until the program exits, whose own release
+/// still calls this library.
+static EXIT_ERROR: Mutex<RefCell<Option<LastError>>> = Mutex::new(RefCell::new(None));
+
+fn last_error<R>(read: impl FnOnce(&RefCell<Option<LastError>>) -> R) -> R {
+    match LAST_ERROR.try_with(std::ptr::from_ref) {
+        // SAFETY: the slot outlives this call, which runs on its thread.
+        Ok(slot) => read(unsafe { &*slot }),
+        Err(_) => read(&EXIT_ERROR.lock().unwrap_or_else(|err| err.into_inner())),
+    }
+}
+
+struct Alive;
+impl Drop for Alive {
+    fn drop(&mut self) {}
+}
+thread_local! {
+    static ALIVE: Alive = const { Alive };
+}
+
+/// Runs `call` here, or on a thread of its own when this one has lost its thread-locals, which
+/// the runtime below needs.
+fn on_live_thread<R>(call: impl FnOnce() -> R) -> std::thread::Result<R> {
+    struct Moved<T>(T);
+    // SAFETY: this thread waits for the other one, so nothing is used from both.
+    unsafe impl<T> Send for Moved<T> {}
+    impl<T> Moved<T> {
+        fn take(self) -> T {
+            self.0
+        }
+    }
+    if ALIVE.try_with(|_| ()).is_ok() {
+        return catch_unwind(AssertUnwindSafe(call));
+    }
+    let call = Moved(call);
+    std::thread::scope(|scope| {
+        scope
+            .spawn(move || Moved((call.take())()))
+            .join()
+            .map(Moved::take)
+    })
+}
+
 fn store(err: &CapiError) {
-    let safe: Vec<u8> = err.message.bytes().filter(|&b| b != 0).collect();
-    let message = CString::new(safe).unwrap_or_default();
+    let without_nul = |text: &str| CString::new(text.replace('\0', "")).unwrap_or_default();
+    let message = without_nul(&err.message);
+    let text = without_nul(
+        err.code
+            .and_then(|code| {
+                err.message
+                    .strip_prefix('[')?
+                    .strip_prefix(code.as_str())?
+                    .strip_prefix("] ")
+            })
+            .unwrap_or(&err.message),
+    );
     let code_text = err
         .code
         .map(|code| CString::new(code.as_str()).expect("code spellings contain no NUL"));
-    let previous = LAST_ERROR.with(|slot| {
+    let previous = last_error(|slot| {
         slot.replace(Some(LastError {
             payload: err.payload.clone(),
             message,
+            text,
             recoverable: err.recoverable,
             status: err.status,
             class: err.class,
@@ -440,7 +479,8 @@ pub(crate) fn store_last_error(message: &str, recoverable: bool, status: RLMeshS
     let mut err = CapiError::new(status, message);
     err.recoverable = recoverable;
     store(&err);
-    CALLBACK_MESSAGE.with(|s| *s.borrow_mut() = Some((message.to_owned(), recoverable)));
+    let _ =
+        CALLBACK_MESSAGE.try_with(|s| *s.borrow_mut() = Some((message.to_owned(), recoverable)));
     CALLBACK_CLASS.with(|slot| slot.set(None));
 }
 
@@ -450,7 +490,7 @@ pub(crate) fn store_last_error_class(message: &str, class: i32) {
     let mut err = CapiError::from(error);
     err.message = message.to_string();
     store(&err);
-    CALLBACK_MESSAGE.with(|s| *s.borrow_mut() = Some((message.to_owned(), false)));
+    let _ = CALLBACK_MESSAGE.try_with(|s| *s.borrow_mut() = Some((message.to_owned(), false)));
     CALLBACK_CLASS.with(|slot| slot.set(Some(class)));
 }
 
@@ -480,7 +520,7 @@ pub(crate) fn error_of_class(class: RLMeshErrorClass, message: &str) -> rlmesh::
         RLMeshErrorClass::OSError => Error::Os(message),
         RLMeshErrorClass::ConnectionError => Error::Connection(message),
         RLMeshErrorClass::TimeoutError => rlmesh::binding::AttachedError::with_message(
-            Error::Timeout(std::time::Duration::ZERO),
+            Error::Timeout(std::time::Duration::ZERO, None),
             message,
         ),
         RLMeshErrorClass::KeyboardInterrupt => Error::Cancelled,
@@ -489,7 +529,7 @@ pub(crate) fn error_of_class(class: RLMeshErrorClass, message: &str) -> rlmesh::
 }
 
 pub(crate) fn last_error_recoverable() -> bool {
-    LAST_ERROR.with(|slot| slot.borrow().as_ref().is_some_and(|last| last.recoverable))
+    last_error(|slot| slot.borrow().as_ref().is_some_and(|last| last.recoverable))
 }
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {
@@ -510,7 +550,7 @@ pub(crate) fn guard<F>(f: F) -> RLMeshStatus
 where
     F: FnOnce() -> Result<(), CapiError>,
 {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match on_live_thread(f) {
         Ok(Ok(())) => RLMeshStatus::Ok,
         Ok(Err(err)) => {
             store(&err);
@@ -527,7 +567,7 @@ pub(crate) fn guard_ptr<T, F>(f: F) -> *mut T
 where
     F: FnOnce() -> Result<*mut T, CapiError>,
 {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match on_live_thread(f) {
         Ok(Ok(ptr)) => ptr,
         Ok(Err(err)) => {
             store(&err);
@@ -544,7 +584,7 @@ pub(crate) fn guard_value<T, F>(default: T, f: F) -> T
 where
     F: FnOnce() -> T,
 {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    match on_live_thread(f) {
         Ok(value) => value,
         Err(payload) => {
             store_panic(payload);
@@ -557,8 +597,18 @@ where
 /// after a nonzero status.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_message() -> *const c_char {
-    LAST_ERROR.with(|slot| match &*slot.borrow() {
+    last_error(|slot| match &*slot.borrow() {
         Some(last) => last.message.as_ptr(),
+        None => std::ptr::null(),
+    })
+}
+
+/// The same error's message without the `[CODE] ` an environment or model error's
+/// starts with. Valid until the next RLMesh call on this thread; NULL if none.
+#[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_last_error_text() -> *const c_char {
+    last_error(|slot| match &*slot.borrow() {
+        Some(last) => last.text.as_ptr(),
         None => std::ptr::null(),
     })
 }
@@ -569,7 +619,7 @@ pub extern "C" fn rlmesh_last_error_message() -> *const c_char {
 /// `RLMESH_OK` when no error is recorded.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_status() -> RLMeshStatus {
-    LAST_ERROR.with(|slot| {
+    last_error(|slot| {
         slot.borrow()
             .as_ref()
             .map_or(RLMeshStatus::Ok, |last| last.status)
@@ -586,7 +636,7 @@ pub extern "C" fn rlmesh_last_error_is_recoverable() -> c_int {
 /// The exact class of the last error on this thread; `INVALID` when none.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_class() -> RLMeshErrorClass {
-    LAST_ERROR.with(|slot| {
+    last_error(|slot| {
         slot.borrow()
             .as_ref()
             .map_or(RLMeshErrorClass::Invalid, |last| last.class)
@@ -602,7 +652,7 @@ pub extern "C" fn rlmesh_last_error_class() -> RLMeshErrorClass {
 /// `out` is NULL or points to a writable `int32_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_last_error_code(out: *mut i32) -> bool {
-    let code = LAST_ERROR.with(|slot| slot.borrow().as_ref().and_then(|last| last.code));
+    let code = last_error(|slot| slot.borrow().as_ref().and_then(|last| last.code));
     match code {
         Some(code) => {
             if let Some(out) = unsafe { out.as_mut() } {
@@ -619,7 +669,7 @@ pub unsafe extern "C" fn rlmesh_last_error_code(out: *mut i32) -> bool {
 /// thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_code_str() -> *const c_char {
-    LAST_ERROR.with(|slot| {
+    last_error(|slot| {
         slot.borrow()
             .as_ref()
             .and_then(|last| last.code_text.as_ref())
@@ -666,327 +716,5 @@ pub extern "C" fn rlmesh_model_error_code_str(code: c_int) -> *const c_char {
     static_cstr(model_code_from_wire(code).map(ModelErrorCode::as_str))
 }
 
-/// Python's spelling of a class (`"RecoverableEnvironmentException"`); NULL for
-/// `INVALID` or an unknown value. The string is static.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_error_class_name(class: c_int) -> *const c_char {
-    macro_rules! names {
-        ($($class:ident),*) => {
-            match RLMeshErrorClass::to_rust(class) {
-                $(Some(ErrorClass::$class) => concat!(stringify!($class), "\0").as_ptr().cast(),)*
-                _ => std::ptr::null(),
-            }
-        };
-    }
-    names!(
-        RLMeshException,
-        ProtocolException,
-        EnvironmentException,
-        RecoverableEnvironmentException,
-        ModelException,
-        ValueError,
-        AdapterResolutionError,
-        TypeError,
-        RuntimeError,
-        OSError,
-        ConnectionError,
-        TimeoutError,
-        KeyboardInterrupt
-    )
-}
-
-/// Class inheritance test: reflexive and transitive over the class hierarchy
-/// (`CONNECTION_ERROR` is a subclass of `OS_ERROR`). False when either value
-/// is `INVALID` or unknown.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_error_class_is_subclass(class: c_int, base: c_int) -> bool {
-    match (
-        RLMeshErrorClass::to_rust(class),
-        RLMeshErrorClass::to_rust(base),
-    ) {
-        (Some(class), Some(base)) => class.is_subclass_of(base),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use std::ffi::CStr;
-    use std::time::Duration;
-
-    use super::*;
-
-    fn text(ptr: *const c_char) -> Option<String> {
-        (!ptr.is_null()).then(|| {
-            unsafe { CStr::from_ptr(ptr) }
-                .to_string_lossy()
-                .into_owned()
-        })
-    }
-
-    fn fail_with(err: rlmesh::Error) -> RLMeshStatus {
-        guard(|| Err(CapiError::from(err)))
-    }
-
-    #[test]
-    fn each_rust_error_returns_its_status_class_and_text() {
-        let cases = [
-            (
-                rlmesh::Error::Internal("boom".into()),
-                RLMeshStatus::Internal,
-                RLMeshErrorClass::RLMeshException,
-                "boom",
-            ),
-            (
-                rlmesh::Error::Protocol("bad".into()),
-                RLMeshStatus::Protocol,
-                RLMeshErrorClass::ProtocolException,
-                "bad",
-            ),
-            (
-                rlmesh::Error::environment_recoverable("busy"),
-                RLMeshStatus::Environment,
-                RLMeshErrorClass::RecoverableEnvironmentException,
-                "[INTERNAL] busy",
-            ),
-            (
-                rlmesh::Error::model("declined"),
-                RLMeshStatus::Model,
-                RLMeshErrorClass::ModelException,
-                "[INTERNAL] declined",
-            ),
-            (
-                rlmesh::Error::invalid_argument("bad seed"),
-                RLMeshStatus::InvalidArgument,
-                RLMeshErrorClass::ValueError,
-                "bad seed",
-            ),
-            (
-                rlmesh::Error::Type("kind".into()),
-                RLMeshStatus::Type,
-                RLMeshErrorClass::TypeError,
-                "kind",
-            ),
-            (
-                rlmesh::Error::Runtime("closed".into()),
-                RLMeshStatus::Runtime,
-                RLMeshErrorClass::RuntimeError,
-                "closed",
-            ),
-            (
-                rlmesh::Error::Os("exists".into()),
-                RLMeshStatus::Os,
-                RLMeshErrorClass::OSError,
-                "exists",
-            ),
-            (
-                rlmesh::Error::Connection("reset".into()),
-                RLMeshStatus::Connection,
-                RLMeshErrorClass::ConnectionError,
-                "reset",
-            ),
-            (
-                rlmesh::Error::Timeout(Duration::from_secs(5)),
-                RLMeshStatus::Timeout,
-                RLMeshErrorClass::TimeoutError,
-                "operation timed out after 5s",
-            ),
-            (
-                rlmesh::Error::Cancelled,
-                RLMeshStatus::Cancelled,
-                RLMeshErrorClass::KeyboardInterrupt,
-                "cancelled",
-            ),
-        ];
-        for (error, status, class, message) in cases {
-            assert_eq!(fail_with(error), status);
-            assert_eq!(rlmesh_last_error_status(), status);
-            assert_eq!(rlmesh_last_error_class(), class);
-            assert_eq!(text(rlmesh_last_error_message()).as_deref(), Some(message));
-        }
-    }
-
-    #[test]
-    fn authored_timeout_text_survives_host_attachment() {
-        let error = error_of_class(RLMeshErrorClass::TimeoutError, "scripted timeout");
-        let error = rlmesh::binding::AttachedError::attach(error, 7usize);
-        assert_eq!(error.class(), rlmesh::ErrorClass::TimeoutError);
-        assert_eq!(error.to_string(), "scripted timeout");
-        let error = CapiError::from(error);
-        assert_eq!(error.status, RLMeshStatus::Timeout);
-        assert_eq!(error.message, "scripted timeout");
-    }
-
-    #[test]
-    fn codes_are_read_only_for_the_classes_that_carry_one() {
-        fail_with(rlmesh::Error::Environment(rlmesh::EnvironmentError {
-            code: ErrorCode::Busy,
-            message: "later".into(),
-            is_recoverable: true,
-            class: None,
-        }));
-        let mut code = -1;
-        assert!(unsafe { rlmesh_last_error_code(&mut code) });
-        assert_eq!(code, 4);
-        assert_eq!(text(rlmesh_last_error_code_str()).as_deref(), Some("BUSY"));
-        assert_eq!(rlmesh_last_error_is_recoverable(), 1);
-
-        fail_with(rlmesh::Error::model("declined"));
-        assert!(unsafe { rlmesh_last_error_code(&mut code) });
-        assert_eq!(code, 10);
-        assert_eq!(
-            text(rlmesh_last_error_code_str()).as_deref(),
-            Some("INTERNAL")
-        );
-        assert_eq!(rlmesh_last_error_is_recoverable(), 0);
-
-        fail_with(rlmesh::Error::Connection("reset".into()));
-        let mut untouched = 77;
-        assert!(!unsafe { rlmesh_last_error_code(&mut untouched) });
-        assert_eq!(untouched, 77);
-        assert!(rlmesh_last_error_code_str().is_null());
-        assert_eq!(rlmesh_last_error_is_recoverable(), 0);
-    }
-
-    #[test]
-    fn code_and_class_spellings_are_static_text() {
-        assert_eq!(
-            text(rlmesh_error_code_str(2)).as_deref(),
-            Some("INVALID_ACTION")
-        );
-        assert_eq!(
-            text(rlmesh_error_code_str(5)).as_deref(),
-            Some("UNSUPPORTED")
-        );
-        assert!(rlmesh_error_code_str(7).is_null());
-        assert_eq!(
-            text(rlmesh_model_error_code_str(2)).as_deref(),
-            Some("INVALID_REQUEST")
-        );
-        assert!(rlmesh_model_error_code_str(1).is_null());
-        assert_eq!(
-            text(rlmesh_error_class_name(
-                RLMeshErrorClass::RecoverableEnvironmentException as c_int
-            ))
-            .as_deref(),
-            Some("RecoverableEnvironmentException")
-        );
-        assert_eq!(
-            text(rlmesh_error_class_name(RLMeshErrorClass::OSError as c_int)).as_deref(),
-            Some("OSError")
-        );
-        assert!(rlmesh_error_class_name(0).is_null());
-        assert!(rlmesh_error_class_name(14).is_null());
-        for class in ErrorClass::ALL {
-            let value = RLMeshErrorClass::from_rust(class) as c_int;
-            assert_eq!(
-                text(rlmesh_error_class_name(value)).as_deref(),
-                Some(class.name())
-            );
-        }
-    }
-
-    #[test]
-    fn is_subclass_follows_python_mro() {
-        use RLMeshErrorClass as C;
-        let sub = |a: C, b: C| rlmesh_error_class_is_subclass(a as c_int, b as c_int);
-        assert!(sub(C::ConnectionError, C::OSError));
-        assert!(sub(C::RecoverableEnvironmentException, C::RLMeshException));
-        assert!(sub(C::RLMeshException, C::RuntimeError));
-        assert!(sub(C::ValueError, C::ValueError));
-        assert!(!sub(C::ValueError, C::RLMeshException));
-        assert!(!sub(C::Invalid, C::Invalid));
-    }
-
-    #[test]
-    fn a_panic_reports_the_rlmesh_exception_class() {
-        let status = guard(|| panic!("boom"));
-        assert_eq!(status, RLMeshStatus::Panic);
-        assert_eq!(rlmesh_last_error_class(), RLMeshErrorClass::RLMeshException);
-        assert!(rlmesh_error_class_is_subclass(
-            rlmesh_last_error_class() as c_int,
-            RLMeshErrorClass::RLMeshException as c_int
-        ));
-    }
-
-    #[test]
-    fn adapter_resolution_is_a_value_error_with_its_own_class() {
-        let status = guard(|| Err(rlmesh::Error::adapter_resolution("no bridge").into()));
-        assert_eq!(status, RLMeshStatus::InvalidArgument);
-        assert_eq!(
-            rlmesh_last_error_class(),
-            RLMeshErrorClass::AdapterResolutionError
-        );
-    }
-}
-
-#[cfg(test)]
-mod payload_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    unsafe extern "C" fn free(p: *mut c_void) {
-        let count = unsafe { Box::from_raw(p.cast::<Arc<AtomicUsize>>()) };
-        count.fetch_add(1, Ordering::SeqCst);
-        // Reentrant error reads must not meet a borrowed TLS slot.
-        let _ = rlmesh_last_error_class();
-    }
-    fn payload(count: &Arc<AtomicUsize>) -> *mut c_void {
-        Box::into_raw(Box::new(Arc::clone(count))).cast()
-    }
-    #[test]
-    fn nested_callbacks_restore_pending_class_text_and_payload() {
-        let count = Arc::new(AtomicUsize::new(0));
-        let frame = CallbackFrame::enter();
-        store_last_error_class("outer", RLMeshErrorClass::TypeError as i32);
-        rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
-        {
-            let _inner = CallbackFrame::enter();
-            store_last_error_class("inner", RLMeshErrorClass::ValueError as i32);
-            rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
-            let error = crate::ffi::callback_error("context");
-            assert_eq!(error.class(), ErrorClass::ValueError);
-            drop(error);
-        }
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        let error = crate::ffi::callback_error("context");
-        assert_eq!(error.class(), ErrorClass::TypeError);
-        assert_eq!(error.to_string(), "outer");
-        drop(frame);
-        std::thread::spawn(move || {
-            assert_eq!(guard(|| Err(error.into())), RLMeshStatus::Type);
-            let p = rlmesh_ext_last_error_take_payload();
-            assert!(!p.is_null());
-            assert!(rlmesh_ext_last_error_take_payload().is_null());
-            unsafe { free(p) };
-        })
-        .join()
-        .unwrap();
-        assert_eq!(count.load(Ordering::SeqCst), 2);
-    }
-    #[test]
-    fn payloads_free_once_on_replacement_success_and_error_overwrite() {
-        let count = Arc::new(AtomicUsize::new(0));
-        {
-            let _frame = CallbackFrame::enter();
-            rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
-            rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
-            assert_eq!(count.load(Ordering::SeqCst), 1);
-        }
-        assert_eq!(count.load(Ordering::SeqCst), 2);
-        let error = {
-            let _frame = CallbackFrame::enter();
-            rlmesh_ext_callback_set_error_payload(payload(&count), Some(free));
-            store_last_error_class("bad", RLMeshErrorClass::TypeError as i32);
-            crate::ffi::callback_error("context")
-        };
-        let clone = error.clone();
-        assert_eq!(guard(|| Err(error.into())), RLMeshStatus::Type);
-        assert_eq!(
-            guard(|| Err(CapiError::invalid_arg("replace"))),
-            RLMeshStatus::InvalidArgument
-        );
-        assert_eq!(count.load(Ordering::SeqCst), 2);
-        drop(clone);
-        assert_eq!(count.load(Ordering::SeqCst), 3);
-    }
-}
+mod tests;

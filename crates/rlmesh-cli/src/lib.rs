@@ -5,24 +5,18 @@ mod cli;
 mod container;
 mod devices;
 mod doctor;
+mod eval_plan;
 mod eval_run;
 mod host;
 mod host_identity;
 pub mod image_check;
-#[cfg(feature = "fleet")]
-mod lobby;
 mod manifest;
 mod pair;
 mod platform;
 mod profile;
-mod provision;
 mod publish;
 mod registry;
 mod render;
-#[cfg(feature = "fleet")]
-mod satellite;
-#[cfg(feature = "fleet")]
-mod scene;
 #[cfg(unix)]
 mod sys;
 pub mod variant;
@@ -35,8 +29,8 @@ use clap::error::ErrorKind;
 use clap::{ColorChoice, CommandFactory, FromArgMatches};
 use cli::{Cli, Command};
 use render::{Style, write_error, write_heading, write_key_value};
-use rlmesh::binding::managed::ProfileStore;
-pub use rlmesh::binding::managed::Settings;
+use rlmesh_managed::cli::ProfileStore;
+pub use rlmesh_managed::cli::Settings;
 
 /// Runs the CLI with settings taken from the environment.
 pub async fn run_cli(
@@ -46,8 +40,8 @@ pub async fn run_cli(
     stdout_is_terminal: bool,
     stderr_is_terminal: bool,
 ) -> Result<i32> {
-    run_cli_in(
-        Settings::from_env(),
+    run(
+        || Ok(Settings::from_env()?),
         argv,
         stdout,
         stderr,
@@ -57,11 +51,31 @@ pub async fn run_cli(
     .await
 }
 
-/// Runs the CLI with explicit settings (file locations, keychain use, API key),
-/// so a test or an embedder can confine it without touching the process
-/// environment.
+/// Runs the CLI with explicit settings (file locations, API key), so a test
+/// or an embedder can confine it without touching the process environment.
 pub async fn run_cli_in(
     settings: Settings,
+    argv: Vec<OsString>,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+    stdout_is_terminal: bool,
+    stderr_is_terminal: bool,
+) -> Result<i32> {
+    run(
+        || Ok(settings.clone()),
+        argv,
+        stdout,
+        stderr,
+        stdout_is_terminal,
+        stderr_is_terminal,
+    )
+    .await
+}
+
+/// `settings` is asked only by the commands that load a profile, and by `doctor`, which reports
+/// its error: a broken variable stops no other command.
+async fn run(
+    settings: impl Fn() -> Result<Settings>,
     argv: Vec<OsString>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
@@ -72,7 +86,11 @@ pub async fn run_cli_in(
     let stderr_style = Style::for_terminal(stderr_is_terminal);
     let command = Cli::command()
         .color(ColorChoice::Never)
-        .version(build::VERSION_LINE.as_str());
+        .version(build::VERSION_LINE.as_str())
+        .mut_subcommand("host", |host| {
+            host.version(build::VERSION_LINE.as_str())
+                .display_name("rlmeshd")
+        });
     let cli = match command
         .try_get_matches_from(std::iter::once(OsString::from("rlmesh")).chain(argv))
         .and_then(|matches| Cli::from_arg_matches(&matches))
@@ -94,19 +112,18 @@ pub async fn run_cli_in(
         | Command::CheckImage(_)
         | Command::Describe(_)
         | Command::Host(_)
-        | Command::Cockpit(_)
         | Command::Devices(_)
         | Command::Pair(_)
         | Command::HostIdentity(_)
+        | Command::Doctor(_)
+        | Command::Bench(_)
         | Command::Eval(cli::EvalArgs {
             command: cli::EvalCommand::Run(_) | cli::EvalCommand::Report(_),
         })
         | Command::Registry(cli::RegistryArgs {
             command: cli::RegistryCommand::Publish(_),
         }) => None,
-        #[cfg(feature = "fleet")]
-        Command::Scene(_) | Command::Lobby(_) => None,
-        _ => match ProfileStore::load(&settings) {
+        _ => match settings().and_then(|settings| ProfileStore::load(&settings)) {
             Ok(profiles) => Some(profiles),
             Err(error) => {
                 write_error(stderr, stderr_style, &error)?;
@@ -203,27 +220,9 @@ pub async fn run_cli_in(
         Command::CheckImage(args) => check::check_image(&args, stdout, stdout_style),
         Command::Describe(args) => check::describe(&args, stdout, stderr),
         Command::Host(args) => host::host(&args, stdout, stderr).await.map(|()| 0),
-        #[cfg(feature = "cockpit")]
-        Command::Cockpit(args) => rlmesh_cockpit::cli::run(*args)
-            .await
-            .map(|()| 0)
-            .map_err(|err| anyhow::anyhow!(err)),
-        #[cfg(not(feature = "cockpit"))]
-        Command::Cockpit(_) => {
-            writeln!(
-                stderr,
-                "this rlmesh build has no cockpit (the Linux ARM wheel leaves it out): \
-                 run `rlmesh cockpit` on a desktop machine, or `cargo install rlmesh-cockpit`"
-            )?;
-            Ok(2)
-        }
         Command::Devices(args) => devices::devices(&args, stdout).map(|()| 0),
-        #[cfg(feature = "fleet")]
-        Command::Scene(args) => scene::scene(&args, stdout).await,
-        #[cfg(feature = "fleet")]
-        Command::Lobby(args) => scene::lobby(&args, stdout).await.map(|()| 0),
         Command::Pair(args) => pair::pair(&args, stdout).await.map(|()| 0),
-        Command::Doctor(args) => doctor::doctor(&args, stdout, stdout_style),
+        Command::Doctor(args) => doctor::doctor(&args, settings().err(), stdout, stdout_style),
         Command::Bench(args) => doctor::bench(&args, stdout, stdout_style),
         Command::HostIdentity(args) => host_identity::host_identity(&args, stdout).map(|()| 0),
     };
@@ -317,7 +316,7 @@ fn version(stdout: &mut impl Write, style: Style) -> Result<()> {
         stdout,
         style,
         "Edition",
-        rlmesh_proto::CURRENT_WORKFLOW_EDITION,
+        rlmesh::binding::CURRENT_WORKFLOW_EDITION,
     )?;
     write_key_value(
         stdout,
@@ -383,29 +382,20 @@ mod tests {
 
         assert_eq!(code, 0);
         assert!(stderr.is_empty());
-        assert!(stdout.contains("version"));
-        assert!(stdout.contains("login"));
-        assert!(stdout.contains("logout"));
-        assert!(stdout.contains("registry"));
-        assert!(stdout.contains("profile"));
-        assert!(stdout.contains("whoami"));
-        assert!(stdout.contains("token"));
-        assert!(stdout.contains("eval"));
-        assert!(stdout.contains("check"));
-        assert!(stdout.contains("check-image"));
-        assert!(stdout.contains("describe"));
-        assert!(stdout.contains("doctor"));
-        assert!(stdout.contains("bench"));
-        assert!(!stdout.contains("viewer"));
-
-        let mut command = cli::Cli::command();
+        let listed: Vec<&str> = stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
+        let command = cli::Cli::command();
         let subcommands: Vec<&str> = command.get_subcommands().map(|c| c.get_name()).collect();
+        for visible in command.get_subcommands().filter(|c| !c.is_hide_set()) {
+            let name = visible.get_name();
+            assert!(listed.contains(&name), "{name} is not listed: {stdout}");
+        }
+        assert!(!stdout.contains("viewer"));
         for command_name in ["auth", "init", "probe", "build", "catalog"] {
             assert!(!subcommands.contains(&command_name), "{command_name}");
         }
-
-        let help = command.render_help().to_string();
-        assert!(!help.contains("viewer"));
     }
 
     #[tokio::test]
@@ -415,7 +405,7 @@ mod tests {
         assert_eq!(code, 0);
         assert!(stderr.is_empty());
         assert!(stdout.contains(env!("CARGO_PKG_VERSION")));
-        assert!(stdout.contains(rlmesh_proto::CURRENT_WORKFLOW_EDITION));
+        assert!(stdout.contains(rlmesh::binding::CURRENT_WORKFLOW_EDITION));
         assert!(stdout.contains("Distribution"));
         let info = rlmesh::build_info();
         assert!(
@@ -433,13 +423,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dash_dash_version_says_what_kind_of_build_this_is() {
-        let (code, stdout, stderr) = run_for_test(&["--version"]).await;
+    async fn dash_dash_version_prints_one_short_line() {
+        for flag in ["--version", "-V"] {
+            let (code, stdout, stderr) = run_for_test(&[flag]).await;
 
-        assert_eq!(code, 0);
-        assert!(stderr.is_empty());
-        assert_eq!(stdout, format!("rlmesh {}\n", *build::VERSION_LINE));
-        assert!(stdout.contains(" · session wire "), "{stdout}");
+            assert_eq!(code, 0);
+            assert!(stderr.is_empty());
+            assert_eq!(stdout, format!("rlmesh {}\n", *build::VERSION_LINE));
+            assert!(!stdout.contains("edition"), "{stdout}");
+            assert!(!stdout.contains("session wire"), "{stdout}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rlmeshd_version_prints_one_short_line_under_its_own_name() {
+        for flag in ["--version", "-V"] {
+            let (code, stdout, stderr) =
+                run_for_test(&[invoked_as(OsStr::new("rlmeshd")), &[flag]].concat()).await;
+
+            assert_eq!(code, 0);
+            assert!(stderr.is_empty(), "{stderr}");
+            assert_eq!(stdout, format!("rlmeshd {}\n", *build::VERSION_LINE));
+        }
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-"""Produce a *draft* mapping for human review, never used by parity:check.
+"""Produce a *draft* mapping for human review, never used by check:parity.
 
 Inputs are the committed Python snapshot, area parity tables, and extracted
 native surfaces (``python -m rlmesh_api_surface.parity --dump ...``). Unresolved
@@ -36,11 +36,7 @@ def table_hints(directory: Path) -> dict[str, list[tuple[str, list[str]]]]:
 
 
 def generate(root: Path, surfaces: dict) -> dict:
-    snapshot = json.loads(
-        (
-            root / "python/rlmesh/tests/api_surface/snapshots/api_surface.json"
-        ).read_text()
-    )
+    snapshot = json.loads((root / "python/surface/api_surface.json").read_text())
     expected = python_entries(snapshot)
     hints = table_hints(root / "docs/specs/language-parity")
     result = {}
@@ -309,7 +305,7 @@ def generate(root: Path, surfaces: dict) -> dict:
 
 def write_toml(data: dict) -> str:
     lines = [
-        "# Reviewed language parity mapping. Edit intentionally; parity:check never regenerates it."
+        "# Reviewed language parity mapping. Edit intentionally; check:parity never regenerates it."
     ]
 
     def quote(value):

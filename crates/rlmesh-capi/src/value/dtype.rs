@@ -22,13 +22,6 @@ pub extern "C" fn rlmesh_dtype_str(dtype: i32) -> *const std::ffi::c_char {
     dtype_from_c(dtype).map_or(std::ptr::null(), |dtype| static_str(dtype.as_str()))
 }
 
-/// Byte size of one element of `dtype`, or 0 for `INVALID`, `OTHER` or an
-/// unknown value.
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_ext_dtype_size(dtype: i32) -> usize {
-    dtype_from_c(dtype).map_or(0, rlmesh::ext::dtype_size)
-}
-
 pub(crate) fn static_str(text: &'static str) -> *const std::ffi::c_char {
     use std::collections::HashMap;
     use std::ffi::CString;

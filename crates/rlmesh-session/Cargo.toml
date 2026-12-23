@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-session"
-description = "Internal RLMesh crate (unstable Rust API): real-time sessions (protocol v2) on Zenoh: the session host, participants, clock offsets and per-class transport."
+description = "Real-time RLMesh sessions over Zenoh: the session host, participants and transport. Internal to RLMesh, so use the rlmesh crate."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
@@ -27,10 +27,9 @@ image = { workspace = true, features = ["jpeg"] }
 jpeg-encoder = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true, optional = true }
-mdns-sd = { workspace = true, optional = true }
 mcap = { workspace = true, optional = true }
 rand = { workspace = true }
-rlmesh-session-core = { workspace = true }
+rlmesh-protocol = { workspace = true }
 rustls = { workspace = true, optional = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -49,9 +48,11 @@ tower-http = { workspace = true, features = ["fs", "set-header"], optional = tru
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"], optional = true }
 # No `transport_multilink` or pubkey auth: both pull `rsa` (RUSTSEC-2023-0071).
-# `unstable` is the only way Zenoh sets per-publisher reliability.
+# `unstable` is the only way Zenoh sets per-publisher reliability. `internal`, which may change in
+# any release, is the only way two sessions share one link (`Transport::another_session`).
 zenoh = { workspace = true, features = [
   "auth_usrpwd",
+  "internal",
   "transport_tcp",
   "transport_unixsock-stream",
   "unstable",
@@ -59,7 +60,6 @@ zenoh = { workspace = true, features = [
 zeroize = { workspace = true }
 
 [dev-dependencies]
-clap = { workspace = true, features = ["derive"] }
 rcgen = { workspace = true }
 serde_json = { workspace = true }
 socket2 = { workspace = true, features = ["all"] }
@@ -69,6 +69,8 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 
 [features]
 default = ["record"]
+# Experimental, unfrozen: the pair suite `x25519-mlkem768-hfs-experimental`.
+x25519-mlkem768-experimental = ["rlmesh-protocol/x25519-mlkem768-experimental"]
 gateway = [
   "dep:axum",
   "dep:blake3",
@@ -78,10 +80,9 @@ gateway = [
   "dep:tokio-rustls",
   "dep:tower-http",
   "dep:tracing-subscriber",
+  "rlmesh-protocol/gateway",
   "tokio/net",
 ]
-# Unreleased: off in every release; CI builds and tests it.
-fleet = ["dep:mdns-sd", "rlmesh-session-core/fleet"]
 record = ["dep:mcap"]
 
 [target.'cfg(unix)'.dependencies]

@@ -4,15 +4,14 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
 use crate::cancel::RLMeshExtCancelToken;
-use crate::codec::RLMeshBytes;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, RLMeshEnv, RLMeshVectorEnv};
 use crate::env_server::RLMeshEnvTags;
 use crate::ffi;
-use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
-use crate::variant::{RLMeshVariant, RLMeshVariantList, RLMeshVariantSink};
+use crate::value::handle::{RLMeshValue, value_ref, write_out};
+use crate::variant::RLMeshVariantSink;
 use rlmesh::{EnvFactory, EnvFactoryExt, Error, MadeEnv, Metadata, TagParam, Value, Variant};
 use std::cell::RefCell;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{c_char, c_void};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -179,7 +178,7 @@ fn check(status: i32) -> rlmesh::Result<()> {
     if status == 0 {
         Ok(())
     } else {
-        Err(ffi::callback_error("env"))
+        Err(ffi::callback_error("env", status))
     }
 }
 impl EnvFactory for Factory {
@@ -204,7 +203,7 @@ impl EnvFactory for Factory {
         let mut out = std::ptr::null_mut();
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status = unsafe { callback(data.ud, &params, &mut out) };
-        let error = (status != 0).then(|| ffi::callback_error("env"));
+        let error = (status != 0).then(|| ffi::callback_error("env", status));
         let tags = if out.is_null() {
             None
         } else {
@@ -248,7 +247,7 @@ impl EnvFactory for Factory {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status =
             unsafe { d.vt.make.expect("validated make")(d.ud, &kwargs, &mut env, &mut vector) };
-        let error = (status != 0).then(|| ffi::callback_error("env"));
+        let error = (status != 0).then(|| ffi::callback_error("env", status));
         let env = if env.is_null() {
             None
         } else {
@@ -408,25 +407,6 @@ pub unsafe extern "C" fn rlmesh_env_factory_free(f: *mut RLMeshEnvFactory) {
         }
     });
 }
-macro_rules! hook {
-    ($name:ident,$method:ident) => {
-        #[unsafe(no_mangle)]
-        pub extern "C" fn $name(f: *mut RLMeshEnvFactory) -> RLMeshStatus {
-            guard(|| {
-                let f = unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    require(f)
-                }?;
-                let _busy = enter(f)?;
-                let _scope = Scope::new(Arc::clone(&f.data));
-                Factory.$method()?;
-                Ok(())
-            })
-        }
-    };
-}
-hook!(rlmesh_env_factory_prepare, prepare);
-hook!(rlmesh_env_factory_close, close);
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_factory_make(
     f: *mut RLMeshEnvFactory,
@@ -470,137 +450,6 @@ pub extern "C" fn rlmesh_env_factory_make(
             /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
             write_out(out_vector, vector)
         }
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_factory_tags(
-    f: *const RLMeshEnvFactory,
-    out: *mut *mut RLMeshEnvTags,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                require(f)?
-                    .data
-                    .tags
-                    .clone()
-                    .map_or(std::ptr::null_mut(), |t| {
-                        Box::into_raw(Box::new(RLMeshEnvTags::new(t)))
-                    }),
-            )
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_factory_tags_for(
-    f: *mut RLMeshEnvFactory,
-    params: *const RLMeshValue,
-    out: *mut *mut RLMeshEnvTags,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let f = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            require(f)
-        }?;
-        let _busy = enter(f)?;
-        let _scope = Scope::new(Arc::clone(&f.data));
-        let tags = Factory::tags_for(&ffi::dict(params)?.unwrap_or_default())?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                tags.map_or(std::ptr::null_mut(), |t| {
-                    Box::into_raw(Box::new(RLMeshEnvTags::new(t)))
-                }),
-            )
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_factory_enumerate_variants(
-    f: *mut RLMeshEnvFactory,
-    out: *mut *mut RLMeshVariantList,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let f = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            require(f)
-        }?;
-        let _busy = enter(f)?;
-        let _scope = Scope::new(Arc::clone(&f.data));
-        let variants = Factory::enumerate_variants()?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                variants.map_or(std::ptr::null_mut(), |v| {
-                    Box::into_raw(Box::new(RLMeshVariantList(
-                        v.into_iter().map(RLMeshVariant::new).collect(),
-                    )))
-                }),
-            )
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_factory_reset_options(
-    f: *const RLMeshEnvFactory,
-    out: *mut *mut RLMeshValue,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let v = Value::List(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require(f)
-            }?
-            .data
-            .reset_options
-            .iter()
-            .cloned()
-            .map(Value::Text)
-            .collect(),
-        );
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, into_handle(v))
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_factory_workflow_edition(
-    f: *const RLMeshEnvFactory,
-    out_has: *mut bool,
-    out: *mut RLMeshBytes,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() || out_has.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let edition = &unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(f)
-        }?
-        .data
-        .edition;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_has, edition.is_some())
-        }?;
-        ffi::bytes(out, edition.clone().unwrap_or_default())
     })
 }
 #[unsafe(no_mangle)]
@@ -688,76 +537,6 @@ pub unsafe extern "C" fn rlmesh_ext_env_factory_start(
         crate::env_server::factory_output(server, drain, out)
     })
 }
-struct Entry {
-    raw: RLMeshTagParam,
-    _name: CString,
-    default_: RLMeshValue,
-    choices: RLMeshValue,
-}
-#[allow(clippy::vec_box)]
-pub struct RLMeshTagParamList(Vec<Box<Entry>>);
-#[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_env_factory_tag_params(
-    f: *const RLMeshEnvFactory,
-    out: *mut *mut RLMeshTagParamList,
-) -> RLMeshStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        let f = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            require(f)
-        }?;
-        let mut entries = Vec::new();
-        for p in &f.data.params {
-            let name = CString::new(p.name.clone())
-                .map_err(|_| CapiError::invalid_arg("tag param name contains NUL"))?;
-            let mut entry = Box::new(Entry {
-                raw: RLMeshTagParam {
-                    struct_size: std::mem::size_of::<RLMeshTagParam>(),
-                    name: name.as_ptr(),
-                    default_: std::ptr::null(),
-                    choices: std::ptr::null(),
-                },
-                _name: name,
-                default_: RLMeshValue::new(p.default_.clone()),
-                choices: RLMeshValue::new(Value::List(p.choices.clone())),
-            });
-            entry.raw.default_ = &entry.default_;
-            entry.raw.choices = &entry.choices;
-            entries.push(entry);
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, Box::into_raw(Box::new(RLMeshTagParamList(entries))))
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_tag_param_list_len(p: *const RLMeshTagParamList) -> usize {
-    guard_value(0, || unsafe { p.as_ref() }.map_or(0, |p| p.0.len()))
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_tag_param_list_get(
-    p: *const RLMeshTagParamList,
-    i: usize,
-) -> *const RLMeshTagParam {
-    guard_value(std::ptr::null(), || {
-        unsafe { p.as_ref() }
-            .and_then(|p| p.0.get(i))
-            .map_or(std::ptr::null(), |e| std::ptr::from_ref(&e.raw))
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_tag_param_list_free(p: *mut RLMeshTagParamList) {
-    guard_value((), || {
-        if !p.is_null() {
-            drop(unsafe { Box::from_raw(p) });
-        }
-    });
-}
-
 enum MadeGate {
     Env(BorrowedEnv),
     Vector(BorrowedVectorEnv),

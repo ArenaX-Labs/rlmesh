@@ -1,6 +1,6 @@
 [package]
 name = "rlmesh-device"
-description = "Internal RLMesh crate (unstable Rust API): the device runtime a networked board (an ESP32) links as a static library with a C header: the session's crypto and the robot edge over the no_std core, with the platform's clock and randomness passed in."
+description = "The device runtime an ESP32 links as a static library with a C header. Internal to RLMesh."
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
@@ -19,10 +19,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 # Not `workspace = true`: that entry keeps the default features (std).
-rlmesh-session-core = { version = "=0.2.0-alpha.7", path = "../rlmesh-session-core", default-features = false, features = [
-  "fleet",
-] }
-rlmesh-tether = { version = "=0.2.0-alpha.7", path = "../rlmesh-tether" }
+rlmesh-protocol = { version = "=0.2.0-alpha.8", path = "../rlmesh-protocol", default-features = false }
 zeroize = { version = "1", default-features = false }
 bytes = { version = "1.9", default-features = false }
 
@@ -32,14 +29,9 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 zenoh = { workspace = true }
 
-[[example]]
-name = "lobby_board"
-required-features = ["fleet"]
-
 [features]
 default = ["std"]
-std = ["rlmesh-session-core/std"]
-fleet = ["rlmesh-session/fleet"]
+std = ["rlmesh-protocol/std"]
 
 [lints]
 workspace = true

@@ -20,7 +20,7 @@
 //! with an external or device watchdog. The `blend` and `rtc_prefix` merge
 //! controllers are refused at declaration.
 
-pub use rlmesh_session_core::edge::{command, core, fallback, queue};
+pub use rlmesh_protocol::edge::{command, core, fallback, queue};
 pub mod error;
 pub mod robot;
 pub mod runtime;

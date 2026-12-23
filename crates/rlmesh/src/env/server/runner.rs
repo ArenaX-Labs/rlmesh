@@ -2,16 +2,16 @@
 //! a background serve, and cleaning up what it held.
 
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::lifecycle::{ShutdownTrigger, await_close_with_timeout};
 
 use super::wrappers::Marked;
-use super::{Listener, Resources, Served, Shared, in_callback, lock};
+use super::{Resources, Served, Shared, in_callback, lock};
 use crate::env::sync_wire::{Actor, ActorRunner, SyncLane, SyncVector};
 use crate::env::wire::{WireEnvAdapter, WireLaneAdapter};
 use crate::env::{Env, VectorEnv};
+use crate::lockstep::EnvBinding;
 use crate::{Error, Result};
 
 enum Runner {
@@ -53,66 +53,43 @@ impl Shared {
     }
 }
 pub(super) struct BackgroundCancel {
-    pub(super) stop: Arc<std::sync::atomic::AtomicBool>,
     pub(super) probe: Arc<CancelProbe>,
-    pub(super) thread: Option<JoinHandle<()>>,
+    _on_fire: Arc<crate::ext::OnFire>,
 }
 impl BackgroundCancel {
     pub(super) fn start(
         subscription: crate::ext::CancelSubscription,
         trigger: ShutdownTrigger,
-    ) -> Result<Self> {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let stop = Arc::new(AtomicBool::new(false));
+    ) -> Self {
         let probe = Arc::new(CancelProbe {
             subscription,
             trigger,
             cancelled: Mutex::new(false),
         });
-        let (stop_flag, watched) = (Arc::clone(&stop), Arc::clone(&probe));
-        let thread = std::thread::Builder::new()
-            .name("rlmesh-factory-cancel".into())
-            .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
-                    watched.sample();
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            })
-            .map_err(|err| {
-                Error::Internal(format!("failed to spawn cancellation watcher: {err}"))
-            })?;
-        Ok(Self {
-            stop,
+        let watched = Arc::clone(&probe);
+        let on_fire: Arc<crate::ext::OnFire> = Arc::new(move || watched.sample());
+        probe.subscription.on_fire(&on_fire);
+        on_fire();
+        Self {
             probe,
-            thread: Some(thread),
-        })
-    }
-    pub(super) fn stop(mut self) -> bool {
-        self.finish();
-        *lock(&self.probe.cancelled)
-    }
-    fn finish(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            _on_fire: on_fire,
         }
     }
-}
-impl Drop for BackgroundCancel {
-    fn drop(&mut self) {
-        self.finish();
+    pub(super) fn stop(self) -> bool {
+        *lock(&self.probe.cancelled)
     }
 }
 
 pub(super) fn run(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Result<()> {
-    run_inner(resources, shared, foreground)
+    // Waiting for the server on a thread that serves it would wait for itself.
+    in_callback(shared.id, || run_inner(resources, shared, foreground))
 }
 
 fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Result<()> {
     let Resources {
         served,
         runtime,
-        listener,
+        binding,
         workflow_edition,
         close_timeout,
         close_env_on_shutdown,
@@ -122,12 +99,13 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
     let contract = shared.contract.clone();
     let parts = ServeParts {
         runtime,
-        listener,
+        binding,
         workflow_edition,
         close_timeout,
         close_env_on_shutdown,
         shutdown: shared.shutdown.clone(),
         announce,
+        id,
     };
     match served {
         Served::Lanes(lanes) => {
@@ -172,12 +150,13 @@ fn run_inner(resources: Resources, shared: &Arc<Shared>, foreground: bool) -> Re
 
 struct ServeParts {
     runtime: tokio::runtime::Runtime,
-    listener: Listener,
+    binding: EnvBinding,
     workflow_edition: String,
     close_timeout: Duration,
     close_env_on_shutdown: bool,
     shutdown: ShutdownTrigger,
     announce: Option<crate::binding::Announce>,
+    id: u64,
 }
 
 trait Driven: crate::lockstep::Served {}
@@ -190,45 +169,40 @@ fn drive<E: Driven + Send + Sync + 'static>(
 ) -> Result<()> {
     let ServeParts {
         runtime,
-        listener,
+        binding,
         workflow_edition,
         close_timeout,
         close_env_on_shutdown,
         shutdown,
         announce,
+        id,
     } = parts;
     let serve = move || -> Result<()> {
         runtime.block_on(async move {
             let environment = Arc::new(environment);
-            let serve_result = match listener {
-                Listener::Lockstep(binding) => {
-                    let cancel = tokio_util::sync::CancellationToken::new();
-                    let stop = {
-                        let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
-                        tokio::spawn(async move {
-                            shutdown.cancelled().await;
-                            cancel.cancel();
-                        })
-                    };
-                    let options = crate::lockstep::ServeOptions {
-                        workflow_edition: Some(workflow_edition),
-                        driver_defaults: None,
-                        record: std::env::var_os("RLMESH_LOCKSTEP_RECORD").map(Into::into),
-                        announce,
-                    };
-                    let served = binding
-                        .serve(Arc::clone(&environment) as _, options, cancel)
-                        .await
-                        .map_err(|err| Error::server(err.to_string()));
-                    stop.abort();
-                    served
-                }
+            let options = crate::lockstep::ServeOptions {
+                workflow_edition: Some(workflow_edition),
+                driver_defaults: None,
+                record: std::env::var_os(super::RECORD_VAR)
+                    .filter(|path| !path.is_empty())
+                    .map(Into::into),
+                announce,
+                stop_timeout: Some(close_timeout),
             };
+            let serve_result = binding
+                .serve(Arc::clone(&environment) as _, options, shutdown.token())
+                .await
+                .map_err(|err| match err {
+                    crate::lockstep::GymError::Unreachable(why) => Error::Connection(why),
+                    other => Error::server(other.to_string()),
+                });
             // A transport failure begins stopping before close callbacks; later token firings cannot replace it.
             shutdown.trigger("serve ended");
             let close_result = if close_env_on_shutdown {
                 let close = async { crate::lockstep::Served::close(&*environment).await };
-                match await_close_with_timeout(close, Some(close_timeout)).await {
+                // One budget from the shutdown on: the serve's stop spent part of it.
+                let left = shutdown.left_of(close_timeout);
+                match await_close_with_timeout(close, Some(left)).await {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(err)) => Err(Error::Internal(err.message)),
                     Err(timeout) => Err(Error::Internal(format!(
@@ -249,7 +223,7 @@ fn drive<E: Driven + Send + Sync + 'static>(
     }
     let server = std::thread::Builder::new()
         .name("rlmesh-env-server".to_string())
-        .spawn(serve)
+        .spawn(move || in_callback(id, serve))
         .map_err(|err| Error::Internal(format!("failed to spawn server thread: {err}")))?;
     runner.run();
     server.join().unwrap_or_else(|_| {
@@ -266,6 +240,11 @@ fn serve_failure(serve: Result<()>, close: Result<()>) -> Result<()> {
     };
     match (serve, close) {
         (Ok(()), Ok(())) => Ok(()),
+        (Err(Error::Connection(lost)), Ok(())) => Err(Error::Connection(lost)),
+        (Err(Error::Connection(lost)), Err(close)) => Err(Error::Connection(format!(
+            "{lost}; close failed: {}",
+            text(close)
+        ))),
         (Err(err), Ok(())) | (Ok(()), Err(err)) => {
             Err(Error::Internal(format!("serve failed: {}", text(err))))
         }
@@ -281,12 +260,14 @@ pub(super) fn cleanup_ready(resources: Resources, shared: &Arc<Shared>) -> Resul
     let Resources {
         served,
         runtime,
-        listener,
+        binding,
         close_timeout,
         close_env_on_shutdown,
         ..
     } = resources;
-    listener.release(&runtime);
+    std::thread::scope(|scope| {
+        scope.spawn(|| runtime.block_on(binding.close()));
+    });
     drop(runtime);
     let id = shared.id;
     if !close_env_on_shutdown {
@@ -297,15 +278,21 @@ pub(super) fn cleanup_ready(resources: Resources, shared: &Arc<Shared>) -> Resul
     let thread = std::thread::Builder::new()
         .name("rlmesh-env-close".to_string())
         .spawn(move || {
+            let failure =
+                |err| super::super::sync_wire::authored_failure("close", &err).to_string();
             let result = in_callback(id, || match served {
-                Served::Lanes(mut lanes) => lanes.iter_mut().try_for_each(|lane| {
-                    in_callback(id, || lane.close()).map_err(|err| {
-                        super::super::sync_wire::authored_failure("close", &err).to_string()
+                Served::Lanes(mut lanes) => std::thread::scope(|scope| {
+                    let closing: Vec<_> = lanes
+                        .iter_mut()
+                        .map(|lane| scope.spawn(move || in_callback(id, || lane.close())))
+                        .collect();
+                    let closed: Vec<_> = closing.into_iter().map(|lane| lane.join()).collect();
+                    closed.into_iter().try_for_each(|lane| {
+                        lane.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                            .map_err(failure)
                     })
                 }),
-                Served::Vector(mut env) => in_callback(id, || env.close()).map_err(|err| {
-                    super::super::sync_wire::authored_failure("close", &err).to_string()
-                }),
+                Served::Vector(mut env) => in_callback(id, || env.close()).map_err(failure),
             });
             let _ = tx.send(result);
         })

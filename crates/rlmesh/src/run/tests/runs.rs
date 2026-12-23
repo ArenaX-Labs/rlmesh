@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn a_float_time_limit_is_unlimited_at_infinity_and_refuses_nan_and_below_zero() {
+    let read = crate::binding::max_episode_from_secs;
+    assert_eq!(read(1.5).unwrap(), Duration::from_millis(1500));
+    assert_eq!(read(0.0).unwrap(), Duration::ZERO);
+    for unlimited in [f64::INFINITY, f64::MAX] {
+        assert_eq!(read(unlimited).unwrap(), Duration::MAX);
+    }
+    for (seconds, shown) in [
+        (f64::NAN, "nan"),
+        (-1.0, "-1.0"),
+        (f64::NEG_INFINITY, "-inf"),
+    ] {
+        assert_eq!(
+            read(seconds).unwrap_err().to_string(),
+            format!("max_episode_seconds must be > 0, got {shown}")
+        );
+    }
+}
+
+#[test]
 fn model_run_drives_a_borrowed_local_env_and_calls_hooks_on_this_thread() {
     let model = ones();
     let mut env = Steps::new();
@@ -93,6 +113,42 @@ fn a_run_dials_an_address_or_an_env_server() {
     .unwrap();
     assert_eq!(by_server.num_episodes(), 2);
     server.shutdown().unwrap();
+    let bare = EnvServer::new(
+        Steps::new(),
+        EnvServerOptions {
+            address: Some(":0".into()),
+            ..quick()
+        },
+    )
+    .unwrap();
+    bare.start().unwrap();
+    let (host, name) = bare.address().rsplit_once('/').unwrap();
+    assert_eq!(name, "env");
+    let by_host = model.run(host, RunOptions::default()).unwrap();
+    assert_eq!((by_host.num_episodes(), by_host.total_steps()), (1, 3));
+    bare.shutdown().unwrap();
+}
+
+#[test]
+fn a_run_refuses_a_bare_port_and_a_v1_env_endpoint() {
+    let model = ones();
+    for (address, text) in [
+        (
+            "5555",
+            "Model.run(\"5555\"): \"5555\" is a bare port, which names no host: write \":5555\" for \
+             this machine's port 5555 (or \"host:5555\")",
+        ),
+        (
+            "https://127.0.0.1:1",
+            "Model.run(\"https://127.0.0.1:1\"): a v1 env endpoint, which rlmesh 0.2 no longer \
+             dials; serve the env at a session address (EnvServer(env, \":0/name\")) and run \
+             against that, or pass the env object itself",
+        ),
+    ] {
+        let error = model.run(address, RunOptions::default()).unwrap_err();
+        assert_eq!(error.class(), ErrorClass::ValueError, "{address}");
+        assert_eq!(error.to_string(), text);
+    }
 }
 
 #[test]
@@ -144,7 +200,10 @@ fn a_failed_route_leaves_its_siblings_running_against_a_shared_served_model() {
     let verdicts: Vec<bool> = results.iter().map(Result::is_ok).collect();
     assert_eq!(verdicts, [true, true, false, true]);
     let failure = results[2].as_ref().unwrap_err().to_string();
-    assert!(failure.contains("env gone"), "{failure}");
+    assert!(
+        failure.contains("env.step failed at runtime step 2: ") && failure.contains("env gone"),
+        "{failure}"
+    );
     let merged = merge_results(results.iter().flatten());
     let trials: Vec<Option<i64>> = merged.episodes.iter().map(|e| e.trial).collect();
     assert_eq!(trials, [0, 1, 2, 3, 4, 5, 9, 10, 11].map(Some));
@@ -246,17 +305,17 @@ fn options_are_checked_before_anything_dials() {
     );
     assert_eq!(
         refused(RunOptions {
-            execution_horizon: Some(0),
+            clock: Clock::stepped().replan_every(0).into(),
             ..Default::default()
         }),
-        "execution_horizon must be >= 1, got 0"
+        "replan_every must be at least 1 tick, got 0"
     );
     assert_eq!(
         refused(RunOptions {
-            execution_horizon: Some(1025),
+            clock: Clock::stepped().replan_every(1025).into(),
             ..Default::default()
         }),
-        "execution_horizon must be <= 1024, got 1025"
+        "replan_every=1025 ticks is above the most a run replans after, 1024"
     );
     assert_eq!(
         refused(RunOptions {
@@ -281,10 +340,24 @@ fn options_are_checked_before_anything_dials() {
     );
     assert!(
         refused(RunOptions {
-            prefetch_lead: u64::from(u32::MAX) + 1,
+            clock: Clock::stepped().latency(u32::MAX).into(),
             ..Default::default()
         })
-        .starts_with("prefetch_lead must be <= 4294967295")
+        .starts_with("latency=4294967295 ticks exceeds replan_every=1 ticks")
+    );
+    assert!(
+        refused(RunOptions {
+            clock: Clock::stepped().replan_every(3).latency(4).into(),
+            ..Default::default()
+        })
+        .starts_with("latency=4 ticks exceeds replan_every=3 ticks")
+    );
+    assert!(
+        refused(RunOptions {
+            clock: Clock::wall().into(),
+            ..Default::default()
+        })
+        .starts_with("Clock.wall() is not run by Model.run yet")
     );
 }
 
@@ -292,10 +365,10 @@ fn options_are_checked_before_anything_dials() {
 fn a_model_runs_one_run_at_a_time() {
     struct Reenter<'m>(&'m Model, Option<Error>);
     impl RunHooks for Reenter<'_> {
-        fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<()> {
+        fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<crate::Flow> {
             let mut env = Steps::new();
             self.1 = self.0.run(&mut env, RunOptions::default()).err();
-            Ok(())
+            Ok(crate::Flow::Continue)
         }
     }
     let model = ones();
@@ -344,22 +417,144 @@ fn a_fired_cancel_token_fails_the_call() {
 
 #[test]
 fn sync_calls_refuse_async_code_naming_the_twin() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    fn call() -> Result<RunResult> {
+        ones().run(&mut Steps::new(), RunOptions::default())
+    }
+    struct Nested;
+    impl RunHooks for Nested {
+        fn on_step(&mut self, _: &StepEvent) -> Result<crate::Flow> {
+            call().map(|_| crate::Flow::Continue)
+        }
+    }
+    let nested = |asynchronous: bool| {
+        let model = ones();
+        let mut env = Steps::new();
+        let options = RunOptions {
+            hooks: Some(&mut Nested),
+            ..Default::default()
+        };
+        if asynchronous {
+            futures::executor::block_on(model.run_async(&mut env, options))
+        } else {
+            model.run(&mut env, options)
+        }
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
         .build()
         .unwrap();
-    let model = ones();
-    let error = runtime.block_on(async {
-        tokio::spawn(async move {
-            let mut env = Steps::new();
-            model.run(&mut env, RunOptions::default()).unwrap_err()
+    let handle = runtime.handle().clone();
+    let results = [
+        (
+            "task",
+            runtime.block_on(async { tokio::spawn(async { call() }).await.unwrap() }),
+        ),
+        (
+            "block_in_place",
+            runtime.block_on(async {
+                tokio::spawn(async { tokio::task::block_in_place(call) })
+                    .await
+                    .unwrap()
+            }),
+        ),
+        (
+            "spawn_blocking",
+            runtime.block_on(async { tokio::task::spawn_blocking(call).await.unwrap() }),
+        ),
+        (
+            "entered_thread",
+            std::thread::spawn(move || {
+                let _guard = handle.enter();
+                call()
+            })
+            .join()
+            .unwrap(),
+        ),
+        ("root", runtime.block_on(async { call() })),
+        ("sync_hook", nested(false)),
+        ("async_hook", nested(true)),
+    ];
+    let refused = "RuntimeError: Model::run() blocks; call Model::run_async() from async code";
+    let observed: Vec<_> = results
+        .into_iter()
+        .map(|(context, result)| {
+            let outcome = match result {
+                Ok(result) => format!("episodes={}", result.num_episodes()),
+                Err(error) => format!("{}: {error}", error.class().name()),
+            };
+            (context, outcome)
         })
-        .await
-        .unwrap()
-    });
-    assert_eq!(error.class(), ErrorClass::RuntimeError);
+        .collect();
     assert_eq!(
-        error.to_string(),
-        "Model::run() blocks; call Model::run_async() from async code"
+        observed,
+        [
+            ("task", refused.to_string()),
+            ("block_in_place", refused.to_string()),
+            ("spawn_blocking", refused.to_string()),
+            ("entered_thread", "episodes=1".to_string()),
+            ("root", "episodes=1".to_string()),
+            ("sync_hook", "episodes=1".to_string()),
+            ("async_hook", refused.to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_token_fired_inside_a_step_cancels_the_run_and_ends_its_episode() {
+    struct CancelInStep(Steps, Option<crate::ext::CancelToken>, bool);
+    impl Env for CancelInStep {
+        fn observation_space(&self) -> Space {
+            self.0.observation_space()
+        }
+        fn action_space(&self) -> Space {
+            self.0.action_space()
+        }
+        fn reset(
+            &mut self,
+            seed: Option<i64>,
+            options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.2 = false;
+            self.0.reset(seed, options)
+        }
+        fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            if let Some(token) = self.1.take() {
+                token.cancel();
+                self.2 = true;
+            }
+            let (observation, reward, terminated, truncated, info) = self.0.step(action)?;
+            Ok((observation, reward, terminated && !self.2, truncated, info))
+        }
+    }
+    let (model, ends, _) = counting();
+    let token = crate::ext::CancelToken::new();
+    let mut env = CancelInStep(Steps::new(), Some(token.clone()), false);
+    let mut log = Log::default();
+    let error = model
+        .run(
+            &mut env,
+            RunOptions {
+                cancel: Some(token),
+                hooks: Some(&mut log),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.class(), ErrorClass::KeyboardInterrupt);
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
+    let run_ends: Vec<_> = log
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("run_end"))
+        .collect();
+    assert_eq!(run_ends, ["run_end episodes=0"]);
+    assert_eq!(
+        model
+            .run(&mut env, RunOptions::default())
+            .unwrap()
+            .num_episodes(),
+        1
     );
 }
 
@@ -425,14 +620,16 @@ fn results_print_as_python_does() {
         predict_ms: Some(1.0),
         step_ms: None,
         trial: Some(0),
+        end_reason: None,
     };
     assert_eq!(
         episode.to_string(),
         "EpisodeResult(index=0, seed=3, steps=2, reward=1.5, terminated=True, truncated=False, \
-         success=None, duration_s=0.25, predict_ms=1.0, step_ms=None, trial=0)"
+         success=None, duration_s=0.25, predict_ms=1.0, step_ms=None, trial=0, end_reason=None)"
     );
     let result = RunResult {
         advisories: Vec::new(),
+        clock: None,
         episodes: vec![episode],
         telemetry: vec![TelemetryRow {
             op: "env.step".into(),
@@ -445,6 +642,7 @@ fn results_print_as_python_does() {
             p95: 2.5,
             p99: 2.5,
         }],
+        stop_reason: None,
     };
     assert_eq!(
         result.to_string(),
@@ -498,10 +696,150 @@ fn an_undeclared_model_runs_and_binds_without_an_edition_warning() {
 }
 
 #[test]
-fn dropped_native_run_closes_its_factory_env() {
+fn run_warnings_reach_the_calling_thread_and_a_failing_handler_fails_the_run() {
+    struct Chunk;
+    impl crate::Policy for Chunk {
+        const CORNERS: crate::Corners =
+            crate::Corners::PREDICT.union(crate::Corners::PREDICT_CHUNK);
+        fn predict(&mut self, _: Value) -> Result<Value> {
+            Ok(Value::Int(0))
+        }
+        fn predict_chunk(&mut self, _: Value, _: u32) -> Result<Value> {
+            Ok(Value::List(vec![Value::Int(0)]))
+        }
+    }
+    fn chunked() -> Model {
+        Model::new(Chunk, ModelOptions::default()).unwrap()
+    }
+    let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
+    for (model, category) in [
+        (ones as fn() -> Model, "UserWarning"),
+        (chunked, "RuntimeWarning"),
+    ] {
+        for fail in [false, true] {
+            let caller = std::thread::current().id();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&seen);
+            crate::set_warning_handler(Some(Box::new(move |warning| {
+                sink.lock().unwrap().push((
+                    warning.category.name(),
+                    std::thread::current().id() == caller,
+                ));
+                if fail {
+                    Err(Error::Type("warning abort".into()))
+                } else {
+                    Ok(())
+                }
+            })));
+            let result = model().run(
+                &mut Steps::new(),
+                RunOptions {
+                    clock: Clock::stepped().replan_every(2).into(),
+                    ..Default::default()
+                },
+            );
+            crate::set_warning_handler(None);
+            assert_eq!(*seen.lock().unwrap(), [(category, true)], "{category}");
+            if fail {
+                let error = result.unwrap_err();
+                assert_eq!(error.class(), ErrorClass::TypeError, "{category}");
+                assert_eq!(error.to_string(), "warning abort");
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dropped_run_future_starts_no_step_and_fires_no_run_end() {
+    struct Counted(Steps, Arc<AtomicUsize>);
+    impl Env for Counted {
+        fn observation_space(&self) -> Space {
+            self.0.observation_space()
+        }
+        fn action_space(&self) -> Space {
+            self.0.action_space()
+        }
+        fn reset(
+            &mut self,
+            seed: Option<i64>,
+            options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.0.reset(seed, options)
+        }
+        fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.step(action)
+        }
+    }
+    let (entered, mut predicting) = futures::channel::mpsc::unbounded();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let ends = Arc::new(AtomicUsize::new(0));
+    let ended = Arc::clone(&ends);
+    let mut first = true;
     let model = Model::new(
-        |_: Value| {
-            std::thread::sleep(Duration::from_millis(100));
+        move |_: Value| {
+            if std::mem::take(&mut first) {
+                let _ = entered.unbounded_send(());
+                let _ = gate.recv_timeout(Duration::from_secs(10));
+            }
+            Ok(Value::Int(1))
+        },
+        ModelOptions {
+            on_episode_end: Some(Box::new(move |_| {
+                ended.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let steps = Arc::new(AtomicUsize::new(0));
+    let mut env = Counted(Steps::new(), Arc::clone(&steps));
+    let mut log = Log::default();
+    futures::executor::block_on(async {
+        let run = model.run_async(
+            &mut env,
+            RunOptions {
+                hooks: Some(&mut log),
+                ..Default::default()
+            },
+        );
+        futures::pin_mut!(run);
+        tokio::select! {
+            ended = &mut run => panic!("the run ended before its predict: {ended:?}"),
+            _ = futures::StreamExt::next(&mut predicting) => {}
+        }
+    });
+    release.send(()).unwrap();
+    assert_eq!(steps.load(Ordering::SeqCst), 0);
+    assert_eq!(ends.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        log.calls,
+        [
+            "run_start contract=false num_envs=1",
+            "episode_start 0 None"
+        ]
+    );
+    assert_eq!(
+        model
+            .run(&mut env, RunOptions::default())
+            .unwrap()
+            .num_episodes(),
+        1
+    );
+    assert_eq!(ends.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn dropped_native_run_closes_its_factory_env() {
+    let (entered, mut predicting) = futures::channel::mpsc::unbounded();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let model = Model::new(
+        move |_: Value| {
+            let _ = entered.unbounded_send(());
+            let _ = gate.recv();
             Ok(Value::Int(0))
         },
         ModelOptions::default(),
@@ -512,16 +850,17 @@ fn dropped_native_run_closes_its_factory_env() {
         made: 0,
     };
     let closes = factory.closes.clone();
-    super::drive::block_on_library(async {
-        assert!(
-            tokio::time::timeout(
-                Duration::from_millis(50),
-                model.run_async(EnvTarget::factory(&mut factory), RunOptions::default())
-            )
-            .await
-            .is_err()
-        );
-        for _ in 0..100 {
+    crate::drive::block_on_library(async {
+        {
+            let run = model.run_async(EnvTarget::factory(&mut factory), RunOptions::default());
+            futures::pin_mut!(run);
+            tokio::select! {
+                ended = &mut run => panic!("the run ended before its predict: {ended:?}"),
+                _ = futures::StreamExt::next(&mut predicting) => {}
+            }
+        }
+        drop(release);
+        for _ in 0..3000 {
             if closes.load(Ordering::SeqCst) > 0 {
                 break;
             }
@@ -557,6 +896,162 @@ fn run_completion_observes_a_token_fired_by_the_final_hook() {
             .unwrap_err(),
         crate::Error::Cancelled
     );
+}
+
+/// An env whose close fires the token, and then fails when it is told to.
+struct Closing(Steps, crate::ext::CancelToken, bool);
+
+impl Env for Closing {
+    fn observation_space(&self) -> Space {
+        self.0.observation_space()
+    }
+    fn action_space(&self) -> Space {
+        self.0.action_space()
+    }
+    fn reset(&mut self, seed: Option<i64>, opts: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        self.0.reset(seed, opts)
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        self.0.step(action)
+    }
+    fn close(&mut self) -> Result<()> {
+        self.1.cancel();
+        if self.2 {
+            return Err(Error::Runtime("the close was cut short".into()));
+        }
+        self.0.close()
+    }
+}
+
+#[derive(Default)]
+struct Ends(Vec<RunResult>);
+
+impl RunHooks for Ends {
+    fn on_run_end(&mut self, result: &RunResult) -> Result<()> {
+        self.0.push(result.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_run_cancelled_while_its_env_closes_is_whole_for_its_hooks_and_a_route_keeps_it() {
+    use crate::binding::routes::{Route, run_routes};
+
+    for (cut_short, route) in [(false, false), (true, false), (false, true), (true, true)] {
+        let token = crate::ext::CancelToken::new();
+        let mut env = Closing(Steps::new(), token.clone(), cut_short);
+        let mut hooks = Ends::default();
+        let options = RunOptions {
+            episodes: Some(2),
+            close_env: true,
+            cancel: Some(token),
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        };
+        let model = ones();
+        let outcome = if route {
+            let routes = vec![Route::new(&mut env, options)];
+            run_routes(&model, routes).unwrap().remove(0)
+        } else {
+            model.run(&mut env, options)
+        };
+        let told = hooks.0.pop().expect("on_run_end");
+        assert_eq!(told.num_episodes(), 2);
+        assert!(told.clock.is_some() && !told.telemetry.is_empty());
+        let expected = if route {
+            Ok(told)
+        } else {
+            Err(Error::Cancelled)
+        };
+        assert_eq!(
+            outcome, expected,
+            "cut short: {cut_short}, a route: {route}"
+        );
+    }
+}
+
+#[test]
+fn a_close_that_fails_fails_the_run_and_its_hooks_still_get_the_whole_result() {
+    struct Stuck(Steps);
+    impl Env for Stuck {
+        fn observation_space(&self) -> Space {
+            self.0.observation_space()
+        }
+        fn action_space(&self) -> Space {
+            self.0.action_space()
+        }
+        fn reset(
+            &mut self,
+            seed: Option<i64>,
+            opts: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.0.reset(seed, opts)
+        }
+        fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            self.0.step(action)
+        }
+        fn close(&mut self) -> Result<()> {
+            Err(Error::Runtime("stuck".into()))
+        }
+    }
+    let mut hooks = Ends::default();
+    let options = RunOptions {
+        close_env: true,
+        hooks: Some(&mut hooks),
+        ..Default::default()
+    };
+    let error = ones().run(&mut Stuck(Steps::new()), options).unwrap_err();
+    assert!(error.to_string().contains("stuck"), "{error}");
+    assert!(hooks.0[0].clock.is_some());
+}
+
+#[test]
+fn an_error_of_on_run_end_that_the_run_does_not_return_is_logged() {
+    use crate::binding::routes::{Route, run_routes};
+    use std::io::{Read, Seek};
+
+    struct Fails;
+    impl RunHooks for Fails {
+        fn on_run_end(&mut self, _: &RunResult) -> Result<()> {
+            Err(Error::Runtime("the summary was not written".into()))
+        }
+    }
+    let mut log = tempfile::tempfile().unwrap();
+    let writer = log.try_clone().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.try_clone().unwrap())
+        .finish();
+    // Not for this thread alone: a route has a thread of its own.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    for route in [false, true] {
+        let token = crate::ext::CancelToken::new();
+        let mut env = Closing(Steps::new(), token.clone(), true);
+        let mut hooks = Fails;
+        let options = RunOptions {
+            close_env: true,
+            cancel: route.then_some(token),
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        };
+        let model = ones();
+        let outcome = if route {
+            let routes = vec![Route::new(&mut env, options)];
+            run_routes(&model, routes).unwrap().remove(0)
+        } else {
+            model.run(&mut env, options)
+        };
+        match outcome {
+            Ok(result) => assert!(route && result.num_episodes() == 1),
+            Err(error) => assert!(!route && error.to_string().contains("cut short"), "{error}"),
+        }
+    }
+    let mut logged = String::new();
+    log.rewind().unwrap();
+    log.read_to_string(&mut logged).unwrap();
+    let lines = logged.matches("the summary was not written").count();
+    assert_eq!(lines, 2, "{logged}");
 }
 
 #[test]

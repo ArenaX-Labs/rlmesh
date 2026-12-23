@@ -1,10 +1,6 @@
 #include <RLMesh.h>
 #include <WiFi.h>
 
-#if defined(ARDUINO_PARTITION_default)
-#error "RLMesh examples: select Tools > Partition Scheme > Minimal SPIFFS and keep the bundled partitions.csv"
-#endif
-
 const uint32_t kTickUs = 10000;
 
 void row(const char* what, uint32_t us) {
@@ -28,7 +24,6 @@ void setup() {
   }
   row("handshake: msg 1", t.handshake_start_us);
   row("handshake: msg 2", t.handshake_finish_us);
-  row("authority state: verify (1 KiB)", t.state_verify_us);
   row("chunk: open, signed (256 B)", t.chunk_open_sign_us);
   row("chunk: open, sealed (256 B)", t.chunk_open_seal_us);
   row("sample: seal, signed (64 B)", t.sample_seal_sign_us);

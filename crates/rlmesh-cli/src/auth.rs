@@ -2,11 +2,10 @@ use crate::cli::{LoginArgs, OrgListArgs, ProfileArgs, WhoamiArgs};
 use crate::render::{Style, write_heading, write_key_value};
 
 use anyhow::{Context, Result, bail};
-use rlmesh::binding::managed::{
-    self as store, CredentialStatus, CredentialStorage, Credentials, Identity, ProfileStore,
-    Refresh, ResolvedProfile, SignInEndpoints, TokenDenial, TokenResponse, ensure_fresh_session,
-    expect_json, fetch_auth_config, get_json, http_client, require_trusted_endpoint,
-    switch_organization,
+use rlmesh_managed::cli::{
+    self as store, CredentialStatus, Credentials, Identity, ProfileStore, Refresh, ResolvedProfile,
+    SignInEndpoints, TokenDenial, TokenResponse, ensure_fresh_session, expect_json,
+    fetch_auth_config, get_json, http_client, require_trusted_endpoint, switch_organization,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -218,7 +217,15 @@ pub async fn login(
     )?;
     stdout.flush()?;
 
-    let credentials = poll_for_token(&client, &auth_config, &authorization, stdout, style).await;
+    let credentials = poll_for_token(
+        &client,
+        &auth_config,
+        &authorization,
+        stdout,
+        style,
+        tokio::time::sleep,
+    )
+    .await;
     writeln!(stdout)?;
     let credentials = credentials?;
 
@@ -235,7 +242,7 @@ pub async fn login(
             None
         }
     };
-    let storage = profiles.record_login(&profile, identity, &credentials)?;
+    profiles.record_login(&profile, identity, &credentials)?;
 
     writeln!(stdout)?;
     writeln!(
@@ -243,26 +250,25 @@ pub async fn login(
         "{}",
         style.success(&format!("Signed in as profile {:?}", profile.name))
     )?;
-    if let CredentialStorage::File(path) = storage {
-        writeln!(
-            stdout,
-            "  {}",
-            style.muted(&format!(
-                "No usable OS keychain; credentials stored in {} (mode 0600)",
-                path.display()
-            ))
-        )?;
-    }
+    writeln!(
+        stdout,
+        "  {}",
+        style.muted(&format!(
+            "Credentials saved to {}; anyone who can read that file can act as you",
+            profiles.credentials_path().display()
+        ))
+    )?;
     writeln!(stdout, "  {}", style.muted("Next: rlmesh registry login"))?;
     Ok(())
 }
 
-async fn poll_for_token(
+async fn poll_for_token<Wait: Future<Output = ()>>(
     client: &reqwest::Client,
     auth_config: &SignInEndpoints,
     authorization: &DeviceAuthorization,
     progress: &mut impl Write,
     style: Style,
+    mut sleep: impl FnMut(Duration) -> Wait,
 ) -> Result<Credentials> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(authorization.expires_in);
     let mut interval = Duration::from_secs(authorization.interval.unwrap_or(5).max(1));
@@ -272,7 +278,7 @@ async fn poll_for_token(
         if now >= deadline {
             bail!("the sign-in code expired; run `rlmesh login` again");
         }
-        tokio::time::sleep(interval.min(deadline - now)).await;
+        sleep(interval.min(deadline - now)).await;
         if tokio::time::Instant::now() >= deadline {
             bail!("the sign-in code expired; run `rlmesh login` again");
         }
@@ -684,5 +690,60 @@ mod tests {
         let identity = identity_from_me(bare);
         assert!(identity.email.is_empty());
         assert!(identity.organization_id.is_empty());
+    }
+
+    #[tokio::test]
+    async fn slow_down_lengthens_the_next_poll_by_five_seconds() {
+        use axum::http::StatusCode;
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+
+        let replies = Arc::new(Mutex::new(VecDeque::from([
+            (StatusCode::BAD_REQUEST, json!({"error": "slow_down"})),
+            (
+                StatusCode::OK,
+                json!({"access_token": "access_new", "refresh_token": "refresh_new"}),
+            ),
+        ])));
+        let token = axum::routing::post(move || async move {
+            let (status, body) = replies.lock().unwrap().pop_front().unwrap();
+            (status, axum::Json(body))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let token_endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        tokio::spawn(
+            axum::serve(listener, axum::Router::new().route("/token", token)).into_future(),
+        );
+
+        let endpoints = SignInEndpoints {
+            client_id: "client_cli".to_owned(),
+            device_authorization_endpoint: String::new(),
+            token_endpoint,
+        };
+        let authorization = DeviceAuthorization {
+            device_code: "device_1".to_owned(),
+            user_code: "ABCD-1234".to_owned(),
+            verification_uri: String::new(),
+            verification_uri_complete: None,
+            expires_in: 60,
+            interval: Some(1),
+        };
+        let mut waits = Vec::new();
+        let credentials = poll_for_token(
+            &http_client().unwrap(),
+            &endpoints,
+            &authorization,
+            &mut Vec::new(),
+            Style::for_terminal(false),
+            |wait| {
+                waits.push(wait);
+                std::future::ready(())
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(waits, [Duration::from_secs(1), Duration::from_secs(6)]);
+        assert_eq!(credentials.access_token, "access_new");
     }
 }

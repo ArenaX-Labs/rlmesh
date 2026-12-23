@@ -29,33 +29,42 @@ fn defaults_shorthands_and_validation_match_python() {
             "{text}"
         );
     }
-    for view in [
-        View {
-            port: 0,
-            ..Default::default()
-        },
-        View {
-            fps: 0,
-            ..Default::default()
-        },
-        View {
-            quality: 101,
-            ..Default::default()
-        },
-        View {
-            step_hz: Some(f64::INFINITY),
-            ..Default::default()
-        },
-        View {
-            step_hz: Some(f64::NAN),
-            ..Default::default()
-        },
-        View {
-            step_hz: Some(-1.),
-            ..Default::default()
-        },
+    let invalid = |change: fn(&mut View)| {
+        let mut view = View::default();
+        change(&mut view);
+        let error = view.validate().unwrap_err();
+        assert_eq!(error.class(), crate::ErrorClass::ValueError);
+        error.to_string()
+    };
+    for (change, text) in [
+        (
+            (|v| v.port = 0) as fn(&mut View),
+            "View.port must be in 1..65535; got 0",
+        ),
+        (|v| v.fps = 0, "View.fps must be >= 1; got 0"),
+        (|v| v.quality = 0, "View.quality must be in 1..100; got 0"),
+        (
+            |v| v.quality = 101,
+            "View.quality must be in 1..100; got 101",
+        ),
+        (
+            |v| v.step_hz = Some(0.0),
+            "View.step_hz must be a finite rate > 0 or None; got 0.0",
+        ),
+        (
+            |v| v.step_hz = Some(-1.),
+            "View.step_hz must be a finite rate > 0 or None; got -1.0",
+        ),
+        (
+            |v| v.step_hz = Some(f64::INFINITY),
+            "View.step_hz must be a finite rate > 0 or None; got inf",
+        ),
+        (
+            |v| v.step_hz = Some(f64::NAN),
+            "View.step_hz must be a finite rate > 0 or None; got nan",
+        ),
     ] {
-        assert!(view.validate().is_err());
+        assert_eq!(invalid(change), text);
     }
     assert_eq!(ViewHold::from(true), ViewHold::UntilQuit);
     assert_eq!(

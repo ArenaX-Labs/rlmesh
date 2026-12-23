@@ -3,13 +3,21 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The offset estimator is sans-IO and lives in `rlmesh-session-core`.
-pub use rlmesh_session_core::clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
+/// The offset estimator is sans-IO and lives in `rlmesh-protocol`.
+pub use rlmesh_protocol::clock::{OffsetEstimate, OffsetEstimator, OffsetEstimatorConfig};
 
 pub(crate) fn deadline_after(timeout: Duration) -> tokio::time::Instant {
     const FAR: Duration = Duration::from_secs(30 * 365 * 24 * 3600);
     let now = tokio::time::Instant::now();
     now.checked_add(timeout).unwrap_or_else(|| now + FAR)
+}
+
+pub(crate) fn elapsed(now_ns: i64, since_ns: i64) -> Duration {
+    Duration::from_nanos(u64::try_from(now_ns.saturating_sub(since_ns)).unwrap_or(0))
+}
+
+pub(crate) fn nanos(duration: Duration) -> i64 {
+    i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
 }
 
 /// A monotonic clock in nanoseconds. Each participant owns one clock domain.

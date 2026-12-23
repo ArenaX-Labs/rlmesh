@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use crate::SessionAddress;
 use crate::address::AddressKey;
-use crate::pairing;
+use crate::gateway::{browsers_path, token_hash};
 use crate::wire::{PriorityClass, TenantId};
 use clap::Parser;
 
@@ -130,6 +130,8 @@ impl std::fmt::Debug for Args {
 /// The variable a keyed session address comes from (or `--address-file`).
 pub const ADDRESS_VAR: &str = "RLMESH_GATEWAY_ADDRESS";
 
+const TOKEN_VAR: &str = "RLMESH_GATEWAY_TOKEN";
+
 fn key_on_argv(flag: &str, instead: &str) -> String {
     format!(
         "{flag} carries the session's key (`#…`), and the command line is world-readable: \
@@ -170,6 +172,13 @@ pub fn parse_priority(name: &str) -> Result<PriorityClass, String> {
 }
 
 impl Config {
+    /// Resolves `args`, with the page token and the session's address from this process's
+    /// environment.
+    pub fn from_env(args: Args) -> Result<Self, String> {
+        let var = |name| crate::channel::env_text(name).map_err(|err| err.to_string());
+        Self::from_args_and_env(args, var(TOKEN_VAR)?, var(ADDRESS_VAR)?)
+    }
+
     /// Resolves `args`, with the page token from the environment
     /// (`env_token`) unless `--token-file` names one.
     pub fn from_args(args: Args, env_token: Option<String>) -> Result<Self, String> {
@@ -210,7 +219,7 @@ impl Config {
         if let Some(token) = &token {
             security::validate_token(token)?;
         }
-        let browsers = args.browsers.clone().or_else(pairing::browsers_path);
+        let browsers = args.browsers.clone().or_else(browsers_path);
         if token.is_none() && !browsers.as_ref().is_some_and(|b| b.exists()) {
             return Err(format!(
                 "every browser needs a token: set RLMESH_GATEWAY_TOKEN (or --token-file) for this machine's page, opened as http://127.0.0.1:{}/#t=<token>, or pair one with `rlmesh pair HOST --browser`",
@@ -302,7 +311,7 @@ impl Config {
             port: args.port,
             static_dir: args.static_dir,
             policy: Policy {
-                page: token.as_deref().map(pairing::token_hash),
+                page: token.as_deref().map(token_hash),
                 browsers,
                 origins,
                 max_message_bytes: args.max_message_bytes,
@@ -334,11 +343,27 @@ mod tests {
         assert!(err.contains("needs a token"), "{err}");
         let c = Config::from_args(args(""), Some(TOKEN.into())).expect("config");
         assert_eq!(c.bind.to_string(), "127.0.0.1");
-        assert_eq!(c.policy.page, Some(pairing::token_hash(TOKEN)));
+        assert_eq!(c.policy.page, Some(token_hash(TOKEN)));
         assert!(c.tls.is_none());
         assert_eq!(c.policy.max_message_bytes, 65536);
         assert_eq!(c.max_priority, PriorityClass::Model, "operator is opt-in");
         assert_eq!(c.address.session.to_string(), SESSION);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_token_or_address_variable_that_is_not_unicode_is_refused_by_name() {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = std::ffi::OsStr::from_bytes(b"0123456789abcdef\xff");
+        for var in [TOKEN_VAR, ADDRESS_VAR] {
+            // SAFETY: nextest runs each test in a process of its own.
+            unsafe { std::env::set_var(var, bytes) };
+            let err = Config::from_env(args("")).expect_err("refused");
+            assert!(err.contains(var) && err.contains("Unicode"), "{err}");
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(var) };
+        }
     }
 
     #[test]

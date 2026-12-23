@@ -1,16 +1,17 @@
 //! The sync Gymnasium envs on the wire: each lane (or vector env) is driven
 //! on one thread for the server's life, and its values cross the wire's
+//! request/result shape here.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use async_trait::async_trait;
 use rlmesh_spaces::AutoresetMode;
 use rlmesh_spaces::errors::EnvRuntimeError;
 use tokio::sync::oneshot;
 
-use super::batch::{encode_frame, first_item, stack_lanes, unstack_lanes};
-use super::legacy;
+use super::batch::{encode_frame, lane_frame, split_lanes, stack_lanes};
+use super::traits;
 use super::types::{
     CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
@@ -21,14 +22,15 @@ use crate::binding::spaces::{
     self, CloseRequest, RenderFrame, RenderRequest, RenderResult,
     request::{CloseResult, ResetRequest, ResetResult, StepRequest, StepResult},
 };
-use crate::ext::TensorExt;
 use crate::specs::EnvContract;
+use crate::value::place::{Edge, Place};
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
 
-pub(crate) const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
+/// The id a served env reports when it declares none.
+pub const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
 
-const AUTORESET_KEY: &str = "autoreset_mode";
+pub(crate) const AUTORESET_KEY: &str = "autoreset_mode";
 
 pub(crate) fn autoreset_mode(metadata: Option<&Metadata>) -> Result<AutoresetMode> {
     let Some(value) = metadata.and_then(|metadata| metadata.get(AUTORESET_KEY)) else {
@@ -53,6 +55,15 @@ pub(crate) fn autoreset_mode(metadata: Option<&Metadata>) -> Result<AutoresetMod
             "metadata[\"autoreset_mode\"] must be a gymnasium AutoresetMode enum or one of \
              \"NextStep\"/\"SameStep\"/\"Disabled\", got {other:?}"
         ))),
+    }
+}
+
+/// The word [`autoreset_mode`] reads as `mode`.
+pub(crate) fn autoreset_word(mode: AutoresetMode) -> &'static str {
+    match mode {
+        AutoresetMode::NextStep => "NextStep",
+        AutoresetMode::SameStep => "SameStep",
+        AutoresetMode::Disabled => "Disabled",
     }
 }
 
@@ -127,6 +138,59 @@ fn encode_failure(op: &str, err: Error) -> EnvRuntimeError {
     ))
 }
 
+pub(super) fn observation_misfit(env: &str, space: &spaces::SpaceSpec, err: &Error) -> Error {
+    Error::invalid_argument(format!(
+        "env {env:?} returned an observation that doesn't fit its declared observation space \
+         {space}: {err}"
+    ))
+}
+
+struct Outgoing {
+    env: String,
+    space: spaces::SpaceSpec,
+    edge: Edge,
+}
+
+impl Outgoing {
+    fn new(contract: &spaces::EnvContract) -> Arc<Self> {
+        Arc::new(Self {
+            env: contract.id.clone(),
+            space: contract.observation_space.clone().unwrap_or_default(),
+            edge: Edge::of_env(contract),
+        })
+    }
+
+    fn encode(
+        &self,
+        op: &str,
+        observations: &[Value],
+    ) -> std::result::Result<Vec<spaces::SpaceValue>, EnvRuntimeError> {
+        let encoded = observations
+            .iter()
+            .map(|value| space_codec::value_at_edge(&self.space, value, Some(&self.edge)))
+            .collect::<Result<Vec<_>>>()
+            .map_err(|err| self.misfit(op, &err))?;
+        for note in self.edge.take_notes() {
+            let text = format!("env {:?}: {note}", self.env);
+            crate::warnings::warn(crate::WarningCategory::UserWarning, text)
+                .map_err(|err| authored_failure(op, &err))?;
+        }
+        Ok(encoded)
+    }
+
+    fn encode_one(
+        &self,
+        op: &str,
+        observation: Value,
+    ) -> std::result::Result<Option<spaces::SpaceValue>, EnvRuntimeError> {
+        Ok(self.encode(op, &[observation])?.pop())
+    }
+
+    fn misfit(&self, op: &str, err: &Error) -> EnvRuntimeError {
+        authored_failure(op, &observation_misfit(&self.env, &self.space, err))
+    }
+}
+
 type Job<T> = Box<dyn FnOnce(&mut T) + Send>;
 
 pub(crate) struct Actor<T> {
@@ -187,7 +251,7 @@ impl<T> ActorRunner<T> {
 }
 
 struct LaneShape {
-    observation: spaces::SpaceSpec,
+    outgoing: Arc<Outgoing>,
     action: spaces::SpaceSpec,
     contract: spaces::EnvContract,
 }
@@ -240,10 +304,11 @@ impl SyncLane {
 }
 
 fn lane_shape(contract: &EnvContract) -> Result<LaneShape> {
+    let wire = contract.to_wire()?;
     Ok(LaneShape {
-        observation: contract.observation_space().wire().clone(),
+        outgoing: Outgoing::new(&wire),
         action: contract.action_space().wire().clone(),
-        contract: contract.to_wire()?,
+        contract: wire,
     })
 }
 
@@ -261,7 +326,7 @@ fn info_to_wire(
 
 fn frame_result(frame: Option<Value>) -> std::result::Result<RenderResult, EnvRuntimeError> {
     let frame = match frame {
-        Some(frame) => encode_frame(&frame).map_err(|err| encode_failure("render", err))?,
+        Some(frame) => encode_frame(&frame).map_err(|err| authored_failure("render", &err))?,
         None => None,
     };
     Ok(RenderResult {
@@ -270,9 +335,9 @@ fn frame_result(frame: Option<Value>) -> std::result::Result<RenderResult, EnvRu
 }
 
 #[async_trait]
-impl legacy::Env for SyncLane {
+impl traits::Env for SyncLane {
     fn observation_space(&self) -> &spaces::SpaceSpec {
-        &self.shape.observation
+        &self.shape.outgoing.space
     }
 
     fn action_space(&self) -> &spaces::SpaceSpec {
@@ -287,17 +352,14 @@ impl legacy::Env for SyncLane {
         &mut self,
         req: ResetRequest,
     ) -> std::result::Result<ResetResult, EnvRuntimeError> {
-        let space = self.shape.observation.clone();
+        let outgoing = Arc::clone(&self.shape.outgoing);
         self.run("reset", move |env| {
             let options = req.options.map(meta_codec::metadata_from_wire);
             let (observation, info) = env
                 .reset(req.seed, options.as_ref())
                 .map_err(|err| authored_failure("reset", &err))?;
             Ok(ResetResult {
-                observation: Some(
-                    space_codec::value_to_space(&space, &observation)
-                        .map_err(|err| encode_failure("reset", err))?,
-                ),
+                observation: outgoing.encode_one("reset", observation)?,
                 info: info_to_wire("reset", &info)?,
                 episode_id: None,
             })
@@ -305,8 +367,25 @@ impl legacy::Env for SyncLane {
         .await
     }
 
+    async fn plan(
+        &mut self,
+        actions: Vec<spaces::SpaceValue>,
+    ) -> std::result::Result<(), EnvRuntimeError> {
+        let action_space = self.shape.action.clone();
+        self.run("plan", move |env| {
+            let actions = actions
+                .into_iter()
+                .map(|action| space_codec::value_from_space(&action_space, action))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|err| EnvRuntimeError::InvalidValue(err.to_string()))?;
+            env.plan(&actions)
+                .map_err(|err| authored_failure("plan", &err))
+        })
+        .await
+    }
+
     async fn step(&mut self, req: StepRequest) -> std::result::Result<StepResult, EnvRuntimeError> {
-        let observation_space = self.shape.observation.clone();
+        let outgoing = Arc::clone(&self.shape.outgoing);
         let action_space = self.shape.action.clone();
         self.run("step", move |env| {
             let action = req
@@ -318,10 +397,7 @@ impl legacy::Env for SyncLane {
                 .step(action)
                 .map_err(|err| authored_failure("step", &err))?;
             Ok(StepResult {
-                observation: Some(
-                    space_codec::value_to_space(&observation_space, &observation)
-                        .map_err(|err| encode_failure("step", err))?,
-                ),
+                observation: outgoing.encode_one("step", observation)?,
                 reward,
                 terminated,
                 truncated,
@@ -359,7 +435,7 @@ impl legacy::Env for SyncLane {
 
 pub(crate) struct SyncVector {
     actor: Actor<Box<dyn VectorEnv + Send>>,
-    observation: spaces::SpaceSpec,
+    outgoing: Arc<Outgoing>,
     action: spaces::SpaceSpec,
     contract: spaces::EnvContract,
     num_envs: usize,
@@ -370,11 +446,12 @@ impl SyncVector {
         actor: Actor<Box<dyn VectorEnv + Send>>,
         contract: &EnvContract,
     ) -> Result<SyncVector> {
+        let wire = contract.to_wire()?;
         Ok(SyncVector {
             actor,
-            observation: contract.observation_space().wire().clone(),
+            outgoing: Outgoing::new(&wire),
             action: contract.action_space().wire().clone(),
-            contract: contract.to_wire()?,
+            contract: wire,
             num_envs: usize::try_from(contract.num_envs()).unwrap_or(usize::MAX),
         })
     }
@@ -382,18 +459,18 @@ impl SyncVector {
 
 fn vector_observations(
     op: &str,
-    space: &spaces::SpaceSpec,
+    outgoing: &Outgoing,
     batch: Value,
     num_envs: usize,
 ) -> std::result::Result<Vec<spaces::SpaceValue>, EnvRuntimeError> {
-    unstack_lanes(space, batch, num_envs)
-        .and_then(|lanes| {
-            lanes
-                .iter()
-                .map(|lane| space_codec::value_to_space(space, lane))
-                .collect::<Result<Vec<_>>>()
-        })
-        .map_err(|err| encode_failure(op, err))
+    let lanes = split_lanes(
+        &outgoing.space,
+        batch,
+        num_envs,
+        &Place::root(Some(&outgoing.edge)),
+    )
+    .map_err(|err| outgoing.misfit(op, &err))?;
+    outgoing.encode(op, &lanes)
 }
 
 fn vector_seed(seeds: Vec<i64>) -> Option<VectorSeed> {
@@ -405,9 +482,13 @@ fn vector_seed(seeds: Vec<i64>) -> Option<VectorSeed> {
 }
 
 #[async_trait]
-impl legacy::VectorEnv for SyncVector {
+impl traits::VectorEnv for SyncVector {
     fn observation_space(&self) -> &spaces::SpaceSpec {
-        &self.observation
+        &self.outgoing.space
+    }
+
+    fn steps_off_runtime(&self) -> bool {
+        true
     }
 
     fn action_space(&self) -> &spaces::SpaceSpec {
@@ -426,7 +507,7 @@ impl legacy::VectorEnv for SyncVector {
         &mut self,
         req: VectorResetRequest,
     ) -> std::result::Result<VectorResetResult, EnvRuntimeError> {
-        let space = self.observation.clone();
+        let outgoing = Arc::clone(&self.outgoing);
         let num_envs = self.num_envs;
         self.actor
             .call("reset", move |env| {
@@ -435,7 +516,7 @@ impl legacy::VectorEnv for SyncVector {
                     .reset(vector_seed(req.seeds), options.as_ref())
                     .map_err(|err| authored_failure("reset", &err))?;
                 Ok(VectorResetResult {
-                    observations: vector_observations("reset", &space, observation, num_envs)?,
+                    observations: vector_observations("reset", &outgoing, observation, num_envs)?,
                     info: info_to_wire("reset", &info)?,
                     episode_ids: Vec::new(),
                 })
@@ -447,7 +528,7 @@ impl legacy::VectorEnv for SyncVector {
         &mut self,
         req: VectorStepRequest,
     ) -> std::result::Result<VectorStepResult, EnvRuntimeError> {
-        let observation_space = self.observation.clone();
+        let outgoing = Arc::clone(&self.outgoing);
         let action_space = self.action.clone();
         let num_envs = self.num_envs;
         self.actor
@@ -464,12 +545,7 @@ impl legacy::VectorEnv for SyncVector {
                     .step(actions)
                     .map_err(|err| authored_failure("step", &err))?;
                 Ok(VectorStepResult {
-                    observations: vector_observations(
-                        "step",
-                        &observation_space,
-                        observation,
-                        num_envs,
-                    )?,
+                    observations: vector_observations("step", &outgoing, observation, num_envs)?,
                     rewards,
                     terminated,
                     truncated,
@@ -485,25 +561,16 @@ impl legacy::VectorEnv for SyncVector {
         &mut self,
         req: RenderRequest,
     ) -> std::result::Result<RenderResult, EnvRuntimeError> {
-        let lane = req.env_index.unwrap_or(0);
+        let (lane, lanes) = (req.env_index.unwrap_or(0), self.num_envs);
         self.actor
             .call("render", move |env| {
                 let frames = env
                     .render()
                     .map_err(|err| authored_failure("render", &err))?;
-                let frame = match frames {
-                    Some(Value::List(items) | Value::Tuple(items)) => items.into_iter().nth(lane),
-                    Some(Value::Tensor(tensor)) => tensor
-                        .unstack()
-                        .map_err(|err| encode_failure("render", err))?
-                        .into_iter()
-                        .nth(lane)
-                        .map(Value::Tensor),
-                    Some(other) => {
-                        Some(first_item(other).map_err(|err| encode_failure("render", err))?)
-                    }
-                    None => None,
-                };
+                let frame = frames
+                    .map(|frames| lane_frame(frames, lane, lanes))
+                    .transpose()
+                    .map_err(|err| authored_failure("render", &err))?;
                 frame_result(frame)
             })
             .await
@@ -520,5 +587,54 @@ impl legacy::VectorEnv for SyncVector {
                     .map_err(|err| authored_failure("close", &err))
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spaces::{Discrete, DiscreteOptions, Space};
+    use traits::Env as _;
+
+    struct Panics;
+
+    impl Env for Panics {
+        fn observation_space(&self) -> Space {
+            Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+        }
+        fn action_space(&self) -> Space {
+            Discrete::new(2, DiscreteOptions::default()).unwrap().into()
+        }
+        fn reset(
+            &mut self,
+            _seed: Option<i64>,
+            _options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            Ok((Value::Int(0), InfoDict::new()))
+        }
+        fn step(&mut self, _action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+            panic!("the env's step panicked");
+        }
+    }
+
+    async fn steps_twice(mut lane: SyncLane) {
+        for _ in 0..2 {
+            let error = lane.step(StepRequest::default()).await.unwrap_err();
+            assert_eq!(
+                error,
+                EnvRuntimeError::Runtime("step task panicked".to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_env_callback_is_a_runtime_error_and_the_lane_keeps_serving() {
+        let contract = env_contract_of(&Panics).unwrap();
+        steps_twice(SyncLane::new(Box::new(Panics), &contract).unwrap()).await;
+
+        let (lane, runner) = SyncLane::relayed(Box::new(Panics), &contract).unwrap();
+        let serving = std::thread::spawn(move || runner.run());
+        steps_twice(lane).await;
+        serving.join().unwrap();
     }
 }

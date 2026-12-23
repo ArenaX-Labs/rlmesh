@@ -1,10 +1,10 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_char, c_int};
 
-use rlmesh_session_core::wire::{
+use rlmesh_protocol::wire::{
     CtlStatus, EdgeMode, LATE_BUCKETS, Mode, ParticipantId, ReasonCode, SessionId, TenantId,
 };
 
@@ -12,14 +12,9 @@ use super::{
     CRng, RLMESH_DEVICE_ERR_ARG, RLMESH_DEVICE_ERR_CONFIG, RLMESH_DEVICE_ERR_INVALID,
     RLMESH_DEVICE_ERR_NO_MEMORY, RLMESH_DEVICE_ERR_NOT_READY, RLMESH_DEVICE_OK, Random,
 };
-use rlmesh_session_core::auth::Credential;
-use rlmesh_session_core::crypto::{Checked, SignedChecker, StaticKeypair};
-use zeroize::Zeroizing;
 
 use crate::address;
-use crate::provision::Record;
-use rlmesh_session_core::edge::Rejection;
-use rlmesh_session_core::lobby::Leave;
+use rlmesh_protocol::edge::Rejection;
 
 use crate::robot::{
     Action, Config, Dropped, Fault, MAX_RECEIVED, Phase, PublishError, Received, Robot,
@@ -29,15 +24,9 @@ use crate::robot::{
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RlmeshDeviceRobotConfig {
-    /// The address the host printed, with its key; null for a provisioned board.
+    /// The address the host printed, with its key.
     pub address: *const c_char,
-    /// A provisioned board's device key (32 bytes), with `address` null.
-    pub device_key: *const u8,
-    /// Its stored provisioning record.
-    pub record: *const u8,
-    /// The record's length.
-    pub record_len: usize,
-    /// This robot's name for an address; provisioned boards use the record's.
+    /// This robot's name; null takes the address's.
     pub name: *const c_char,
     /// The robot's map, as authored JSON.
     pub robot_json: *const c_char,
@@ -55,7 +44,7 @@ pub const RLMESH_DEVICE_TOKEN: u8 = 2;
 pub const RLMESH_DEVICE_QUERY: u8 = 3;
 /// Publish.
 pub const RLMESH_DEVICE_PUBLISH: u8 = 4;
-/// Drop every subscription and token (the robot moves to another session on the same host).
+/// Drop every subscription and token: the robot starts over.
 pub const RLMESH_DEVICE_RESET: u8 = 5;
 /// Close every session to the host, however healthy it looks: replies stopped.
 pub const RLMESH_DEVICE_RECONNECT: u8 = 6;
@@ -98,12 +87,11 @@ pub struct RlmeshDeviceAction {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RlmeshDeviceRobotStatus {
     /// 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running, 5 waiting
-    /// to retry, 6 waiting in the lobby for a run, 7 stopped (another process of this device
-    /// took its name).
+    /// to retry.
     pub phase: u8,
-    /// Why it last started over: 0 never, 1 no reply, 2 the host's state unsigned, 3 the
-    /// handshake failed (another host's key), 4 refused (`refused_status`, the proto's
-    /// `CtlStatus` number), 5 the host lost, 6 internal.
+    /// Why it last started over: 0 not since it last joined, 1 no reply (none its signed state), 2 the handshake
+    /// failed (another host's key), 3 refused (`refused_status`, the proto's `CtlStatus`
+    /// number), 4 the host lost, 5 internal.
     pub fault: u8,
     /// The host's status code for a refusal.
     pub refused_status: u8,
@@ -119,14 +107,6 @@ pub struct RlmeshDeviceRobotStatus {
     pub chunks_accepted: u64,
     /// The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal.
     pub estop: u8,
-    /// Whether it is in a run it joined from the lobby.
-    pub in_run: u8,
-    /// Every home address failed in a row: look for the home (mDNS, by
-    /// `rlmesh_device_robot_home_id`) and give it `_add_home`.
-    pub home_unreachable: u8,
-    /// Why it last left a run: 0 never, 1 the run closed, 2 the run lost it, 3 superseded (it
-    /// stopped).
-    pub left: u8,
     /// Why the edges last refused a chunk, this attach: 0 none, or the code
     /// `rlmesh_device_refusal_name` names.
     pub last_refusal: u8,
@@ -155,7 +135,7 @@ pub struct RlmeshDeviceTick {
     pub handover_from: u8,
     /// The handover's parts.
     pub handover_to: u8,
-    /// The action, in the part's dense command layout.
+    /// The action, ending at the command's last field (`Robot::tick`).
     pub value: *const u8,
     /// Its length.
     pub value_len: usize,
@@ -189,7 +169,6 @@ pub struct DeviceRobot {
     rng: CRng,
     queue: VecDeque<Action>,
     host: Vec<u8>,
-    home_id: Vec<u8>,
     key: Vec<u8>,
     payload: Vec<u8>,
     value: Vec<u8>,
@@ -211,60 +190,6 @@ fn nul(text: &str) -> Vec<u8> {
     out
 }
 
-struct Target {
-    session: String,
-    credential: Credential,
-    name: Option<String>,
-    lobby: bool,
-    homes: Vec<(String, u16)>,
-    home_id: String,
-}
-
-unsafe fn target(address: Option<&str>, c: &RlmeshDeviceRobotConfig) -> Result<Target, c_int> {
-    if let Some(address) = address {
-        let address = address::parse(address).ok_or(RLMESH_DEVICE_ERR_CONFIG)?;
-        return Ok(Target {
-            session: address.session,
-            credential: address.key.credential(),
-            name: address.name,
-            lobby: false,
-            homes: alloc::vec![(address.host, address.port)],
-            home_id: String::new(),
-        });
-    }
-    if c.device_key.is_null() {
-        return Err(RLMESH_DEVICE_ERR_ARG);
-    }
-    // SAFETY: per the contract: 32 bytes, and `record_len` bytes.
-    let (key, record) = unsafe {
-        (
-            core::slice::from_raw_parts(c.device_key, 32),
-            bytes(c.record, c.record_len),
-        )
-    };
-    let record = record
-        .and_then(Record::parse)
-        .ok_or(RLMESH_DEVICE_ERR_CONFIG)?;
-    let homes: Vec<(String, u16)> = record
-        .addresses
-        .iter()
-        .filter_map(|a| address::host_port(a))
-        .collect();
-    if homes.is_empty() {
-        return Err(RLMESH_DEVICE_ERR_CONFIG);
-    }
-    let mut private = Zeroizing::new([0_u8; 32]);
-    private.copy_from_slice(key);
-    Ok(Target {
-        session: String::from(address::DEFAULT_SESSION),
-        credential: Credential::new(StaticKeypair::from_private(&mut private), record.host_key),
-        name: Some(record.name.clone()),
-        lobby: cfg!(feature = "fleet"),
-        homes,
-        home_id: record.host_id.clone(),
-    })
-}
-
 /// A new robot, joining on the first `rlmesh_device_robot_next`.
 ///
 /// # Safety
@@ -275,64 +200,121 @@ pub unsafe extern "C" fn rlmesh_device_robot_new(
     config: *const RlmeshDeviceRobotConfig,
     out: *mut *mut DeviceRobot,
 ) -> c_int {
-    if config.is_null() || out.is_null() {
-        return RLMESH_DEVICE_ERR_ARG;
-    }
-    // SAFETY: checked non-null; valid per the contract.
-    let c = unsafe { &*config };
-    // SAFETY: per the contract.
-    let (address, name, json) = unsafe { (text(c.address), text(c.name), text(c.robot_json)) };
-    let (Some(json), Some(random)) = (json, c.random) else {
+    // SAFETY: null or valid per the contract.
+    let Some(c) = (unsafe { config.as_ref() }) else {
         return RLMESH_DEVICE_ERR_ARG;
     };
-    // SAFETY: per the contract.
-    let target = match unsafe { target(address, c) } {
-        Ok(target) => target,
-        Err(rc) => return rc,
-    };
-    let Some(name) = (if address.is_none() {
-        target.name
-    } else {
-        name.map(String::from).or(target.name)
-    }) else {
+    let Some(random) = c.random.filter(|_| !out.is_null()) else {
         return RLMESH_DEVICE_ERR_ARG;
     };
-    let session = target
-        .session
-        .parse::<SessionId>()
-        .unwrap_or_else(|_| SessionId::named(&target.session));
-    let (Ok(tenant), Ok(name)) = (TenantId::new(address::TENANT), ParticipantId::new(name)) else {
-        return RLMESH_DEVICE_ERR_CONFIG;
-    };
-    let Ok(robot) = Robot::new(Config {
-        tenant,
-        session,
-        name,
-        credential: target.credential,
-        robot_json: json.into(),
-        heartbeat_ms: c.heartbeat_ms,
-        lobby: target.lobby,
-        homes: target.homes,
-        home_id: target.home_id,
-    }) else {
-        return RLMESH_DEVICE_ERR_CONFIG;
+    // SAFETY: the config's strings, per the contract.
+    let robot = match unsafe { checked(c) }.map(Robot::new) {
+        Ok(Ok(robot)) => robot,
+        Ok(Err(_)) => return RLMESH_DEVICE_ERR_CONFIG,
+        Err((code, _)) => return code,
     };
     let host = nul(robot.host().0);
-    let home_id = nul(robot.home_id());
+    let safe = Vec::with_capacity(robot.longest_safe() + 1);
     let robot = Box::new(DeviceRobot {
         robot,
         rng: CRng(random),
         queue: VecDeque::with_capacity(16),
         host,
-        home_id,
         key: Vec::new(),
         payload: Vec::new(),
         value: Vec::new(),
-        safe: Vec::new(),
+        safe,
     });
     // SAFETY: checked non-null; valid for a write per the contract.
     unsafe { out.write(Box::into_raw(robot)) };
     RLMESH_DEVICE_OK
+}
+
+unsafe fn checked(c: &RlmeshDeviceRobotConfig) -> Result<Config, (c_int, String)> {
+    // SAFETY: per the contract.
+    let (address, name, json) = unsafe { (text(c.address), text(c.name), text(c.robot_json)) };
+    let (Some(address), Some(json)) = (address, json) else {
+        let why = "it takes an address and a map";
+        return Err((RLMESH_DEVICE_ERR_ARG, why.into()));
+    };
+    let invalid = |why: String| (RLMESH_DEVICE_ERR_CONFIG, why);
+    let target =
+        address::parse(address).map_err(|err| invalid(alloc::format!("the address: {err}")))?;
+    let Some(name) = name.map(String::from).or(target.name) else {
+        return Err((RLMESH_DEVICE_ERR_ARG, "the robot has no name".into()));
+    };
+    let named = |err| invalid(alloc::format!("the name: {err}"));
+    let name = ParticipantId::new(name).map_err(named)?;
+    let session = target.session.parse::<SessionId>();
+    Ok(Config {
+        tenant: TenantId::new(address::TENANT).map_err(named)?,
+        session: session.unwrap_or_else(|_| SessionId::named(&target.session)),
+        name,
+        credential: target.key.credential(),
+        robot_json: json.into(),
+        heartbeat_ms: c.heartbeat_ms,
+        host: (target.host, target.port),
+    })
+}
+
+unsafe fn say(why: &str, out: *mut c_char, len: usize) {
+    if out.is_null() || len == 0 {
+        return;
+    }
+    let mut end = why.len().min(len - 1);
+    while !why.is_char_boundary(end) {
+        end -= 1;
+    }
+    // SAFETY: `out` is valid for `len` bytes per the contract, and `end` is below `len`.
+    unsafe {
+        core::ptr::copy_nonoverlapping(why.as_ptr(), out.cast(), end);
+        out.add(end).write(0);
+    }
+}
+
+/// Why `rlmesh_device_robot_new` refuses `config`, as text into `out` (cut to `len` bytes, NUL
+/// included): empty when it does not.
+///
+/// # Safety
+/// As `rlmesh_device_robot_new` for `config`; `out` null or valid for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_config_error(
+    config: *const RlmeshDeviceRobotConfig,
+    out: *mut c_char,
+    len: usize,
+) {
+    // SAFETY: per the contract.
+    let unseeded = unsafe { config.as_ref() }.is_some_and(|c| c.random.is_none());
+    // SAFETY: per the contract.
+    let why = match unsafe { config.as_ref().map(|c| checked(c)) } {
+        None => "no config".into(),
+        Some(_) if unseeded => "no source of randomness".into(),
+        Some(Err((_, why))) => why,
+        Some(Ok(config)) => {
+            Robot::new(config).map_or_else(|err| err.to_string(), |_| String::new())
+        }
+    };
+    // SAFETY: per the contract.
+    unsafe { say(&why, out, len) };
+}
+
+/// Why the robot last started over, as text into `out` (cut to `len` bytes, NUL included):
+/// empty when it has not since it last joined. A refusal carries the host's own words, which name both builds when
+/// they speak different wire revisions.
+///
+/// # Safety
+/// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_robot_fault(
+    robot: *const DeviceRobot,
+    out: *mut c_char,
+    len: usize,
+) {
+    // SAFETY: per the contract.
+    let fault = unsafe { robot.as_ref() }.and_then(|r| r.robot.fault());
+    let why = fault.map(ToString::to_string).unwrap_or_default();
+    // SAFETY: per the contract.
+    unsafe { say(&why, out, len) };
 }
 
 /// Frees a robot from `rlmesh_device_robot_new`; null is a no-op.
@@ -414,9 +396,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_next(
     }
     if r.queue.is_empty() {
         r.robot.poll_into(now_us, &mut r.queue);
-        if r.host.split_last().map(|(_, h)| h) != Some(r.robot.host().0.as_bytes()) {
-            r.host = nul(r.robot.host().0);
-        }
     }
     let Some(action) = r.queue.pop_front() else {
         return 0;
@@ -528,10 +507,10 @@ pub unsafe extern "C" fn rlmesh_device_datagram_lane(
     let Some(data) = (unsafe { bytes(data, len) }) else {
         return 0;
     };
-    let Ok((header, _)) = rlmesh_session_core::datagram::Header::parse(data) else {
+    let Ok((header, _)) = rlmesh_protocol::datagram::Header::parse(data) else {
         return 0;
     };
-    if header.kind != rlmesh_session_core::datagram::Kind::Chunk {
+    if header.kind != rlmesh_protocol::datagram::Kind::Chunk {
         return 0;
     }
     // SAFETY: null or valid for a write, per the contract.
@@ -760,163 +739,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_next_due(
         .map_or(u64::MAX, |due| due.saturating_sub(now_us))
 }
 
-/// Whether the transport should still check signed views for this robot (1) or drop them
-/// unchecked (0): not once its link has taken a sealed view.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_wants_signed_views(
-    robot: *const DeviceRobot,
-) -> c_int {
-    // SAFETY: per the contract.
-    unsafe { robot.as_ref() }.map_or(1, |r| c_int::from(r.robot.wants_signed_views()))
-}
-
-/// Sealed views taken, signed views taken, and views refused, over every attach; any out-
-/// pointer may be null.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`; each pointer null or
-/// valid for a write.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_view_counts(
-    robot: *const DeviceRobot,
-    sealed: *mut u64,
-    signed: *mut u64,
-    refused: *mut u64,
-) -> c_int {
-    // SAFETY: per the contract.
-    let Some(r) = (unsafe { robot.as_ref() }) else {
-        return RLMESH_DEVICE_ERR_ARG;
-    };
-    let (s, g, f) = r.robot.view_counts();
-    for (out, value) in [(sealed, s), (signed, g), (refused, f)] {
-        if !out.is_null() {
-            // SAFETY: per the contract.
-            unsafe { out.write(value) };
-        }
-    }
-    RLMESH_DEVICE_OK
-}
-
-/// `rlmesh_device_checker_t`: a verifier of a robot's signed broadcasts.
-#[derive(Debug)]
-pub struct DeviceChecker(SignedChecker);
-
-/// `rlmesh_device_checked_t`: a signed broadcast a checker verified.
-#[derive(Debug)]
-pub struct DeviceChecked(Checked);
-
-/// The verifier for the robot's current link, once per link (the caller frees it with
-/// `_checker_free`); null when there is no new one.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_take_checker(
-    robot: *mut DeviceRobot,
-) -> *mut DeviceChecker {
-    // SAFETY: per the contract.
-    let Some(r) = (unsafe { robot_mut(robot) }) else {
-        return core::ptr::null_mut();
-    };
-    match r.robot.take_checker() {
-        Some(checker) => Box::into_raw(Box::new(DeviceChecker(checker))),
-        None => core::ptr::null_mut(),
-    }
-}
-
-/// Frees a checker; null is a no-op.
-///
-/// # Safety
-/// `checker` is null or from `rlmesh_device_robot_take_checker`, and not used
-/// after.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_checker_free(checker: *mut DeviceChecker) {
-    if !checker.is_null() {
-        // SAFETY: from `Box::into_raw`, per the contract.
-        drop(unsafe { Box::from_raw(checker) });
-    }
-}
-
-/// Verifies a signed broadcast received on `key`: the verified message, for
-/// `_robot_sample_checked`, or null when it isn't the host's.
-///
-/// # Safety
-/// `checker` is null or from `rlmesh_device_robot_take_checker`; `key` valid
-/// for `key_len` bytes and `data` for `len`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_checker_check(
-    checker: *mut DeviceChecker,
-    key: *const c_char,
-    key_len: usize,
-    data: *const u8,
-    len: usize,
-) -> *mut DeviceChecked {
-    // SAFETY: per the contract.
-    let (Some(c), Some(key), Some(data)) = (
-        unsafe { checker.as_mut() },
-        unsafe { bytes(key.cast(), key_len) },
-        unsafe { bytes(data, len) },
-    ) else {
-        return core::ptr::null_mut();
-    };
-    let Ok(key) = core::str::from_utf8(key) else {
-        return core::ptr::null_mut();
-    };
-    let mut copy = Vec::new();
-    if data.len() > MAX_RECEIVED
-        || !crate::heap::room()
-        || copy.try_reserve_exact(data.len()).is_err()
-    {
-        return core::ptr::null_mut();
-    }
-    copy.extend_from_slice(data);
-    match c.0.check(key, copy) {
-        Ok(checked) => Box::into_raw(Box::new(DeviceChecked(checked))),
-        Err(_) => core::ptr::null_mut(),
-    }
-}
-
-/// Frees a verified message nobody will take; null is a no-op.
-///
-/// # Safety
-/// `checked` is null or from `rlmesh_device_checker_check`, and not used
-/// after.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_checked_free(checked: *mut DeviceChecked) {
-    if !checked.is_null() {
-        // SAFETY: from `Box::into_raw`, per the contract.
-        drop(unsafe { Box::from_raw(checked) });
-    }
-}
-
-/// A sample on subscription `sub` that a checker verified, consumed here.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`; `checked` null or from
-/// `rlmesh_device_checker_check`, and not used after.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_sample_checked(
-    robot: *mut DeviceRobot,
-    sub: u8,
-    checked: *mut DeviceChecked,
-    now_us: u64,
-) -> c_int {
-    if checked.is_null() {
-        return RLMESH_DEVICE_ERR_ARG;
-    }
-    // SAFETY: from `Box::into_raw`, per the contract.
-    let checked = unsafe { Box::from_raw(checked) };
-    // SAFETY: per the contract.
-    let Some(r) = (unsafe { robot_mut(robot) }) else {
-        return RLMESH_DEVICE_ERR_ARG;
-    };
-    r.robot.sample_checked(sub, &checked.0, now_us);
-    RLMESH_DEVICE_OK
-}
-
 /// Latches this robot's e-stop for its own stop (an e-stop pin, `ESTOP_LOCAL`, `reason` NUL-
 /// terminated or null): every part stops at once, with or without a host, and the host is
 /// told.
@@ -959,10 +781,51 @@ fn part_u8(part: Option<usize>) -> u8 {
         .unwrap_or(RLMESH_DEVICE_NO_PART)
 }
 
+/// Leaves the session because the sketch asked to: the caller closes the transport first. A
+/// part the robot drove answers `rlmesh_device_robot_tick` with its safe behaviour from now
+/// on, and `rlmesh_device_robot_next` would join again.
+///
+/// # Safety
+/// `robot` is null or from `rlmesh_device_robot_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_robot_leave(robot: *mut DeviceRobot) -> c_int {
+    // SAFETY: per the contract.
+    let Some(r) = (unsafe { robot_mut(robot) }) else {
+        return RLMESH_DEVICE_ERR_ARG;
+    };
+    r.robot.leave();
+    r.queue.clear();
+    RLMESH_DEVICE_OK
+}
+
+/// Makes `robot` take over from `before`, the robot it replaces on the same motors: a part
+/// `before` drove runs its safe behaviour first, and a latched e-stop stays latched. Call it
+/// after `rlmesh_device_robot_leave(before)` and before `robot`'s first
+/// `rlmesh_device_robot_next`; `before` stays the caller's to free.
+///
+/// # Safety
+/// `robot` and `before` are null or from `rlmesh_device_robot_new`, and not the same robot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rlmesh_device_robot_follow(
+    robot: *mut DeviceRobot,
+    before: *const DeviceRobot,
+) -> c_int {
+    if core::ptr::eq(robot, before) {
+        return RLMESH_DEVICE_ERR_ARG;
+    }
+    // SAFETY: per the contract, and two robots.
+    let (Some(r), Some(before)) = (unsafe { robot_mut(robot) }, unsafe { before.as_ref() }) else {
+        return RLMESH_DEVICE_ERR_ARG;
+    };
+    r.robot.follow(&before.robot);
+    RLMESH_DEVICE_OK
+}
+
 /// One control tick of part `part`'s command group: 1 with `*out` written (valid until the
 /// next call on `robot`) when there is something to do (an action, a safe behaviour to run,
-/// or a handover), 0 when there is nothing, `RLMESH_DEVICE_ERR_NOT_READY` before the robot
-/// runs or for a part that takes no commands.
+/// or a handover), 0 when there is nothing. `RLMESH_DEVICE_ERR_NOT_READY` is for a part that
+/// takes no commands, or one nothing has driven yet while the robot isn't running: a latched
+/// e-stop, and a part that was driven, always get their safe behaviour (`Robot::tick`).
 ///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
@@ -987,20 +850,15 @@ pub unsafe extern "C" fn rlmesh_device_robot_tick(
     if edge.action.is_none() && edge.safe_behavior.is_none() && edge.handover.is_none() {
         return 0;
     }
-    r.value = edge
-        .action
-        .as_ref()
-        .map(|a| a.value.to_vec())
-        .unwrap_or_default();
-    r.safe = edge
-        .safe_behavior
-        .as_ref()
-        .map(|s| {
-            let mut name = s.as_bytes().to_vec();
-            name.push(0);
-            name
-        })
-        .unwrap_or_default();
+    r.value.clear();
+    if let Some(action) = &edge.action {
+        r.value.extend_from_slice(&action.value);
+    }
+    r.safe.clear();
+    if let Some(safe) = &edge.safe_behavior {
+        r.safe.extend_from_slice(safe.as_bytes());
+        r.safe.push(0);
+    }
     let member = |channel| r.robot.part_of(channel);
     let (handover_from, handover_to) = edge
         .handover
@@ -1054,8 +912,8 @@ pub unsafe extern "C" fn rlmesh_device_robot_handover_done(
     RLMESH_DEVICE_OK
 }
 
-/// Publishes a sample of part `part`: `value` in its dense layout, captured at `capture_us`
-/// (this board's clock).
+/// Publishes a sample of part `part`: `value` in its packed layout, with or without the padding
+/// after its last field, captured at `capture_us` (this board's clock).
 ///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `value` valid for
@@ -1085,43 +943,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_publish(
     }
 }
 
-/// The home's host id (`rlm-…`, NUL-terminated, owned by the robot), empty when not known:
-/// what an mDNS answer's TXT `id` must equal.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_home_id(robot: *const DeviceRobot) -> *const c_char {
-    // SAFETY: per the contract.
-    match unsafe { robot.as_ref() } {
-        Some(r) => r.home_id.as_ptr().cast(),
-        None => core::ptr::null(),
-    }
-}
-
-/// Another base address of the home (`host:port`, NUL-terminated), found by the platform
-/// (mDNS): tried next, at once.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`; `address` null or
-/// NUL-terminated.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_add_home(
-    robot: *mut DeviceRobot,
-    address: *const c_char,
-    now_us: u64,
-) -> c_int {
-    // SAFETY: per the contract.
-    let (Some(r), Some(address)) = (unsafe { robot_mut(robot) }, unsafe { text(address) }) else {
-        return RLMESH_DEVICE_ERR_ARG;
-    };
-    let Some((host, port)) = address::host_port(address) else {
-        return RLMESH_DEVICE_ERR_CONFIG;
-    };
-    r.robot.add_home(&host, port, now_us);
-    RLMESH_DEVICE_OK
-}
-
 fn status_code(status: CtlStatus) -> u8 {
     match status {
         CtlStatus::InvalidRequest => 2,
@@ -1132,17 +953,17 @@ fn status_code(status: CtlStatus) -> u8 {
         CtlStatus::StaleEpoch => 7,
         CtlStatus::StaleToken => 8,
         CtlStatus::LeaseBusy => 9,
-        CtlStatus::UnknownPath => 11,
-        CtlStatus::Unsupported => 12,
-        CtlStatus::Incompatible => 13,
-        CtlStatus::GroupBusy => 14,
-        CtlStatus::NotBound => 15,
-        CtlStatus::NotReady => 16,
-        CtlStatus::Unauthenticated => 17,
-        CtlStatus::NotAuthorized => 18,
-        CtlStatus::Expired => 19,
-        CtlStatus::RobotBusy => 20,
-        CtlStatus::NotPresent => 21,
+        CtlStatus::UnknownPath => 10,
+        CtlStatus::Unsupported => 11,
+        CtlStatus::Incompatible => 12,
+        CtlStatus::GroupBusy => 13,
+        CtlStatus::NotBound => 14,
+        CtlStatus::NotReady => 15,
+        CtlStatus::Unauthenticated => 16,
+        CtlStatus::NotAuthorized => 17,
+        CtlStatus::Expired => 18,
+        CtlStatus::NotPresent => 19,
+        CtlStatus::Busy => 20,
     }
 }
 
@@ -1234,19 +1055,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_dropped(
         _ => return 0,
     };
     dropped(code).map_or(0, |why| r.robot.dropped(what, why))
-}
-
-/// Chunks refused this attach for the refusal `code`; 0 for any other code.
-///
-/// # Safety
-/// `robot` is null or from `rlmesh_device_robot_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_device_robot_refusals(robot: *const DeviceRobot, code: u8) -> u64 {
-    // SAFETY: per the contract.
-    let Some(r) = (unsafe { robot.as_ref() }) else {
-        return 0;
-    };
-    refusal(code).map_or(0, |reason| r.robot.refusals(reason))
 }
 
 /// Chunks refused for the refusal `code` over every attach, this one included; `code` 0
@@ -1396,8 +1204,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_status(
         Phase::Declare => 3,
         Phase::Running => 4,
         Phase::Retry => 5,
-        Phase::Waiting => 6,
-        Phase::Stopped => 7,
     };
     let (fault, refused_status) = match robot.fault() {
         None => (0, 0),
@@ -1428,14 +1234,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_status(
             epoch,
             echoes: robot.echoes(),
             chunks_accepted: robot.chunks_accepted(),
-            in_run: u8::from(robot.in_run()),
-            home_unreachable: u8::from(robot.home_unreachable()),
-            left: match robot.left().map(|l| &l.0) {
-                None => 0,
-                Some(Leave::Closing(_)) => 1,
-                Some(Leave::Lost) => 2,
-                Some(Leave::Superseded) => 3,
-            },
             estop: match robot.estop_reason().map(|r| r.code) {
                 None => 0,
                 Some(ReasonCode::EstopSignal) => 2,
@@ -1449,287 +1247,4 @@ pub unsafe extern "C" fn rlmesh_device_robot_status(
 }
 
 #[cfg(test)]
-mod tests {
-    use core::sync::atomic::{AtomicU64, Ordering};
-
-    use rlmesh_session_core::auth::address::base32;
-
-    use super::*;
-
-    static DRAWN: AtomicU64 = AtomicU64::new(0);
-
-    unsafe extern "C" fn random(buf: *mut u8, len: usize) -> c_int {
-        for i in 0..len {
-            let n = DRAWN
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            unsafe { buf.add(i).write((n >> 56) as u8) };
-        }
-        0
-    }
-
-    const MAP: &CStr = c"{\"eyes\": {\"kind\": \"joints\", \"names\": [\"pan\", \"tilt\"], \"fields\": [\"pos\"], \"hz\": 50, \"command\": \"position\", \"safe\": \"hold\"}}";
-
-    fn address(tail: &str) -> Vec<u8> {
-        let mut text = alloc::format!(
-            "10.0.0.2:7447#{}.{}{tail}",
-            base32(&[1; 32]),
-            base32(&[2; 32])
-        )
-        .into_bytes();
-        text.push(0);
-        text
-    }
-
-    fn config(address: &[u8], name: Option<&CStr>, map: &CStr) -> RlmeshDeviceRobotConfig {
-        RlmeshDeviceRobotConfig {
-            address: address.as_ptr().cast(),
-            device_key: core::ptr::null(),
-            record: core::ptr::null(),
-            record_len: 0,
-            name: name.map_or(core::ptr::null(), CStr::as_ptr),
-            robot_json: map.as_ptr(),
-            heartbeat_ms: 50,
-            random: Some(random),
-        }
-    }
-
-    fn empty_action() -> RlmeshDeviceAction {
-        RlmeshDeviceAction {
-            kind: 0,
-            class: 0,
-            sub: 0,
-            has_payload: 0,
-            query_id: 0,
-            timeout_ms: 0,
-            key: core::ptr::null(),
-            payload: core::ptr::null(),
-            payload_len: 0,
-            port: 0,
-        }
-    }
-
-    #[test]
-    fn a_robot_through_the_c_abi_asks_for_its_subscriptions_then_the_host() {
-        let addr = address("");
-        let mut robot = core::ptr::null_mut();
-        let rc = unsafe { rlmesh_device_robot_new(&config(&addr, Some(c"eyes"), MAP), &mut robot) };
-        assert_eq!(rc, RLMESH_DEVICE_OK);
-        let mut port = 0;
-        let host = unsafe { CStr::from_ptr(rlmesh_device_robot_host(robot, &mut port)) };
-        assert_eq!((host.to_str().unwrap(), port), ("10.0.0.2", 7447));
-        assert_eq!(
-            unsafe { rlmesh_device_robot_part(robot, c"eyes".as_ptr()) },
-            0
-        );
-        assert_eq!(
-            unsafe { rlmesh_device_robot_part(robot, c"nose".as_ptr()) },
-            -1
-        );
-
-        let mut kinds = Vec::new();
-        let mut keys = Vec::new();
-        let mut action = empty_action();
-        while unsafe { rlmesh_device_robot_next(robot, 0, &mut action) } == 1 {
-            kinds.push((action.kind, action.class, action.sub, action.has_payload));
-            let key = unsafe { CStr::from_ptr(action.key) };
-            keys.push(String::from(key.to_str().unwrap()));
-        }
-        assert_eq!(
-            kinds,
-            [
-                (RLMESH_DEVICE_SUBSCRIBE, 0, 0, 0),
-                (RLMESH_DEVICE_SUBSCRIBE, 0, 255, 0),
-                (RLMESH_DEVICE_SUBSCRIBE, 0, 1, 0),
-                (RLMESH_DEVICE_SUBSCRIBE, 0, 2, 0),
-                (RLMESH_DEVICE_SUBSCRIBE, 0, 3, 0),
-                (RLMESH_DEVICE_SUBSCRIBE, 0, 4, 0),
-                (RLMESH_DEVICE_TOKEN, 0, 0, 0),
-                (RLMESH_DEVICE_QUERY, 0, 0, 0),
-            ]
-        );
-        assert!(keys[0].ends_with("/host/view/eyes"), "{keys:?}");
-        assert!(keys[1].ends_with("/p/eyes/view"), "{keys:?}");
-        assert!(keys[7].ends_with("/host/state"), "{keys:?}");
-        assert!(keys[4].ends_with("/p/eyes/keys"), "{keys:?}");
-        assert!(keys[5].ends_with("/estop/*"), "{keys:?}");
-        assert_eq!(action.query_id, 1);
-
-        let mut status = RlmeshDeviceRobotStatus::default();
-        assert_eq!(
-            unsafe { rlmesh_device_robot_status(robot, &mut status) },
-            RLMESH_DEVICE_OK
-        );
-        assert_eq!((status.phase, status.fault, status.mode), (0, 0, 0));
-        let rc = unsafe { rlmesh_device_robot_reply(robot, 1, b"plain".as_ptr(), 5, 10) };
-        assert_eq!(rc, RLMESH_DEVICE_OK);
-        unsafe { rlmesh_device_robot_status(robot, &mut status) };
-        assert_eq!((status.phase, status.fault), (0, 0));
-        let rc = unsafe { rlmesh_device_robot_query_done(robot, 1, 10) };
-        assert_eq!(rc, RLMESH_DEVICE_OK);
-        unsafe { rlmesh_device_robot_status(robot, &mut status) };
-        assert_eq!((status.phase, status.fault), (5, 1));
-        let mut tick = core::mem::MaybeUninit::<RlmeshDeviceTick>::uninit();
-        let rc = unsafe { rlmesh_device_robot_tick(robot, 0, 10, tick.as_mut_ptr()) };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_NOT_READY);
-        let value = [0_u8; 8];
-        let rc = unsafe { rlmesh_device_robot_publish(robot, 0, 10, value.as_ptr(), 8, 10) };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_NOT_READY);
-        let rc = unsafe { rlmesh_device_robot_publish(robot, 9, 10, value.as_ptr(), 8, 10) };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_ARG);
-        assert_eq!(
-            unsafe { rlmesh_device_robot_estop(robot, c"pin".as_ptr(), 20) },
-            RLMESH_DEVICE_OK
-        );
-        unsafe { rlmesh_device_robot_status(robot, &mut status) };
-        assert_eq!(status.estop, 1);
-        assert_eq!(
-            unsafe { rlmesh_device_robot_clear_estop(robot) },
-            RLMESH_DEVICE_OK
-        );
-        unsafe { rlmesh_device_robot_status(robot, &mut status) };
-        assert_eq!(status.estop, 0);
-        unsafe { rlmesh_device_robot_free(robot) };
-    }
-
-    #[test]
-    fn every_refusal_has_a_name_and_a_code_past_them_has_none() {
-        let name = |code| {
-            let name = rlmesh_device_refusal_name(code);
-            (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_str().unwrap())
-        };
-        assert_eq!(name(0), None);
-        assert_eq!(name(1), Some("malformed"));
-        assert_eq!(name(6), Some("stale_token"));
-        let last = u8::try_from(Rejection::ALL.len()).unwrap();
-        assert_eq!(name(last), Some("unauthenticated"));
-        assert_eq!(name(last + 1), None);
-        for reason in Rejection::ALL {
-            assert!(name(refusal_code(reason)).is_some(), "{reason:?}");
-        }
-        assert_eq!(
-            unsafe { rlmesh_device_robot_refusals(core::ptr::null(), 1) },
-            0
-        );
-        assert_eq!(
-            unsafe { rlmesh_device_robot_refusals_total(core::ptr::null(), 0) },
-            0
-        );
-        assert_eq!(
-            unsafe { rlmesh_device_robot_attaches(core::ptr::null()) },
-            0
-        );
-    }
-
-    #[test]
-    fn a_query_is_timed_from_when_it_is_handed_out() {
-        let addr = address("");
-        let mut robot = core::ptr::null_mut();
-        let rc = unsafe { rlmesh_device_robot_new(&config(&addr, Some(c"eyes"), MAP), &mut robot) };
-        assert_eq!(rc, RLMESH_DEVICE_OK);
-        let mut action = empty_action();
-        let sent = 3_000_000;
-        assert_eq!(
-            unsafe { rlmesh_device_robot_next(robot, 0, &mut action) },
-            1
-        );
-        while action.kind != RLMESH_DEVICE_QUERY {
-            assert_eq!(
-                unsafe { rlmesh_device_robot_next(robot, sent, &mut action) },
-                1
-            );
-        }
-        let timeout = u64::from(crate::robot::QUERY_MS + crate::robot::QUERY_MARGIN_MS) * 1000;
-        let mut status = RlmeshDeviceRobotStatus::default();
-        unsafe { rlmesh_device_robot_next(robot, sent + timeout - 1, &mut action) };
-        unsafe { rlmesh_device_robot_status(robot, &mut status) };
-        assert_eq!((status.phase, status.fault), (0, 0), "still waiting");
-        unsafe { rlmesh_device_robot_next(robot, sent + timeout, &mut action) };
-        unsafe { rlmesh_device_robot_status(robot, &mut status) };
-        assert_eq!((status.phase, status.fault), (5, 1), "over");
-        unsafe { rlmesh_device_robot_free(robot) };
-    }
-
-    #[test]
-    fn a_provisioned_board_joins_its_records_first_address() {
-        use rlmesh_tether::provision::{self, Addresses, Prov, Provision};
-        let p = Prov::Provision(Provision {
-            flags: 0,
-            host_key: [9; 32],
-            host_id: b"rlm-3f9a2c",
-            name: b"eye-3",
-            addresses: Addresses::new(&[b"[fe80::1]:7447", b"10.0.0.9:7447"]).unwrap(),
-        });
-        let mut record = [0; 252];
-        let n = provision::payload(&p, &mut record).unwrap();
-        let key = [5_u8; 32];
-        let mut config = config(b"\0", None, MAP);
-        config.address = core::ptr::null();
-        config.device_key = key.as_ptr();
-        config.record = record.as_ptr();
-        config.record_len = n;
-        assert_eq!(
-            unsafe { target(None, &config) }.unwrap().name.as_deref(),
-            Some("eye-3")
-        );
-        let mut robot = core::ptr::null_mut();
-        assert_eq!(
-            unsafe { rlmesh_device_robot_new(&config, &mut robot) },
-            RLMESH_DEVICE_OK
-        );
-        let mut port = 0;
-        let host = unsafe { CStr::from_ptr(rlmesh_device_robot_host(robot, &mut port)) };
-        assert_eq!((host.to_str().unwrap(), port), ("[fe80::1]", 7447));
-        unsafe { rlmesh_device_robot_free(robot) };
-        config.record_len = 3;
-        assert_eq!(
-            unsafe { rlmesh_device_robot_new(&config, &mut robot) },
-            RLMESH_DEVICE_ERR_CONFIG
-        );
-        config.device_key = core::ptr::null();
-        assert_eq!(
-            unsafe { rlmesh_device_robot_new(&config, &mut robot) },
-            RLMESH_DEVICE_ERR_ARG
-        );
-    }
-
-    #[test]
-    fn the_name_can_come_from_the_address() {
-        let addr = address("/eyes");
-        let mut robot = core::ptr::null_mut();
-        let rc = unsafe { rlmesh_device_robot_new(&config(&addr, None, MAP), &mut robot) };
-        assert_eq!(rc, RLMESH_DEVICE_OK);
-        unsafe { rlmesh_device_robot_free(robot) };
-        let addr = address("");
-        let rc = unsafe { rlmesh_device_robot_new(&config(&addr, None, MAP), &mut robot) };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_ARG, "no name anywhere");
-    }
-
-    #[test]
-    fn a_robot_config_is_checked() {
-        let mut robot = core::ptr::null_mut();
-        let addr = address("");
-        let rc = unsafe {
-            rlmesh_device_robot_new(&config(b"10.0.0.2:7447\0", Some(c"eyes"), MAP), &mut robot)
-        };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_CONFIG, "no key");
-        let rc = unsafe {
-            rlmesh_device_robot_new(&config(&addr, Some(c"not/a/name"), MAP), &mut robot)
-        };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_CONFIG);
-        let rc = unsafe {
-            rlmesh_device_robot_new(&config(&addr, Some(c"eyes"), c"[\"eyes\"]"), &mut robot)
-        };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_CONFIG, "not a map of parts");
-        let mut no_beat = config(&addr, Some(c"eyes"), MAP);
-        no_beat.heartbeat_ms = 0;
-        let rc = unsafe { rlmesh_device_robot_new(&no_beat, &mut robot) };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_CONFIG);
-        let mut no_rng = config(&addr, Some(c"eyes"), MAP);
-        no_rng.random = None;
-        let rc = unsafe { rlmesh_device_robot_new(&no_rng, &mut robot) };
-        assert_eq!(rc, RLMESH_DEVICE_ERR_ARG);
-        assert!(robot.is_null());
-        unsafe { rlmesh_device_robot_free(core::ptr::null_mut()) };
-    }
-}
+mod tests;

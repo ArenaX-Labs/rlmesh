@@ -1,0 +1,311 @@
+[editions]
+source = "crates/rlmesh/src/editions.rs"
+# TODO: 2026.12 is provisional
+current = "2026.12"
+
+[editions.sealed."2026.06"]
+sealed_in = "0.1.0"
+spec_sha256 = "a3dcf2195f6b35819c91192396e94a445c039278d99e20db81fa2a2fe43664a2"
+dropped = "0.2 replaces the 0.1 gRPC protocol with realtime sessions"
+
+[protocols."rlmesh-realtime-v1"]
+proto = "crates/rlmesh-protocol/proto"
+# The one file a freeze covers: the pair channel's. The robot session's may still change.
+freezes = "rlmesh/session/v2/pair.proto"
+# What freezes with it: these lines (after a #, this key of the JSON) may be added to, never
+# changed or removed.
+pins = [
+  "crates/rlmesh-protocol/tests/vectors/crypto.json#pair",
+  "crates/rlmesh-protocol/tests/vectors/gym_parts.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/channel.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/channel_describe.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/channel_messages.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/channel_parts.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/lockstep.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/lockstep_play.txt",
+  "crates/rlmesh-protocol/tests/vectors/wire/model.txt",
+]
+baseline = "crates/rlmesh-protocol/baselines/rlmesh-realtime-v1"
+
+[api.rust]
+crate = "rlmesh"
+error_source = "crates/rlmesh/src/error.rs"
+parity_defaults = "crates/rlmesh/tests/parity_defaults.rs"
+skipped_modules = ["prelude"]
+stability = "Preview"
+summary = "Early access. The rlmesh crate is intended to become stable but may still change; a breaking change ships in a minor release with a migration note. Build on the Python package for anything long-lived."
+
+[api.c]
+header = "crates/rlmesh-capi/include/rlmesh.h"
+standard = "c11"
+stability = "Experimental"
+summary = "Early access. The C ABI is experimental and will break before 1.0; RLMESH_ABI_VERSION changes with every break, and find_package(rlmesh N) refuses another generation."
+
+[api.cpp]
+header = "cpp/include/rlmesh.hpp"
+include_dirs = ["crates/rlmesh-capi/include"]
+standard = "c++17"
+namespace = "rlmesh"
+stability = "Experimental"
+summary = "Early access. The header-only C++17 wrapper over the C ABI is experimental and will break before 1.0, together with the C ABI it wraps."
+
+# A language binding is one directory with its package manifest at the root, its Rust glue
+# crate in native/, and its own tests, tools and API surface snapshot. `crates` are the
+# workspace crates it is built from: a change to one, or to a crate one depends on, affects it.
+[bindings.python]
+path = "python"
+label = "stable"
+crates = ["rlmesh-python"]
+inputs = ["pyproject.toml", "uv.lock"]
+package = "python/src/rlmesh"
+tests = "python/tests"
+test = "test:python"
+affected = true
+version_files = [
+  { file = "pyproject.toml", text = 'version = "{pep440}"' },
+  { file = "python/pyproject.toml", text = 'version = "{pep440}"' },
+]
+
+[bindings.c]
+path = "crates/rlmesh-capi"
+crates = ["rlmesh-capi"]
+test = "test:cpp"
+version_files = [
+  { file = "crates/rlmesh-capi/include/rlmesh.h", text = '#define RLMESH_VERSION "{version}"' },
+]
+
+[bindings.cpp]
+path = "cpp"
+crates = ["rlmesh-capi"]
+inputs = ["examples/c", "examples/cpp", ".mise/tasks/test/cpp"]
+test = "test:cpp"
+
+[bindings.csharp]
+path = "csharp"
+crates = ["rlmesh-capi"]
+inputs = ["crates/rlmesh-capi/include/rlmesh.h"]
+test = "test:csharp"
+ci = false
+ci_reason = "0.2 does not publish the C# package, so only pull requests that change its files test it (.github/workflows/bindings.yml)"
+version_files = [{ file = "csharp/src/RLMesh.csproj", text = "<Version>{version}</Version>" }]
+
+[bindings.javascript]
+path = "javascript"
+crates = ["rlmesh-node", "rlmesh-wasm"]
+inputs = ["examples/javascript"]
+test = "test:javascript"
+ci = false
+ci_reason = "0.2 does not publish the npm package, so only pull requests that change its files test it (.github/workflows/bindings.yml)"
+version_files = [
+  { file = "javascript/package.json", text = '"version": "{version}"' },
+  { file = "javascript/package-lock.json", text = '"version": "{version}"' },
+]
+
+# A host integration embeds a binding in an engine or a board.
+[integrations.unity]
+path = "integrations/unity"
+crates = ["rlmesh-capi"]
+inputs = ["csharp"]
+test = "test:csharp"
+ci = false
+ci_reason = "0.2 does not publish the Unity package, so CI tests it only with the C# binding (csharp/MAINTAINING.md)"
+version_files = [
+  { file = "integrations/unity/package.json", text = '"version": "{version}"' },
+  { file = "integrations/unity/package.json", text = '"com.rlmesh.rlmesh": "{version}"' },
+]
+
+[integrations.unreal]
+path = "integrations/unreal"
+crates = ["rlmesh-capi"]
+inputs = ["cpp"]
+test = "test:cpp"
+
+[integrations.esp32]
+path = "integrations/esp32"
+crates = ["rlmesh-device"]
+inputs = [
+  ".mise/tasks/build/esp32",
+  ".mise/tasks/build/zenoh-pico",
+  ".mise/tasks/setup/esp32",
+  ".mise/tasks/test/esp32",
+]
+test = "test:esp32:host"
+ci = false
+ci_reason = "0.2 does not publish the ESP32 board library, so only the manual Boards workflow (.github/workflows/boards.yml) builds and tests it"
+
+# CI checks that run only when their crates or inputs change (tools/dev/affected.py --ci).
+[checks.sansio]
+crates = ["rlmesh-protocol", "rlmesh-device"]
+inputs = [".mise/tasks/check/sans-io"]
+
+[checks.windows]
+crates = ["rlmesh-python"]
+inputs = [".mise/tasks/check/windows", "tools/dev/xwin-env.sh", "python/pyproject.toml"]
+
+# Test suites for paths no crate or binding owns. test:affected runs an `affected` suite whose
+# inputs change and names the task of any other; Python tests under a suite's inputs run only there.
+[suites.tools]
+inputs = ["tools/dev", "tools/policy", "tools/release", "tools/tests", "tools/registry.py"]
+test = "test:tools"
+affected = true
+
+[suites.parity]
+inputs = ["tools/rlmesh_api_surface", "docs/specs/language-parity"]
+test = "check:parity"
+affected = true
+
+# The programs' crates and inputs (`[conformance.programs.*]`) plus the conformance folder.
+[suites.conformance]
+crates = ["rlmesh-python", "rlmesh"]
+inputs = ["conformance", "crates/rlmesh/conformance", "python/src", "pyproject.toml", "uv.lock"]
+test = "conformance"
+affected = true
+
+[suites.capabilities]
+inputs = ["tools/rlmesh_api_surface", "conformance"]
+test = "check:capabilities"
+affected = true
+
+[suites.system-harness]
+inputs = ["tests/system/harness", "tests/system/fixtures"]
+test = "test:system:harness"
+affected = true
+
+[suites.python-api-surface]
+inputs = ["python/tests/api_surface"]
+test = "test:python:api-surface"
+affected = true
+
+[suites.python-examples]
+inputs = ["examples/python", "python/tests/examples"]
+test = "test:python:examples"
+affected = true
+
+[suites.system]
+inputs = ["tests/system/profiles", "tests/system/traces"]
+test = "test:system"
+
+[suites.python-wire-previous]
+inputs = ["python/tests/release"]
+test = "test:python:wire-previous"
+
+[suites.python-floors]
+inputs = [".mise/tasks/test/python/floors"]
+test = "test:python:floors"
+
+[suites.sandbox-docker]
+inputs = [".mise/tasks/test/sandbox/docker", "python/tests/docker"]
+test = "test:sandbox:docker"
+
+[suites.proto]
+inputs = ["buf.yaml", "crates/rlmesh-protocol/proto"]
+test = "lint:proto"
+
+[suites.deps]
+inputs = ["deny.toml"]
+test = "lint:deps"
+
+# `mise run bench` (tools/bench/env_step.py): the env step between two pinned processes, as the
+# Rust `example` and through the `python` program, whose allocations `counter` counts. Timing
+# runs hold `lock` exclusively and builds take it shared; `results` is the committed table.
+[bench.env-step]
+example = { package = "rlmesh", name = "env_step" }
+python = "python/bench/env_step.py"
+counter = "python/bench/count_allocations.c"
+results = "docs/bench/env-step.md"
+lock = "/tmp/xfer-bench.lock"
+server_cpus = "0-5"
+client_cpus = "6-11"
+
+# check:policy's rules beyond this file. A binding's or integration's `test` runs in
+# `ci_workflow` (through the tasks it runs) unless it sets `ci = false` and a `ci_reason`.
+# The test-code rules are in tools/policy/hygiene.py; `baseline` holds the counts that may
+# only go down, and `layout_exceptions` the files that break the Rust unit-test layout
+# rule until they are fixed (an entry that no longer breaks it fails). `no_io` lists the
+# Rust files, and directories of them, that read no clock and do no IO; each must exist.
+[policy]
+ci_workflow = ".github/workflows/ci.yml"
+baseline = "tools/policy/baseline.toml"
+layout_exceptions = []
+no_io = ["crates/rlmesh-session/src/host/state.rs", "crates/rlmesh-session/src/host/state"]
+
+# The conformance catalogue: every `[capability."<id>"]` a public API tag may name.
+[conformance]
+path = "conformance"
+
+# A measured binding's conformance program: run in this process (`in_process`), as `command`,
+# or as the executable `build` reports (a cargo build with `--message-format=json*`). Its results
+# are stale when a file under its crates, their workspace dependencies, `inputs` or the
+# conformance folder changes.
+[conformance.programs.python]
+in_process = "conformance.programs.python:Program"
+command = ["python", "-m", "conformance.programs.python"]
+crates = ["rlmesh-python"]
+inputs = ["python/src", "pyproject.toml", "uv.lock"]
+
+[conformance.programs.rust]
+build = [
+  "cargo",
+  "build",
+  "--quiet",
+  "--message-format=json-render-diagnostics",
+  "-p",
+  "rlmesh",
+  "--example",
+  "conformance_program",
+]
+crates = ["rlmesh"]
+inputs = []
+
+# Features built and tested apart from the default set until they ship.
+[fenced.gateway]
+features = ["rlmesh-cli/gateway"]
+crates = ["rlmesh-cli", "rlmesh-session", "rlmesh-protocol"]
+# The nextest filter of the fenced test run: the tests the feature can change.
+# check:policy fails on a gated test this does not select, and on a term that
+# selects no test.
+filter = "test(/gateway/) | binary_id(rlmesh-session::handshake) | binary_id(rlmesh-session::bridge)"
+
+# The experimental hybrid pair suite: its tests, and the suite tests it adds a second suite to.
+[fenced.hybrid]
+features = ["rlmesh-session/x25519-mlkem768-experimental"]
+crates = ["rlmesh-session", "rlmesh-protocol"]
+filter = "test(/hybrid/) | test(/mlkem/) | binary_id(rlmesh-protocol::crypto_vectors) | binary_id(rlmesh-session::channel_suites)"
+
+# The crates `test:mutants` mutates: those whose own nextest tests are a fair oracle for their
+# code. `args` go to `cargo nextest run` for each mutant; `exclude` names nextest filter terms
+# whose tests stay out (they run under another task, are red on purpose, or depend on sockets
+# and wall-clock time, so they pass or fail whatever the mutant does). `files` limits a crate to
+# the source its own tests cover: the rest of it is tested from another language.
+[mutants.rlmesh-protocol]
+[mutants.rlmesh-adapters]
+[mutants.rlmesh-spaces]
+[mutants.rlmesh-doctor]
+[mutants.rlmesh-managed]
+
+[mutants.rlmesh]
+exclude = ["binary(parity_defaults)"]
+
+[mutants.rlmesh-session]
+args = ["--lib"]
+exclude = ["test(a_slow_link_to_a_host_is_no_refusal)"]
+
+[mutants.rlmesh-cli]
+exclude = ["binary(host_process)"]
+
+[mutants.rlmesh-python]
+args = ["--lib", "-E", "test(/^session::array::/)"]
+files = ["python/native/src/session/array.rs"]
+
+# Paths whose change affects every crate and binding; with --ci, every check as well.
+[affected]
+all = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "mise.toml",
+  "mise.lock",
+  "clippy.toml",
+  ".config/nextest.toml",
+  "registry.toml",
+]
+ci_all = [".github/workflows/ci.yml", ".github/actions/setup"]

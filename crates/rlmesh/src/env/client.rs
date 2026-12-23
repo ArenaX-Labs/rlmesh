@@ -5,6 +5,9 @@ use std::time::Duration;
 use crate::spaces::Space;
 use crate::{ConnectAddress, EnvContract, Error, Metadata, Result};
 
+/// How a Python server sends a Gymnasium env's registration; it is no part of the env's metadata.
+const GYM_SPEC_KEY: &str = "rlmesh.gym.spec";
+
 macro_rules! client_common {
     ($Client:ident, $name:literal) => {
         impl $Client {
@@ -120,6 +123,7 @@ macro_rules! client_common {
 
             /// Close this client's session (idempotent); the server keeps
             /// running. Errors other than a lost connection or an expired
+            /// bound are returned.
             pub fn close(&mut self) -> Result<()> {
                 refuse_in_async_context(concat!($name, "::close"))?;
                 block_on_library(self.close_in())
@@ -132,10 +136,6 @@ macro_rules! client_common {
 
             async fn close_in(&mut self) -> Result<()> {
                 self.core_mut()?.close().await
-            }
-
-            pub(crate) fn core_ref(&self) -> Option<&EnvClientCore> {
-                self.core.as_deref()
             }
         }
 
@@ -201,6 +201,12 @@ pub struct RemoteEnvOptions {
     pub connect_timeout: Option<Duration>,
     /// Local bound on each reset, step, render and close.
     pub request_timeout: Option<Duration>,
+    /// The crypto suites the dial's handshake may run (`None`: as `RLMESH_PAIR_SUITES` names,
+    /// else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and integrity-only
+    /// payloads are accepted, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
 }
 
 impl std::fmt::Debug for RemoteEnvOptions {
@@ -212,6 +218,8 @@ impl std::fmt::Debug for RemoteEnvOptions {
             )
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
+            .field("suites", &self.suites)
+            .field("post_quantum_integrity", &self.post_quantum_integrity)
             .finish()
     }
 }
@@ -267,7 +275,7 @@ async fn bounded<T>(
             let deadline = tokio::time::Instant::now() + timeout;
             tokio::time::timeout_at(deadline, future)
                 .await
-                .map_err(|_| Error::Timeout(timeout))?
+                .map_err(|_| Error::Timeout(timeout, None))?
         }
         None => future.await,
     }
@@ -287,10 +295,12 @@ impl Shared {
     fn of(core: &EnvClientCore) -> Result<Shared> {
         let contract = EnvContract::from_wire(core.env_contract())
             .map_err(|err| Error::Protocol(err.to_string()))?;
+        let mut metadata = contract.metadata().cloned().unwrap_or_default();
+        metadata.remove(GYM_SPEC_KEY);
         Ok(Shared {
             address: core.address().to_string(),
             env_id: core.env_id().to_string(),
-            metadata: contract.metadata().cloned().unwrap_or_default(),
+            metadata,
             observation_space: Space::new(contract.observation_space().clone()),
             action_space: Space::new(contract.action_space().clone()),
             num_envs: core.num_envs() as u64,

@@ -9,6 +9,7 @@ use crate::{Error, Result};
 
 /// An env already built from the described factory: an env, a vector env, or
 /// a list of lane envs, of which only lane 0 is read. Describe reads its
+/// spaces and never closes it.
 #[non_exhaustive]
 pub enum ServedEnv<'a> {
     /// One env.

@@ -2,7 +2,6 @@
 //! resets and releases with its handler.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use bytes::Bytes;
 use rlmesh_session::wire::timing::ns;
@@ -12,6 +11,7 @@ use rlmesh_session::wire::{
 use rlmesh_spaces::SpaceSpec;
 use rlmesh_spaces::leaves::encode_leaf_slab;
 use tokio::sync::{Mutex, watch};
+use tokio::time::Instant;
 
 use super::batcher::Batching;
 use super::{ModelService, Route, fault, fault_of};
@@ -28,19 +28,21 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         let setup = handler.route_setup();
         let reset_options = handler.reset_options();
         let fuses = handler.fuses_groups();
+        let stages = crate::model::stages::Stages::of(&handler);
         Self {
             handler: Arc::new(Mutex::new(handler)),
             setup,
             reset_options,
             routes: Mutex::default(),
             released: tokio::sync::Notify::new(),
-            describe,
-            workflow_edition: rlmesh_proto::Edition::undeclared().name().to_string(),
+            describe: std::sync::RwLock::new(describe),
+            workflow_edition: crate::editions::Edition::undeclared().name().to_string(),
             flights: Arc::default(),
             closing: std::sync::atomic::AtomicBool::new(false),
             closed: watch::channel(None).0,
             fuses,
             batching: fuses.then(|| Batching::new(BatchOptions::default(), None)),
+            stages,
         }
     }
 
@@ -72,18 +74,67 @@ impl<H: ModelHandler + 'static> ModelService<H> {
     }
 
     /// Declares the workflow edition the model runs at, already resolved
-    /// (`None`: [`rlmesh_proto::Edition::undeclared`]).
-    pub fn declaring(mut self, workflow_edition: Option<&str>) -> Self {
-        self.workflow_edition = workflow_edition
+    /// (`None`: [`crate::editions::Edition::undeclared`]). A declared edition
+    /// reaches drivers in the describe envelope's `runtime.workflow_edition`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidArgument`] when the describe envelope is not JSON, or
+    /// already names another edition.
+    pub fn declaring(mut self, workflow_edition: Option<&str>) -> Result<Self, Error> {
+        let declared = workflow_edition
             .map(str::trim)
-            .filter(|edition| !edition.is_empty())
-            .unwrap_or(rlmesh_proto::Edition::undeclared().name())
+            .filter(|edition| !edition.is_empty());
+        self.workflow_edition = declared
+            .unwrap_or(crate::editions::Edition::undeclared().name())
             .to_string();
-        self
+        let Some(declared) = declared else {
+            return Ok(self);
+        };
+        let current = self
+            .describe
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut envelope = match current.trim() {
+            "" => serde_json::json!({}),
+            text => serde_json::from_str::<serde_json::Value>(text).map_err(|e| {
+                Error::invalid_argument(format!("the model's describe envelope: {e}"))
+            })?,
+        };
+        let Some(fields) = envelope.as_object_mut() else {
+            return Err(Error::invalid_argument(
+                "the model's describe envelope is not a JSON object",
+            ));
+        };
+        let runtime = fields
+            .entry("runtime")
+            .or_insert_with(|| serde_json::json!({}));
+        let Some(runtime) = runtime.as_object_mut() else {
+            return Err(Error::invalid_argument(
+                "the model's describe envelope has a runtime that is not an object",
+            ));
+        };
+        match runtime.get("workflow_edition").and_then(|e| e.as_str()) {
+            Some(enveloped) if !enveloped.is_empty() && enveloped != declared => {
+                return Err(Error::invalid_argument(format!(
+                    "the model declares workflow edition {declared:?} but its describe \
+                     envelope says {enveloped:?}"
+                )));
+            }
+            _ => {
+                runtime.insert("workflow_edition".into(), declared.into());
+            }
+        }
+        *self
+            .describe
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = envelope.to_string();
+        Ok(self)
     }
 
     /// Answers one request, with what answering it measured. An accepted
     /// request runs to its end, holding its flight, even when this is
+    /// dropped, since its forward may run where a cancel can't reach it.
     pub async fn answer(self: &Arc<Self>, request: ModelRequest) -> (ModelReply, EndpointTiming) {
         // Taken before the check, so a close either sees it or refuses it.
         let (flight, in_flight) = self.flights.take();
@@ -127,7 +178,12 @@ impl<H: ModelHandler + 'static> ModelService<H> {
             ModelRequest::Release { route } => {
                 self.release(&route).await.map(|()| ModelReply::Done)
             }
-            ModelRequest::Describe => Ok(ModelReply::Described(self.describe.clone())),
+            ModelRequest::Describe => Ok(ModelReply::Described(
+                self.describe
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            )),
             ModelRequest::ResetOptions {
                 route,
                 episode,
@@ -136,9 +192,6 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                 .options(route, episode, trial_index)
                 .await
                 .map(ModelReply::Options),
-            ModelRequest::Join { .. } | ModelRequest::Leave { .. } => Err(Error::invalid_argument(
-                "an invitation reaches a model through its session",
-            )),
         };
         let reply = result.unwrap_or_else(|error| ModelReply::Fault(fault_of(&error)));
         (reply, timing)
@@ -162,7 +215,7 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                     &request.route,
                     &contract,
                     ResolveOptions {
-                        execution_horizon: request.execution_horizon,
+                        execution_horizon: request.replan_every,
                         delivers_history: request.delivers_history,
                     },
                 )
@@ -257,6 +310,11 @@ impl<H: ModelHandler + 'static> ModelService<H> {
                 })
                 .collect(),
             step: group.step,
+            starts: group
+                .starts
+                .iter()
+                .map(|start| (start.row, start.step))
+                .collect(),
         };
         Ok((observation, route))
     }
@@ -279,17 +337,14 @@ impl<H: ModelHandler + 'static> ModelService<H> {
             }
         }
         timing.decode_ns = ns(started.elapsed());
-        let waited = Instant::now();
-        let mut handler = self.handler.lock().await;
-        timing.queue_ns = ns(waited.elapsed());
-        let called = Instant::now();
-        let mut frames = if batch.is_empty() {
-            Vec::new()
-        } else {
-            handler.predict_grouped(batch).await
-        }
-        .into_iter();
-        timing.user_ns = ns(called.elapsed());
+        let (mut handler, frames, stages) = self.stages.predict(&self.handler, batch).await;
+        let mut frames = frames.into_iter();
+        timing.queue_ns = Some(stages.lock_wait_ns).filter(|ns| *ns != 0);
+        timing.user_ns = Some(stages.user_ns()).filter(|ns| *ns != 0);
+        timing.preprocess_ns = Some(stages.preprocess_ns).filter(|ns| *ns != 0);
+        timing.lock_wait_ns = Some(stages.lock_wait_ns).filter(|ns| *ns != 0);
+        timing.forward_ns = Some(stages.forward_ns).filter(|ns| *ns != 0);
+        timing.rows = Some(u32::try_from(stages.rows).unwrap_or(u32::MAX)).filter(|n| *n != 0);
         timing.adapter_ns = Some(handler.take_adapter_ns()).filter(|ns| *ns != 0);
         if let Some(held) = handler.held_state() {
             timing.held_episodes = Some(u32::try_from(held.episodes).unwrap_or(u32::MAX));
@@ -325,9 +380,27 @@ impl<H: ModelHandler + 'static> ModelService<H> {
         outcomes
     }
 
-    pub(super) fn serving_as(&self, name: &str, address: String) {
+    /// Names the endpoint in batch records: `address` without its key.
+    /// Records where it serves, and states in its describe envelope the suites its listener
+    /// enforces (`suites`), not what the environment says.
+    pub(super) fn serving_as(
+        &self,
+        name: &str,
+        address: &str,
+        suites: Option<&rlmesh_session::crypto::Suites>,
+    ) {
+        {
+            let mut describe = self
+                .describe
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !describe.trim().is_empty() {
+                *describe = crate::serve_options::with_pair_suites(&describe, suites);
+            }
+        }
         if let Some(batching) = &self.batching {
-            let _ = batching.serving.set((name.to_string(), address));
+            let shown = rlmesh_session::address::redact(address);
+            let _ = batching.serving.set((name.to_string(), shown));
         }
     }
 

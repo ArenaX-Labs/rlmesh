@@ -3,19 +3,25 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::drive::{
-    CallerPort, CallerQueue, CallerSide, LocalEnv, block_on_caller, caller_channel,
-    refuse_in_async_context,
-};
+use super::cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
 use super::hooks::LibraryContext;
 use super::lent::{LentEnv, LentVectorEnv};
 use super::native::OwnedMadeEnv;
-use super::options::{BindOptions, check_horizon};
+use super::options::BindOptions;
+use super::runtime::telemetry::{Aggregator, Horizon, Source};
+use super::runtime::{
+    SRC_TRANSFORM_ACTION, SRC_TRANSFORM_OBS, record_transform, success_from_info,
+};
 use super::targets::{EnvKind, EnvTarget, ModelKind, ModelTarget};
 use super::{EpisodeResult, LoopbackEnv, RunContext, RunHooks, RunResult, StepEvent};
+use crate::drive::{
+    CallerPort, CallerQueue, CallerSide, LocalEnv, block_on_caller, caller_channel,
+    refuse_in_async_context,
+};
 use crate::model::handler::ModelHandler;
 use crate::value::{meta_codec, space_codec};
-use crate::{EnvContract, EnvServer, Error, InfoDict, MadeEnv, Metadata, Result, Value};
+use crate::{EnvContract, EnvServer, Error, InfoDict, MadeEnv, Result, Value};
+use rlmesh_spaces::MetaMap;
 
 enum Local<'a> {
     Borrowed(LocalEnv<'a>),
@@ -47,6 +53,9 @@ impl<'a> std::ops::DerefMut for HookSink<'a> {
 
 struct Track<'a> {
     hooks: HookSink<'a>,
+    /// Whether the hooks read the run. A step's info stays empty for them otherwise, as its
+    /// arrays would become lists for nobody.
+    observed: bool,
     success_keys: Vec<String>,
     episodes: Vec<EpisodeResult>,
     index: i64,
@@ -56,8 +65,48 @@ struct Track<'a> {
     started: Instant,
     predict_ms: Vec<f64>,
     step_ms: Vec<f64>,
-    info: InfoDict,
+    success: Option<bool>,
     last: Value,
+    telemetry: Aggregator,
+    asked: super::Flow,
+    stop_reason: Option<String>,
+}
+
+type Transform = fn(&mut dyn RunHooks, i64, i64, &Value) -> Result<Option<Value>>;
+
+impl Track<'_> {
+    fn transform(
+        &mut self,
+        source: Source,
+        call: Transform,
+        value: &Value,
+    ) -> Result<Option<Value>> {
+        let started = Instant::now();
+        let replaced = call(&mut *self.hooks, self.index, self.steps, value)?;
+        if replaced.is_some() {
+            record_transform(&mut self.telemetry, source, started.elapsed());
+        }
+        let flow = self.hooks.take_flow();
+        self.ask(flow);
+        Ok(replaced)
+    }
+
+    /// Notes a hook's `flow`: a stop's reason, and the first ask to end the episode.
+    fn ask(&mut self, flow: super::Flow) {
+        if let super::Flow::Stop(_) = &flow
+            && self.stop_reason.is_none()
+        {
+            self.stop_reason = flow.clone().hook_reason();
+        }
+        if self.asked == super::Flow::Continue {
+            self.asked = flow;
+        }
+    }
+
+    /// Why a hook asked to end the episode since the last call, taken.
+    fn ended(&mut self) -> Option<String> {
+        std::mem::take(&mut self.asked).hook_reason()
+    }
 }
 
 /// A model bound to one env lane; see [`Model::bind`](crate::Model::bind).
@@ -98,34 +147,42 @@ impl<'a> Binding<'a> {
         refuse_in_async_context("bind")?;
         let BindOptions {
             close_env,
-            execution_horizon,
+            replan_every,
             hooks,
             view,
+            suites,
+            post_quantum_integrity,
         } = options;
         if view.is_some() {
             return Err(Error::Type(
                 "view= is not supported by the native binding loop".into(),
             ));
         }
-        let context = LibraryContext::new();
-        let beside = match &model.0 {
-            ModelKind::Remote(model) => Some(model.address().to_string()),
-            _ => None,
+        let replan = replan_every.map_or(Replan::Model, Replan::Ticks);
+        let decide = |declared, handler: Option<&mut dyn ModelHandler>| {
+            crate::drive::block_on_library(replan_cadence(
+                replan,
+                declared,
+                handler,
+                EnvChunk::Unknown,
+            ))
         };
+        let context = LibraryContext::new();
         let (handler, execution_horizon): (Box<dyn ModelHandler>, _) = match model.0 {
             ModelKind::Model(model) => {
                 let shared = model.shared();
                 shared.check_not_reentrant("bind()")?;
                 shared.admit()?;
-                let execution_horizon = shared.decl.resolve_horizon(execution_horizon)?;
-                check_horizon(execution_horizon, shared.decl.native_chunk)?;
+                let execution_horizon = decide(shared.decl.cadence(), None)?;
                 crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
-                if execution_horizon > 1 && !shared.decl.has_chunk() {
+                if execution_horizon.is_some_and(|horizon| horizon > 1) && !shared.decl.has_chunk()
+                {
                     crate::warnings::warn(
                         crate::WarningCategory::UserWarning,
                         format!(
-                            "execution_horizon={execution_horizon} was requested but the model \
-                             defines no predict_chunk(); running un-chunked."
+                            "replan_every={} was requested but the model defines no \
+                             predict_chunk(); running un-chunked.",
+                            execution_horizon.unwrap_or(1)
                         ),
                     )?;
                 }
@@ -149,44 +206,27 @@ impl<'a> Binding<'a> {
                 let timeout = model
                     .connect_timeout()
                     .unwrap_or(super::native::SERVED_CONNECT);
-                if let Some(horizon) = execution_horizon {
-                    check_horizon(horizon, None)?;
-                }
-                let execution_horizon = match execution_horizon {
-                    Some(horizon) => horizon,
-                    None => super::drive::block_on_library(
-                        crate::lockstep::ServedModel::default_execution_horizon(
-                            model.address(),
-                            timeout,
-                        ),
-                    )?
-                    .unwrap_or(1),
-                };
-                check_horizon(execution_horizon, None)?;
-                let handler = model.served(timeout);
+                let mut handler = model.served(timeout);
+                let execution_horizon = decide(CadenceDecl::default(), Some(&mut handler))?;
                 (Box::new(handler), execution_horizon)
             }
-            ModelKind::Prepared(model) => {
-                let horizon = super::options::resolve_execution_horizon(
-                    execution_horizon.map(i128::from),
-                    model.execution_horizon.map(i128::from),
-                    None,
-                    model.native_chunk,
-                )?;
+            ModelKind::Prepared(mut model) => {
+                let horizon = decide(model.cadence, Some(&mut *model.handler))?;
                 crate::editions::resolve_workflow_edition(model.workflow_edition.as_deref())?;
-                if horizon > 1 && model.has_chunk == Some(false) {
+                if let Some(horizon) = horizon.filter(|&horizon| horizon > 1)
+                    && model.has_chunk == Some(false)
+                {
                     crate::warnings::warn(
                         crate::WarningCategory::UserWarning,
                         format!(
-                            "execution_horizon={horizon} was requested but the model defines no predict_chunk(); running un-chunked."
+                            "replan_every={horizon} was requested but the model defines no predict_chunk(); running un-chunked."
                         ),
                     )?;
                 }
                 (model.handler, horizon)
             }
             ModelKind::Random => {
-                let execution_horizon = execution_horizon.unwrap_or(1);
-                check_horizon(execution_horizon, None)?;
+                let execution_horizon = decide(CadenceDecl::default(), None)?;
                 (
                     Box::<crate::model::random::RandomSampleHandler>::default(),
                     execution_horizon,
@@ -208,7 +248,6 @@ impl<'a> Binding<'a> {
             track: None,
             adapted: None,
         };
-        let mut invite_at = None;
         let address = match env.0 {
             EnvKind::Address(address) => {
                 super::options::check_address_close(&address, close_env)?;
@@ -225,7 +264,6 @@ impl<'a> Binding<'a> {
                     &target.address,
                     close_env && target.close_over_wire,
                 )?;
-                invite_at = target.invite_at;
                 target.address
             }
 
@@ -242,23 +280,25 @@ impl<'a> Binding<'a> {
                         .into(),
                 ));
             }
-            EnvKind::Env(env) => {
-                binding.serve(Local::Borrowed(LocalEnv::Env(env)), &port, None, &beside)?
-            }
+            EnvKind::Env(env) => binding.serve(Local::Borrowed(LocalEnv::Env(env)), &port, None)?,
             EnvKind::Vector(env) => {
-                binding.serve(Local::Borrowed(LocalEnv::Vector(env)), &port, None, &beside)?
+                binding.serve(Local::Borrowed(LocalEnv::Vector(env)), &port, None)?
             }
             EnvKind::Factory(mut factory) => {
                 let own = factory.local_edition()?;
                 let made = OwnedMadeEnv(Some(factory.make()?), false);
-                binding.serve(Local::Made(made), &port, Some(own), &beside)?
+                binding.serve(Local::Made(made), &port, Some(own))?
             }
         };
         let inner = binding.drive(crate::model::bind::Binding::connect(
             handler,
             &address,
-            invite_at.as_deref(),
             execution_horizon,
+            crate::lockstep::ConnectOptions {
+                suites,
+                post_quantum_integrity,
+                ..crate::lockstep::ConnectOptions::default()
+            },
         ))?;
         let contract = EnvContract::from_wire(inner.contract())?;
         binding.context.connect(contract.clone());
@@ -286,6 +326,7 @@ impl<'a> Binding<'a> {
             |inner| inner.driver_defaults().success_info_keys.clone(),
         );
         let track = self.track.insert(Track {
+            observed: hooks.observes(),
             hooks,
             success_keys,
             episodes: Vec::new(),
@@ -296,10 +337,16 @@ impl<'a> Binding<'a> {
             started: Instant::now(),
             predict_ms: Vec::new(),
             step_ms: Vec::new(),
-            info: InfoDict::new(),
+            success: None,
             last: Value::None,
+            telemetry: Aggregator::default(),
+            asked: super::Flow::Continue,
+            stop_reason: None,
         });
         track.hooks.on_run_start(self.context.clone())?;
+        let flow = track.hooks.take_flow();
+        track.ask(flow);
+        track.asked = super::Flow::Continue;
         Ok(())
     }
 
@@ -308,7 +355,6 @@ impl<'a> Binding<'a> {
         local: Local<'a>,
         port: &CallerPort,
         edition: Option<String>,
-        beside: &Option<String>,
     ) -> Result<String> {
         self.local = Some(local);
         let lent = match self.side().env {
@@ -320,7 +366,7 @@ impl<'a> Binding<'a> {
             }
             None => return Err(Error::Internal("no local env to serve".into())),
         };
-        let server = EnvServer::loopback(lent, edition, beside.as_deref())?;
+        let server = EnvServer::loopback(lent, edition)?;
         server.start()?;
         let address = server.address().to_string();
         self.loopback = Some(server);
@@ -378,11 +424,21 @@ impl<'a> Binding<'a> {
         seed: Option<i64>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
+        let (observation, info) = self.reset_wire(seed, options)?;
+        Ok((observation, meta_codec::metadata_from_wire(info)))
+    }
+
+    /// [`reset`](Self::reset), with the info as the env sent it.
+    pub(crate) fn reset_wire(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&InfoDict>,
+    ) -> Result<(Value, MetaMap)> {
         let options = options.map(meta_codec::metadata_to_wire).transpose()?;
         if self.inner.is_none() {
             return Err(closed_error());
         }
-        self.end_episode(false, true)?;
+        self.end_episode(false, true, None)?;
         let mut inner = self.engine()?;
         let out = self.drive(inner.reset(seed, options));
         self.inner = Some(inner);
@@ -390,7 +446,6 @@ impl<'a> Binding<'a> {
         self.done.store(false, std::sync::atomic::Ordering::Release);
         let observation =
             space_codec::value_from_space(self.contract().observation_space().wire(), observation)?;
-        let info = info.map_or_else(Metadata::new, meta_codec::metadata_from_wire);
         if let Some(track) = &mut self.track {
             track.index += 1;
             track.seed = seed;
@@ -399,9 +454,19 @@ impl<'a> Binding<'a> {
             track.started = Instant::now();
             track.predict_ms.clear();
             track.step_ms.clear();
-            track.info = info.clone();
+            track.success = None;
+            track.asked = super::Flow::Continue;
+            let flow = track.hooks.on_episode_start(track.index, seed)?;
+            track.ask(flow);
+        }
+        let mut ended = self.track.as_mut().and_then(Track::ended);
+        let observation = match ended {
+            Some(_) => observation,
+            None => self.transform_observation(observation)?,
+        };
+        ended = ended.or_else(|| self.track.as_mut().and_then(Track::ended));
+        if let Some(track) = &mut self.track {
             track.last = observation.clone();
-            track.hooks.on_episode_start(track.index, seed)?;
             self.context.frame(&super::RunFrame {
                 observation: &observation,
                 episode: track.index,
@@ -414,13 +479,25 @@ impl<'a> Binding<'a> {
                 elapsed_s: track.started.elapsed().as_secs_f64(),
             })?;
         }
-        Ok((observation, info))
+        if ended.is_some() {
+            self.end_episode(false, true, ended)?;
+        }
+        Ok((observation, info.unwrap_or_default()))
     }
 
     /// One env step under `action`, or the model's when `None`:
     /// `(observation, reward, terminated, truncated, info)`.
-    // TODO: apply the hooks' transform_observation / transform_action in the bind engine.
     pub fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        let (observation, reward, terminated, truncated, info) = self.step_wire(action)?;
+        let info = meta_codec::metadata_from_wire(info);
+        Ok((observation, reward, terminated, truncated, info))
+    }
+
+    /// [`step`](Self::step), with the info as the env sent it.
+    pub(crate) fn step_wire(
+        &mut self,
+        action: Option<Value>,
+    ) -> Result<(Value, f64, bool, bool, MetaMap)> {
         if self.done() {
             return Err(Error::Runtime(
                 "the episode ended; reset to start the next".into(),
@@ -432,51 +509,47 @@ impl<'a> Binding<'a> {
             })
             .transpose()?;
         let mut inner = self.engine()?;
-        let out = self.drive(inner.step(action));
+        let planned = self.drive(inner.act(action));
+        self.inner = Some(inner);
+        let (action, predict) = planned?;
+        let (action, hooked) = self.transform_action(action)?;
+        if let Some(track) = &mut self.track
+            && let Some(reason) = track.ended()
+        {
+            let observation = track.last.clone();
+            self.end_episode(false, true, Some(reason))?;
+            return Ok((observation, 0.0, false, true, MetaMap::new()));
+        }
+        let mut inner = self.engine()?;
+        let out = self.drive(inner.step(&action));
         self.inner = Some(inner);
         let step = out?;
-        let observation = space_codec::value_from_space(
+        let mut observation = space_codec::value_from_space(
             self.contract().observation_space().wire(),
             step.observation,
         )?;
-        let info = step
-            .info
-            .map_or_else(Metadata::new, meta_codec::metadata_from_wire);
+        let info = step.info.unwrap_or_default();
         let mut truncated = step.truncated;
-        if let Some(track) = &mut self.track {
-            let action = space_codec::value_from_space(
-                self.contract
-                    .as_ref()
-                    .expect("a binding connects at creation")
-                    .action_space()
-                    .wire(),
-                step.action,
-            )?;
-            let before = std::mem::replace(&mut track.last, observation.clone());
-            let predict_ms = step.predict.as_secs_f64() * 1000.0;
-            let step_ms = step.env.as_secs_f64() * 1000.0;
+        let mut reason = None;
+        let predict_ms = predict.as_secs_f64() * 1000.0;
+        let step_ms = step.env.as_secs_f64() * 1000.0;
+        if let Some((track, action)) = self.track.as_mut().zip(hooked) {
             track.steps += 1;
             track.reward += step.reward;
             track.predict_ms.push(predict_ms);
             track.step_ms.push(step_ms);
-            track.info = info.clone();
-            let outcome = outcome_word(step.terminated, step.truncated, &info, &track.success_keys);
-            self.context.frame(&super::RunFrame {
-                observation: &observation,
-                episode: track.index,
-                seed: track.seed,
-                steps: track.steps,
-                reward: track.reward,
-                outcome,
-                predict_ms,
-                step_ms,
-                elapsed_s: track.started.elapsed().as_secs_f64(),
-            })?;
-            if self.context.directive()? != super::runtime::RunDirective::Continue {
+            track.success = success_from_info(&track.success_keys, Some(&info));
+            if self.context.directive()? != super::Flow::Continue {
                 truncated = true;
             }
             let context: Arc<dyn RunContext> = self.context.clone();
-            track.hooks.on_step(&StepEvent {
+            let shown = if track.observed {
+                meta_codec::metadata_from_wire(meta_codec::lowered(&info))
+            } else {
+                InfoDict::new()
+            };
+            let before = std::mem::replace(&mut track.last, Value::None);
+            let flow = track.hooks.on_step(&StepEvent {
                 read: super::read::read_fn(context, before.clone()),
                 episode: track.index,
                 seed: track.seed,
@@ -486,19 +559,116 @@ impl<'a> Binding<'a> {
                 reward: step.reward,
                 terminated: step.terminated,
                 truncated,
-                info: info.clone(),
+                info: shown,
                 predict_ms,
                 step_ms,
                 final_observation: (step.terminated || truncated).then(|| observation.clone()),
             })?;
+            track.ask(flow);
+            reason = track.ended().filter(|_| !step.terminated && !truncated);
         }
-        if step.terminated || truncated {
-            self.end_episode(step.terminated, truncated)?;
+        if reason.is_none() && !step.terminated && !truncated {
+            observation = self.transform_observation(observation)?;
+            reason = self.track.as_mut().and_then(Track::ended);
+        }
+        truncated |= reason.is_some();
+        let ended = step.terminated || truncated;
+        if let Some(track) = &mut self.track {
+            track.last = observation.clone();
+            self.context.frame(&super::RunFrame {
+                observation: &observation,
+                episode: track.index,
+                seed: track.seed,
+                steps: track.steps,
+                reward: track.reward,
+                outcome: outcome_word(step.terminated, step.truncated, || track.success),
+                predict_ms,
+                step_ms,
+                elapsed_s: track.started.elapsed().as_secs_f64(),
+            })?;
+        }
+        if ended {
+            self.end_episode(step.terminated, truncated, reason)?;
         }
         Ok((observation, step.reward, step.terminated, truncated, info))
     }
 
-    fn end_episode(&mut self, terminated: bool, truncated: bool) -> Result<()> {
+    /// The hooks' observation in place of `observation`, which the model's
+    /// next predict then sees.
+    fn transform_observation(&mut self, observation: Value) -> Result<Value> {
+        let Some(track) = &mut self.track else {
+            return Ok(observation);
+        };
+        let replaced = track
+            .transform(
+                SRC_TRANSFORM_OBS,
+                |hooks, episode, step, value| hooks.transform_observation(episode, step, value),
+                &observation,
+            )
+            .and_then(|replaced| {
+                let Some(replaced) = replaced else {
+                    return Ok(observation);
+                };
+                let space = self
+                    .contract
+                    .as_ref()
+                    .expect("a binding connects at creation")
+                    .observation_space();
+                let wire = space_codec::value_to_space(space.wire(), &replaced)?;
+                self.inner
+                    .as_mut()
+                    .ok_or_else(closed_error)?
+                    .replace_observation(&wire)?;
+                Ok(replaced)
+            });
+        replaced.map_err(|error| self.abort(error))
+    }
+
+    /// The hooks' action in place of `action`, and, with hooks, that action
+    /// as they see it.
+    fn transform_action(
+        &mut self,
+        action: rlmesh_spaces::SpaceValue,
+    ) -> Result<(rlmesh_spaces::SpaceValue, Option<Value>)> {
+        let Some(track) = &mut self.track else {
+            return Ok((action, None));
+        };
+        let space = self
+            .contract
+            .as_ref()
+            .expect("a binding connects at creation")
+            .action_space()
+            .wire();
+        let replaced = space_codec::value_from_space(space, action.clone()).and_then(|value| {
+            match track.transform(
+                SRC_TRANSFORM_ACTION,
+                |hooks, episode, step, value| hooks.transform_action(episode, step, value),
+                &value,
+            )? {
+                Some(value) => Ok((space_codec::value_to_space(space, &value)?, Some(value))),
+                None => Ok((action, Some(value))),
+            }
+        });
+        replaced.map_err(|error| self.abort(error))
+    }
+
+    /// Ends the live episode without a result, as a failed hook ends a run's.
+    fn abort(&mut self, error: Error) -> Error {
+        if !self.done.swap(true, std::sync::atomic::Ordering::AcqRel)
+            && let Ok(mut inner) = self.engine()
+        {
+            let _ = self.drive(inner.end());
+            self.inner = Some(inner);
+        }
+        error
+    }
+
+    fn end_episode(
+        &mut self,
+        terminated: bool,
+        truncated: bool,
+        end_reason: Option<String>,
+    ) -> Result<()> {
         if self.done.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return Ok(());
         }
@@ -519,11 +689,12 @@ impl<'a> Binding<'a> {
             reward: track.reward,
             terminated,
             truncated,
-            success: info_success(&track.success_keys, &track.info),
+            success: track.success,
             duration_s: track.started.elapsed().as_secs_f64(),
             predict_ms: mean(&track.predict_ms),
             step_ms: mean(&track.step_ms),
             trial: None,
+            end_reason,
         };
         track.episodes.push(result.clone());
         track.hooks.on_episode_end(&result)
@@ -605,7 +776,7 @@ impl<'a> Binding<'a> {
         };
         refuse_in_async_context("Binding::close")?;
         self.inner = Some(inner);
-        let ended = self.end_episode(false, true);
+        let ended = self.end_episode(false, true, None);
         let inner = self.inner.take().ok_or_else(closed_error)?;
         self.context.close();
         let mut result = ended.and(self.drive(inner.close()));
@@ -637,6 +808,10 @@ impl<'a> Binding<'a> {
             let episodes = track.episodes;
             result = result.and(track.hooks.on_run_end(&RunResult {
                 episodes,
+                telemetry: super::results::telemetry_rows(
+                    &track.telemetry.snapshot(Horizon::Session),
+                ),
+                stop_reason: track.stop_reason,
                 ..RunResult::default()
             }));
         }
@@ -650,9 +825,9 @@ impl Drop for Binding<'_> {
         if self.inner.is_none() {
             return;
         }
-        if super::drive::in_async_context() {
+        if crate::drive::in_async_context() {
             if let Some(inner) = self.inner.take() {
-                super::drive::runtime().spawn(async move {
+                crate::drive::runtime().spawn(async move {
                     let _ = inner.close().await;
                 });
             }
@@ -666,26 +841,16 @@ impl Drop for Binding<'_> {
 pub(crate) fn outcome_word(
     terminated: bool,
     truncated: bool,
-    info: &InfoDict,
-    success_keys: &[String],
+    success: impl FnOnce() -> Option<bool>,
 ) -> &'static str {
     if !terminated && !truncated {
         return "";
     }
-    match info_success(success_keys, info) {
+    match success() {
         Some(true) => "success",
         Some(false) if terminated => "failure",
         Some(false) => "timeout",
         None if terminated => "done",
         None => "timeout",
     }
-}
-
-fn info_success(keys: &[String], info: &InfoDict) -> Option<bool> {
-    keys.iter().find_map(|key| match info.get(key.as_str())? {
-        Value::Bool(flag) => Some(*flag),
-        Value::Int(value) => Some(*value != 0),
-        Value::Float(value) => Some(*value != 0.0),
-        _ => None,
-    })
 }

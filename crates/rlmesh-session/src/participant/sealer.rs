@@ -9,10 +9,10 @@ use crate::wire::{
     ActionChunk, ChannelId, HistoryQuery, LeaseToken, LockstepRequest, LockstepResponse,
     ParticipantId, Sample, SampleBatch,
 };
-use rlmesh_session_core::auth::{KeyError, StreamWindows};
-use rlmesh_session_core::auth::{Link, LinkError};
-use rlmesh_session_core::crypto::sealed;
-use rlmesh_session_core::segments::SegmentBuf;
+use rlmesh_protocol::auth::{KeyError, StreamWindows};
+use rlmesh_protocol::auth::{Link, LinkError};
+use rlmesh_protocol::crypto::sealed;
+use rlmesh_protocol::segments::SegmentBuf;
 use tokio::sync::mpsc;
 
 use crate::error::SessionError;
@@ -213,8 +213,8 @@ impl Sealer {
 
 #[cfg(test)]
 mod tests {
-    use rlmesh_session_core::crypto::Key;
-    use rlmesh_session_core::crypto::sealed::{Kind, KindSet, SealSender, Security};
+    use rlmesh_protocol::crypto::Key;
+    use rlmesh_protocol::crypto::sealed::{Kind, KindSet, SealSender, Security};
 
     use super::encrypted;
 

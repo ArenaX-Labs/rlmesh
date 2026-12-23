@@ -54,7 +54,7 @@ pub(super) fn write_loop(
                 };
                 match &mut sink {
                     Sink::File(segment) => segment.write(&message, &mut stats)?,
-                    Sink::Rolling(rolling) => rolling.write(message, &mut stats)?,
+                    Sink::Rolling(rolling) => rolling.write(message, &mut stats),
                 }
             }
             Entry::Incident { label, log_time } => {
@@ -209,5 +209,86 @@ impl Segment {
         stats.segments += 1;
         stats.path = self.path;
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::os::fd::AsRawFd;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::record::Rolling;
+    use crate::wire::{Health, SessionId};
+
+    #[allow(unsafe_code)]
+    fn on_a_full_disk(dir: &Path) -> Segment {
+        let path = dir.canonicalize().expect("dir").join("full.mcap");
+        let segment = Segment::create(&path, 0).expect("opens");
+        let fd = std::fs::read_dir("/proc/self/fd")
+            .expect("descriptors")
+            .flatten()
+            .find(|fd| std::fs::read_link(fd.path()).is_ok_and(|open| open == path))
+            .and_then(|fd| fd.file_name().to_str()?.parse().ok())
+            .expect("the segment's descriptor");
+        let full = File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("/dev/full");
+        // SAFETY: `fd` is the open descriptor the segment holds.
+        assert_eq!(unsafe { libc::dup2(full.as_raw_fd(), fd) }, fd);
+        segment
+    }
+
+    #[test]
+    fn rolling_capture_goes_on_after_a_segment_that_cannot_be_finished() {
+        const SECOND: i64 = 1_000_000_000;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = SessionId::new();
+        let mut rolling = Rolling::new(dir.path());
+        rolling.segment = Duration::from_secs(1);
+        rolling.min_free_bytes = 0;
+        let health = Arc::new(Mutex::new(Vec::new()));
+        let reported = health.clone();
+        let mut sink = RollingSink {
+            dir: rolling.session_dir(session),
+            rolling,
+            session,
+            report: Box::new(move |health| reported.lock().expect("health").push(health)),
+            current: Some(on_a_full_disk(dir.path())),
+            retry_at: i64::MIN,
+            authority: None,
+            paused: false,
+            keeping: Vec::new(),
+        };
+        let topic = Arc::new(Topic {
+            key: TopicKey::Authority,
+            name: "/_session/authority".into(),
+            schema: codec::schema::AUTHORITY_STATE,
+            metadata: BTreeMap::new(),
+        });
+        let mut stats = RecordStats::default();
+        for (log_time, reports) in [
+            (SECOND, &[Health::Degraded][..]),
+            (2 * SECOND - 1, &[Health::Degraded]),
+            (2 * SECOND, &[Health::Degraded, Health::Ok]),
+        ] {
+            let message = Message {
+                topic: topic.clone(),
+                log_time,
+                publish_time: log_time,
+                sequence: 0,
+                data: vec![0; 8],
+            };
+            sink.write(message, &mut stats);
+            assert_eq!(*health.lock().expect("health"), reports, "at {log_time}");
+        }
+        assert_eq!(stats.paused_drops, 2);
+        let segment = sink.current.take().expect("records again");
+        segment
+            .finish(&Metadata::new(), &mut stats)
+            .expect("finishes");
+        assert_eq!(stats.segments, 1);
     }
 }

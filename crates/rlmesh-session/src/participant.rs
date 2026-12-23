@@ -3,9 +3,9 @@
 //! [`Participant::attach`] announces presence, waits for the host, subscribes to authority
 //! updates, runs the handshake with its [`Credential`], attaches through `ctl` and starts
 //! heartbeating. Every verb and heartbeat it sends is sealed under its `k_up`, every reply and
-//! echo it takes is opened under its `k_down`, and every `host/state` and `host/tick` is verified
-//! against the host's signing key: anything else is dropped. Verbs carry rising request ids, so
-//! a retry is answered once.
+//! echo it takes is opened under its `k_down`, and every `host/state` is verified against the
+//! host's signing key: anything else is dropped. Verbs carry rising request ids, so a retry is
+//! answered once.
 //!
 //! **Keys.** The host delivers the participant's other keys on `p/{id}/keys`, and a grant's reply
 //! carries the holder's; the participant installs and acknowledges each delivery, and a message
@@ -14,8 +14,7 @@
 //! subscribers, edges and history queries open under them ([`Sealer`]).
 //!
 //! From then on it keeps the newest authority snapshot and hands out endpoints addressed by robot
-//! and path: sample publishers and subscribers, chunk publishers, history queries, the
-//! virtual-mode tick stream, and the hooks an edge runtime needs ([`AuthorityView`],
+//! and path: sample publishers and subscribers, chunk publishers, history queries and the hooks an edge runtime needs ([`AuthorityView`],
 //! [`EdgeReport`], [`Participant::report_safe`], the local e-stop latch). An embodiment's
 //! publishers follow the publication plans (`Demand`) the host publishes for their streams, so
 //! controllers bound to a stream can be granted leases.
@@ -29,10 +28,12 @@ mod shared;
 mod tasks;
 mod verbs;
 
+pub(crate) use attach::{LIVE_WAIT, NameRefusals};
 pub use config::ParticipantConfig;
+pub(crate) use config::{OwnSeats, Seat};
 pub(crate) use edge::LocalLatch;
-pub use edge::{AuthorityView, EdgeReport, ManualView, SafeReporter};
-pub use endpoints::{HealthSubscription, TickStream};
+pub use edge::{AuthorityView, ClearAnswer, EdgeReport, ManualView, SafeReporter};
+pub use endpoints::HealthSubscription;
 pub use sealer::Sealer;
 pub use shared::Pending;
 
@@ -41,15 +42,13 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, O
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-#[cfg(feature = "gateway")]
-use crate::wire::HeartbeatEcho;
 use crate::wire::codec;
 use crate::wire::{
-    AuthoritySnapshot, ChannelId, PartSpec, ParticipantId, Reason, ReasonCode, SessionKeys,
-    TimingSample,
+    AuthoritySnapshot, ChannelId, HeartbeatEcho, PartSpec, ParticipantId, Reason, ReasonCode,
+    SessionKeys, TimingSample,
 };
-use rlmesh_session_core::crypto::SignedReceiver;
-use rlmesh_session_core::crypto::signed;
+use rlmesh_protocol::crypto::SignedReceiver;
+use rlmesh_protocol::crypto::signed;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -58,13 +57,13 @@ use zenoh::sample::SampleKind;
 use crate::clock::{Clock, OffsetEstimate};
 use crate::error::SessionError;
 use crate::participant::attach::ask;
-use crate::participant::edge::Report;
+use crate::participant::edge::{Cleared, Report};
 use crate::participant::shared::{KeyWork, SharedLink};
 use crate::report::RunSource;
 use crate::sample::Outlet;
 use crate::transport::Transport;
 #[cfg(doc)]
-use rlmesh_session_core::auth::Credential;
+use rlmesh_protocol::auth::Credential;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -88,8 +87,7 @@ struct Shared {
     /// The heartbeat publisher, once attached.
     heartbeat: std::sync::OnceLock<zenoh::pubsub::Publisher<'static>>,
     /// Where the host's echoes go while this participant relays another
-    /// clock's heartbeats ([`Participant::relay_heartbeats`]).
-    #[cfg(feature = "gateway")]
+    /// clock's heartbeats (`Participant::relay_heartbeats`, gateway only).
     relay: Mutex<Option<mpsc::UnboundedSender<HeartbeatEcho>>>,
     keys: SessionKeys,
     id: ParticipantId,
@@ -101,16 +99,17 @@ struct Shared {
     epoch: Arc<AtomicU64>,
     /// This participant's clock when it last took a newer snapshot.
     view_local_ns: Arc<AtomicI64>,
+    /// Clears asked for, and the host's answers.
+    clears: Mutex<u64>,
+    cleared: watch::Sender<Cleared>,
+    /// When the host was last heard: a state or an echo that verified.
+    heard_ns: AtomicI64,
     heartbeats_enabled: AtomicBool,
     health: AtomicU8,
     host_present: watch::Sender<bool>,
     /// This participant's clock when the host's liveliness went away
     /// (`i64::MIN` while it is present).
     host_lost_ns: AtomicI64,
-    /// This participant's clock when the host last authenticated itself
-    /// (its handshake, then each heartbeat echo).
-    #[cfg(feature = "fleet")]
-    host_heard_ns: AtomicI64,
     /// The last completed exchange, sent with the next heartbeat.
     completed: Mutex<Option<TimingSample>>,
     /// The newest seq received per subscribed channel.
@@ -165,24 +164,9 @@ impl Participant {
             .map(|link| lock(link).accept().generation)
     }
 
-    /// The host instance this process's handshake authenticated (a restarted host is
-    /// another instance).
-    #[cfg(feature = "fleet")]
-    pub fn host_instance(&self) -> Option<u64> {
-        self.shared
-            .link
-            .get()
-            .map(|link| lock(link).accept().host_instance)
-    }
-
-    /// How long since the host last authenticated itself: the handshake,
-    /// then each heartbeat echo. Its liveliness token is unsigned; this is
-    /// not.
-    #[cfg(feature = "fleet")]
-    pub fn host_unheard(&self) -> Duration {
-        let heard = self.shared.host_heard_ns.load(Ordering::Relaxed);
-        let ago = self.shared.clock.now_ns().saturating_sub(heard);
-        Duration::from_nanos(u64::try_from(ago).unwrap_or(0))
+    pub(crate) fn seat(&self) -> Option<Seat> {
+        let link = lock(self.shared.link.get()?);
+        Some((link.accept().host_instance, link.accept().generation))
     }
 
     /// The session's keys.
@@ -230,6 +214,14 @@ impl Participant {
         })
     }
 
+    /// This participant's clock when it last heard its host: an authority state (a host sends
+    /// one every [`HostConfig::republish`](crate::HostConfig::republish) though nothing changed)
+    /// or the echo of a heartbeat, that verified as this host instance's. A host that restarted
+    /// is never heard again.
+    pub fn host_heard_ns(&self) -> i64 {
+        self.shared.heard_ns.load(Ordering::Relaxed)
+    }
+
     /// Waits until the authority view satisfies `predicate`.
     pub async fn wait_for(
         &self,
@@ -251,16 +243,10 @@ impl Participant {
     /// Queries the host for its current snapshot, verified. A reply that
     /// a newer publication overtook leaves the newer view.
     pub async fn fetch_authority(&self) -> Result<AuthoritySnapshot, SessionError> {
-        let key = self.shared.keys.host_state();
-        let timeout = self.shared.ctl_timeout;
-        let signed = ask(self.shared.transport.control(), &key, None, timeout).await?;
-        if let Some(snapshot) = self.shared.verify_state(&key, &signed) {
-            self.shared.observe(snapshot);
-        }
-        self.authority().ok_or(SessionError::NoReply(timeout))
+        self.shared.fetch_state().await
     }
 
-    /// A verifier of the host's broadcasts (`host/state`, `host/tick`), for
+    /// A verifier of the host's broadcasts (`host/state`, `host/health`), for
     /// a subscriber of this process's own (a recorder, the gateway's relay):
     /// the host's key and instance from this participant's handshake, and
     /// the floor of its own state updates.
@@ -313,11 +299,6 @@ impl Participant {
     /// One of this participant's timestamps in session time.
     pub fn to_session_ns(&self, local_ns: i64) -> i64 {
         local_ns.saturating_add(self.offset_ns())
-    }
-
-    /// A session time in this participant's clock.
-    pub fn to_local_ns(&self, session_ns: i64) -> i64 {
-        session_ns.saturating_sub(self.offset_ns())
     }
 
     fn offset_ns(&self) -> i64 {

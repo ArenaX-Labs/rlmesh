@@ -6,6 +6,217 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.2.0-alpha.8] - 2026-12-23
+
+**You drive a robot with 0.2.0a7? Do this before you power its motors:**
+
+1. **Look for commands that were sent wrong.** Find every `range` in your controllers on a part in degrees or millimetres, and every gripper that works in metres. 0.2.0a7 converted these twice. On a joint of -180 to 180 degrees, a full-range command was sent as 10,313 degrees. A gripper was sent 1 m instead of 0.1 m. They are right now, so remove any correction you made for them.
+2. **Change the import** to `from rlmesh.numpy import realtime`. Without it, commands are no longer NumPy arrays. A loop that asks `isinstance(command, np.ndarray)` then moves nothing and shows no error.
+3. **Upgrade the host, the robot and every controller together, and flash your boards again.** They do not connect to 0.2.0a7.
+4. **Run your loop in `robot.control()`, in the main thread.** It stops the motors when the program ends or hangs. Nothing in software helps after a power loss or SIGKILL, so a velocity or torque motor still needs a hardware watchdog. If the loop raises `rlmesh.UnsafeError`, a motor may still run: use its own switch, or enter `robot.control()` again, which first tries to make that part safe.
+5. **Make the first run with low `limits` on every part.** Read the robot entries under [Known issues](https://github.com/ArenaX-Labs/rlmesh/blob/main/CHANGELOG.md#known-issues) too.
+
+A model and an environment now connect to each other directly, without a robot session between them. A run sends each chunk of actions once, needs fewer model calls, and survives a short gap in the network. A run's timing is one `rlmesh.Clock`, and a value whose shape does not fit its space is refused instead of rearranged.
+
+For everybody else, and for robots too:
+
+- **Results made with a latency (`prefetch_lead`) do not compare with new ones.** Results without one do.
+- **Rebuild every image, and upgrade both sides together.** This release does not connect to any earlier 0.2 alpha, nor to 0.1.
+- **Rebuild every C and C++ program.** The C ABI is generation 7.
+- **With Gymnasium older than 1.3, `RemoteEnv` works again.** In every earlier 0.2 alpha it failed on an environment with a `Discrete` space, with `Discrete.__init__() got an unexpected keyword argument 'dtype'`. If you pinned Gymnasium 1.3 for this, you can remove the pin.
+- **Reset before you step.** A remote environment refuses a step before the first `reset`, and after a step that timed out.
+- **Evaluation and robots are at different stages.** Evaluation is what 0.2 supports: `Model.run`, served environments and models, adapters and the recorder. Its connection format freezes with 0.2.0, so a later alpha can still ask you to rebuild. Robots in real time (`rlmesh.realtime`, `rlmesh host`, the ESP32 library) are a preview. Any release may change them.
+
+From 0.1, start with [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/) and the Breaking section of [0.2.0-alpha.1](https://github.com/ArenaX-Labs/rlmesh/blob/main/CHANGELOG.md#020-alpha1---2026-11-15).
+
+### Check old results
+
+These faults gave a wrong number without an error. Each was tried on every version named here, "0.1" being 0.1.0 and 0.1.1, and "0.2" being 0.2.0a1 to 0.2.0a7. All but the last two are right in this release.
+
+| Check your results if you                                                                                                                                                               | Wrong in                                | What happened                                                                                          |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| drove a robot part in degrees or millimetres with a `range`, or a gripper in metres                                                                                                     | 0.2.0a5 to 0.2.0a7                      | Commands and readings were converted twice, as the first lines say. Earlier alphas could not be tried. |
+| set `self._random` in a `Model` subclass                                                                                                                                                | 0.2                                     | The model played random actions.                                                                       |
+| counted successes yourself with `Model.bind`, and the environment gives them as NumPy values                                                                                            | 0.2                                     | Every episode counted as a success.                                                                    |
+| counted in a run hook on a vectorized environment                                                                                                                                       | 0.1, 0.2                                | `info` held the values of all lanes, so `if info["is_success"]` was always true.                       |
+| returned a list of actions from `predict_batch`, with as many lanes as numbers in an action                                                                                             | 0.1, 0.2                                | The numbers were swapped between the lanes.                                                            |
+| returned an observation or action in another shape than its space, such as `(3, 2)` for `(2, 3)`                                                                                        | 0.1, 0.2                                | The numbers moved to other places.                                                                     |
+| returned an object array such as `[1, 2.5]` for an integer space                                                                                                                        | 0.1, 0.2                                | It was cut to `[1, 2]`.                                                                                |
+| used an optional state part that the environment lacks, with one `offset` and a `scale` for each axis                                                                                   | 0.1, 0.2                                | The offset was scaled too.                                                                             |
+| stepped a `rlmesh.numpy.RemoteEnv` with an integer too large for its space                                                                                                              | 0.2                                     | The environment got another number, such as 5 for 4294967301.                                          |
+| paired `result.episodes` with your seeds, in a run over several copies                                                                                                                  | 0.2                                     | The episodes stood in the order they finished.                                                         |
+| recorded a run over several copies                                                                                                                                                      | 0.2                                     | An episode could get another one's video. After a failed run, the next one could overwrite an episode. |
+| mixed `step(action)` with `step()` in one episode of `Model.bind`, for a model that reads stacked frames or its previous action                                                         | 0.2, and **still in this release**      | The model could read frames or an action that were not the episode's.                                  |
+| returned a list with one tuple for each action, for a `Tuple` action space with as many parts as there are actions: from `predict` on a vectorized environment, or from `predict_chunk` | 0.1, 0.2, and **still in this release** | The numbers were mixed up between the actions.                                                         |
+
+### Breaking
+
+- **Builds of this release and of an earlier alpha refuse each other.** The error names both wire revisions and says to rebuild. One case times out instead: a script on an earlier alpha that dials an environment or a model on this release. The server logs why. Migration: install this release in every image, environment and script that connect to each other.
+- **A run's timing is `clock=`.** Before: `model.run(env, execution_horizon=8, prefetch_lead=1)`. After: `model.run(env, clock=rlmesh.Clock.stepped(replan_every=8, latency=2))`. The same holds for `rlmesh.run` and `Model.run_routes`, and `Model.bind` takes `replan_every`. Migration: `execution_horizon=h` is `replan_every=h`, and `prefetch_lead=n` is `latency=n + 1`. A run that passed neither needs no change.
+- **A late chunk starts with the action meant for the step it starts on.** Before: a chunk that came 3 steps late played from its first action, so the environment stayed 3 steps behind the plan. After: its first 3 actions are dropped. An episode's first chunk is never late. Migration: a chunk needs `latency + replan_every` actions. A run that asks for more than the model's declared `native_chunk` is refused before its first reset, with settings that fit.
+- **A value whose shape is not its space's is refused.** Before: a `(3, 2)` array for a `(2, 3)` space was accepted, and its numbers moved to other places. That held for an environment's observations and a model's actions. After: `ValueError`, with the path and both shapes. Shapes that differ only by dimensions of 1 still pass. Migration: reshape a flat value to its space's shape, also what `Adapter.transform_action` returns. `RemoteEnv.step` raises `ValueError` for a wrong shape or a missing key, where it raised `TypeError` or `KeyError`.
+- **A `Discrete` or `MultiDiscrete` space keeps the integer dtype it declares.** Before: both always arrived as `int64`. After: an observation of a `MultiDiscrete`, and the actions of a vector environment, have the declared dtype, as in Gymnasium. Migration: in PyTorch, call `.long()` before you index with such a value or pass it to `one_hot`. In NumPy and JAX, widen a small dtype before you calculate with it. Spaces of the default `int64` do not change.
+- **An integer `rlmesh.spaces.Box` without bounds counts as the whole range of its dtype.** Some actions of a model change, partly **without an error**. Before: an action space such as `Box("-inf", "inf", (1,), "uint8")` had no range, so a `range` on the model's actuator did nothing if the environment's tag had none. After: that `range` is stretched over the dtype. With `range=(0, 1)`, a 1.0 gives a `uint8` environment 255, where 0.2.0a7 gave 1. An `int32` one gets 0 for a 0.5, and a 1.0 is refused. A tag whose own `range` differs from the dtype's is refused, with an error that names the dtype's bounds. A Gymnasium `Box` always has bounds and behaves as before. Migration: declare the bounds that the environment takes, such as `Box(0, 100, (1,), "uint8")`, or leave `range` out of the model's actuator to pass its numbers as they are.
+- **An image tag must have the layout its space has.** `ImageTag(layout="chw")` on a `(72, 96, 3)` space was accepted. `tag()` and a served environment now refuse it. The tags of a vector environment are checked too. Migration: declare the layout the space has. An image that arrives in the other layout is converted, with one warning.
+- **A remote environment needs a reset before its first step.** `RemoteEnv` and `RemoteVectorEnv` raise `RuntimeError` on a step before the first `reset`. They do so again after a failed `reset`, and after a step that may have run without an answer, such as one that timed out. Before, stepping again could run an action twice. Migration: call `reset`. A `RemoteEnv` that drives a robot needs none, since a reset may move it. After a lost connection its first step may repeat the last one, so `reset` first if that matters.
+- **A model's method named `preprocess` or `preprocess_batch` is called.** It is the new preprocess stage, described under Added. Migration: rename a method of that name that does something else.
+- **A connect that runs out of time raises `TimeoutError`.** It says what it waited for and where. Before, some of these were a `ConnectionError`. Migration: catch `TimeoutError` too.
+- **`rlmesh eval run` takes a model and an environment by name.** Before: `rlmesh eval run request.json --catalog=TAG`. After: `rlmesh eval run MODEL... ENV --task TASK --tag TAG`, or `rlmesh eval run -f request.json` for a request file.
+- **Two fields of an evaluation request have new names.** `maxActionChunk: 8` is `replanEvery: 8`. `asyncPrefetchLead: n` is `inferenceDelay: n + 1`. The old names are refused with the new one in the error.
+- **The CLI keeps sign-in tokens in a file, not in the OS keychain.** The file is `credentials.json`, which only you can read. `rlmesh login` prints its path. `RLMESH_KEYCHAIN` is gone. Migration: run `rlmesh login` again for each profile. On macOS, `security delete-generic-password -s rlmesh -a PROFILE` removes the old entry.
+- **`rlmesh.realtime` gives `rlmesh.Tensor` values and needs no NumPy.** Code such as `isinstance(command, np.ndarray)` is false now, without an error. Migration: `from rlmesh.numpy import realtime` gives NumPy arrays as before. `rlmesh.torch.realtime` and `rlmesh.jax.realtime` do the same for their library.
+- **A controller entry with a wrong unit is refused.** That is a unit on a field that has none, such as `units: {"rot": "deg"}` on a pose, which was ignored. A gripper in metres needs both `open` and `closed` or neither, and takes no `range` beside them.
+- **The `robot` and `hf` extras are gone.** Migration: install `rlmesh[numpy]` in place of `rlmesh[robot]`, and add `huggingface_hub` to your own dependencies. pip only warns about an extra that does not exist.
+- **C: rebuild every program against this header.** Options, results and callback tables have a new layout, so start every struct from its `_INIT` macro. Runs take a `clock` in place of `execution_horizon` and `prefetch_lead`. A run takes an environment's address, not an open client. The API has about 300 functions where it had about 500. Use `rlmesh_run` for `rlmesh_model_run`, `rlmesh_bind` for `rlmesh_model_bind`, and `rlmesh_recorder_to_dict` for the recorder's record types. Build specs and tags from the new structs or from JSON.
+- **C++: options are plain fields, and results have names.** Before: `RunOptions{}.with_episodes(3)` and `std::get<1>(result)`. After: `{.episodes = 3}` and `result.reward`. An environment's `step` takes `const Value&`, and its `reset` takes `const InfoDict&`. `ext::from_vector(values, shape)` is `Tensor(values, shape)`, and `ext::to_vector<T>` is `Tensor::to_vector<T>()`. `rlmesh.hpp` moved to `cpp/include`. Migration: put `cpp/include` on the include path beside `crates/rlmesh-capi/include`.
+- **Rust: several public types changed.** `RunOptions::clock` and `BindOptions::replan_every` set the timing. `RunHooks::on_step` and `on_episode_start` return `Result<Flow>`. `Error::Timeout` has a second field with the reason. Env tags and model specs are built with `EnvTags::builder()` and `ModelSpec::builder()`. The managed platform client is the `rlmesh-managed` crate. The `rlmesh-proto` crate is gone, and hooks and drivers use the types of `rlmesh-spaces`.
+
+### Added
+
+- **A model can preprocess one batch while another is in its forward.** Define `preprocess(observation)` or `preprocess_batch(observations)`, and `predict` receives what it returned. It works in `Model.run` and in a served model.
+- **A run hook can end an episode or stop the run.** Raise `rlmesh.EndEpisode(reason)` or `rlmesh.StopRun(reason)` from a hook. The result keeps the finished episodes and the reason, in `EpisodeResult.end_reason` and `RunResult.stop_reason`. In a list of hooks, every other one still gets the step at which it happened, so a recorder misses nothing.
+- **An environment can take its actions a chunk at a time.** Set `chunk`, 1 to 1024, on an `EnvFactory` and define `plan(actions)`. A run calls `plan` once for each chunk, before it steps the chunk's first action.
+- **`Clock` takes times as well as steps.** `Clock.stepped(replan_every="100ms")` works on an environment that declares its step rate, with `tick_hz = 20` on an `EnvFactory`. `RunResult.clock` says what the run did.
+- **You choose how a connection is protected.** `ServeOptions(protection="encrypted")`, `--protection` or `RLMESH_PAIR_PROTECTION` hides observations and actions from the network. `integrity` only stops others from changing them. A server on loopback uses `integrity` by default, and any other address uses `encrypted`. `RLMESH_PAIR_MIN_PROTECTION` makes a client refuse less.
+- **A `Box` may have the shape `()`, as in Gymnasium.** It was refused.
+- **A served environment can be larger.** An array may have 8 dimensions, where 4 was the limit, and spaces may nest 32 levels, where 6 was. One environment's observation and action may take 1 GiB together. Several cameras with bounds for each channel fit.
+- **A key that a space does not declare gives a warning.** It is still dropped, and named once: `env "Kitchen": $.depth is not in the observation space, and is dropped`.
+- An action or observation for an integer space may have any integer dtype that can hold its number, such as JAX's `int32`.
+- An unknown word in environment tags or a model spec gives a warning that lists the known ones, such as `unknown encoding "quat"`. An error in one names the path of the value.
+- `rlmesh eval run` builds the request from `--task`, `-n`, `--workers`, `--seed` and `--checkpoint`. `--task GROUP` runs every scenario of a group, and `--print-request` prints the request and exits.
+- A run's telemetry times each stage of a predict, counts the bytes each request and answer took, and says how long a run waited to share a model call. A step that played as part of a chunk is timed under `env.play`.
+- A client reads an environment of a later release as far as it can, and names what it lacks when it cannot.
+- **Robots (preview): `Robot.control()` stops the motors when the program ends.** Give it one function for each commanded part that makes the part safe. It calls them when commands stop, on an exception, on Ctrl-C, SIGTERM and SIGHUP, and while your loop hangs. Run the loop in the main thread, since Ctrl-C reaches no other. The end of the program waits for these functions, whatever thread the loop runs in, for up to 2 seconds each if one hangs, and names a part that may still be moving. `robot.close()` returns at once and does not wait for them. Nothing covers SIGKILL or a power loss, so give a velocity or torque motor a hardware watchdog.
+- Rust, for programs with a driver of their own: the clock rules of `Model.run` (`ModelClock`, `EnvClock`), shared model calls (`RuntimeDriver::share_predicts`), renders on request (`StreamNeeds::renders`), a served model's message limit, `Robot::due_at`, and crypto suites (`PairSuites`, also `RLMESH_PAIR_SUITES`). The Python wheel has one suite.
+
+### Changed
+
+- **A run over several copies of an environment needs fewer model calls.** A copy that is ready waits for the others when one call for all is sooner. With a 20 ms model, 8 copies take 1.07 s for 40 steps where they took 1.62 s. The slowest case measured takes 6 % longer. Seeded results are the same, except for a model whose numbers depend on the batch size.
+- **Remote runs with action chunks are faster.** The runner sends a chunk in one request, and the environment sends back only the observations the model reads. A 16-step episode at `replan_every=8` takes 2 requests where it took 16. The results are the same. `RLMESH_ENV_PLAY=0` turns it off, and `print(result.clock)` says which way a run went.
+- **Scores can change for a vector environment that resets its own lanes, at `replan_every` above 1.** The first chunk of an episode is cut so that every lane replans on the same step and shares one predict. Environments that RLMesh resets are not affected.
+- **A `render()` that fails is reported.** The recording misses that frame, the run goes on, and a warning names the lane, the step and the error. The frame went missing without a word.
+- A served model needs a port of its own, on its own machine.
+- A served environment or model stops within its close timeout even when a call in it never returns.
+- `serve()` raises what your own handler raised for a signal such as SIGHUP. That error was lost. Ctrl-C and SIGTERM end a serve as before.
+- `RunHooks.transform_observation` and `transform_action` also run on a `Model.bind`.
+- `RemoteEnv` reports `completed_episodes` only on the step that ends an episode.
+- `rlmesh --version` prints the version alone for a release build. The rest is in `rlmesh version`.
+
+### Removed
+
+- `rlmesh cockpit`, and the datasets it recorded. A `Robot` arms, stops and marks recordings from Python, and `rlmesh.realtime.read_recording` reads one. The LeRobot exporter takes recordings only.
+- `rlmesh.frames`, and USB setup of ESP32 boards (`rlmesh devices provision`). A board joins by the address `rlmesh host` prints, and no longer looks for its host over mDNS.
+- The `--board-id` and `--no-board-id` flags of `rlmesh devices move`, the `--tcp-notsent-lowat` flag of `rlmesh host`, and browser pairing. Delete a `board_id` key from `devices.toml`, since a host refuses it.
+- Rust: closures in `adapters::Custom` and `CustomEncoding` (register an `ObsTransform` by name), the virtual clock of a session, `predict_concurrency`, and public items that nothing called.
+
+### Fixed
+
+Models and runs:
+
+- **A failed episode no longer looks like a success in a loop over `Model.bind`.** A NumPy value in `info`, such as `np.bool_`, arrived as an `rlmesh.Tensor`, which was always true in an `if`. `step()` and `reset()` give it as `RemoteEnv` does now. The binding's own `success_rate` was `None` or too low, and follows the same rule as a run's.
+- An array of one element, such as `np.array([True])`, counts for an episode's success, in every language. It counted as unknown.
+- **A hook on a vectorized environment gets the `info` of its own lane,** also while another lane restarts. It got the values of all lanes, or nothing.
+- **A list of actions from `predict_batch` or `predict_chunk_batch` gives each lane its own.** With as many lanes as an action has numbers it was read by columns, without an error. With another number of lanes it was refused, and is taken now. A list with the wrong number of items is a `ValueError` that names both numbers.
+- **`RunResult.episodes` is in the order of the seeds,** in a run over several copies too, so `zip(seeds, result.episodes)` pairs the right ones.
+- A route of `Model.run_routes` that has finished keeps its result when Ctrl-C comes while its environment closes. It was reported as interrupted.
+- **A recording of a run over several copies keeps its episodes and videos apart,** also when it goes on after a run that failed.
+- A run survives a network gap of about 5 seconds, and lost packets on a slow link. A gap of about one second ended it. In return, an environment whose client's machine vanishes stays held for up to 20 seconds.
+- A `Model` subclass may use the attribute names `_instruction`, `_calls`, `_worker` and `_concurrency`. They made a run fail or lost their value.
+- **A script that opens a `Binding` inside a function and then ends with an uncaught error ends properly.** In 0.2.0a7 it crashed with a segmentation fault on Python 3.10 to 3.12 and hung on 3.13. The binding is closed for you now, in 5 seconds at most. If a step of an environment in the same program is stuck, it takes about 10 seconds. A line on stderr says so when the program ends without the close.
+- **Two Python threads no longer hang a program for good.** It happened when both used bindings of one model and an environment failed, and when one called `Recorder.to_dict()` or `export()` while the recorder gave a warning. Two bindings in use at once each raise their own error. One could raise the other's.
+- A model is freed with the last reference to it, its weights included. Several models evaluated in one notebook no longer fill the GPU.
+- Ctrl-C ends a run at once while it waits for its environment, and within 10 seconds while it waits for a served model.
+- A model that reads observation history runs at the largest `replan_every`, 1024.
+- Errors about a run's cadence name `replan_every`, also from a served model, and a `predict` that returns several actions is told to use `predict_chunk`.
+
+Environments:
+
+- `RemoteEnv` and `RemoteVectorEnv` work with Gymnasium 0.26.1 to 1.2.0, for NumPy, PyTorch and JAX. Before Gymnasium 1.0, `RemoteVectorEnv.reset` failed for every environment. `Model.run` was not affected.
+- `gymnasium.make` builds an environment id whose entry point is a function that returns a `RemoteEnv`.
+- Every lane of a served environment renders. Only lane 0 did. One frame of a whole vector environment belongs to lane 0.
+- `RemoteVectorEnv.metadata["autoreset_mode"]` says how the server restarts a finished lane, so Gymnasium's wrappers count episodes correctly.
+- A process forked after its parent connected, as `AsyncVectorEnv` forks its workers on Linux, gets an error at once where it waited forever. `AsyncVectorEnv(..., context="forkserver")` works.
+- A step on several lanes reports a lane whose process died at once, with the reason.
+- `EnvServer.wait()` returns only once the environment has closed.
+- The copies of a served environment close side by side, so slow ones no longer run into the close timeout.
+- A server on a port that is taken says so, and what is served there.
+- A program that runs out of file handles or has no route hears that, and not that its key is wrong or that it timed out.
+- A `SandboxEnv` or `SandboxModel` that is stopped while it starts leaves no container running, and a slow Docker gets 300 seconds.
+- A server that joined another program's session stops when that session is lost. It stayed up and never came back.
+- A broken `gymnasium` install shows its own error, not `No module named 'gym'`.
+- An image built on another alpha fails at once, with advice to rebuild it. It waited 30 seconds first.
+- An episode's duration does not change when the system clock is set, and the terminal viewer shows the steps per second.
+- An environment variable of RLMesh that is not valid Unicode is refused by name, such as `RLMESH_HOST_IDENTITY`, `RLMESH_PORT` or `RLMESH_API_KEY`. It counted as unset, so a signed-in profile could take the place of an API key.
+- `rlmesh eval run` no longer warns once per environment about a trial index the environment never declared.
+
+Values and adapters:
+
+- **A number that an integer `Box` cannot hold is refused, not changed.** The error names it: `4294967301 does not fit the space's int32`. An object array such as `[1, 2.5]` for an integer space is refused too.
+- An optional state part that the environment lacks is filled as one that is there: `fill * scale + offset`.
+- The check of a gripper's polarity sees a negative `scale` that is given for each axis. It let a reversed gripper pass, and refused a corrected one.
+- The bounds of a `Box` over all of `int64` arrive as declared. The upper one arrived wrong. `rlmesh.numpy.RemoteEnv` reads an unbounded `uint64` `Box`, and an unbounded `bool` `Box` holds both values.
+- A whole float in an environment's metadata stays a float. `2.0` arrived as `2`.
+- A `MultiBinary` element other than 0 or 1 is refused. It was read as 1.
+- An actuator whose `scale` or `offset` has the wrong number of values is refused when the environment is served. It failed only once a model used it.
+- A `Box` of a dtype that RLMesh lacks, such as `longdouble`, is refused by that dtype's name.
+- `State(source="action", polarity=...)` is refused when it is made, and an adapter's description shows a state part's `offset` after its `scale`, as it is applied.
+- A state field that sets only `role` and `polarity` keeps its polarity in a published spec.
+- The warning for a binary gripper that can only open, or only close, also comes when the split is on the edge of the range, and names a threshold that works.
+
+Robots (preview):
+
+- **A robot never goes quiet while its last command still stands.** After a lost host, or an e-stop set and cleared between two ticks, a velocity or torque motor could keep turning. The part's safe behaviour now comes first.
+- **Units are converted once.** A `range` on a part in degrees, millimetres or a gripper's metres was converted twice, for commands and for readings, at least in 0.2.0a5 to 0.2.0a7. A reading of 90 degrees arrived as 0.009 instead of 0.5. So were a gripper's `open` and `closed` in metres. Only the `limits` a part declares could stop a wrong command. Parts in radians or metres with a plain `range` were right.
+- **A gripper action in metres is scaled to the gripper's width.** A command of 0.1 m, fully open on a gripper of 0.02 to 0.1 m, was sent as 0.028 where it should be 1.
+- `Robot.clear_estop()` returns whether the host cleared its stop, and raises when the host refuses. A refusal went unseen.
+- A robot or controller joins again after a quick restart of its host or of its own program, and one that joins just as the last one leaves keeps the session running.
+- A robot whose name another program took makes its parts safe and says so. It waited forever.
+- A part that a higher class took from a controller stays parked until its lease is granted again. The controller could take it back by itself.
+- A controller keeps sending after a robot it reads restarts, and a robot with a camera always finishes closing.
+- A pose action with a quaternion or `rot6d` rotation may be one array, and a missing camera is filled by its own layout.
+- Always-on recording goes on after a segment it could not finish. It ended without a word.
+- The host keeps a robot that is pinned to the same device again, and refuses at once a lease it can no longer grant.
+- A call that no host answers says how long it really waited, and a session that ends while you join raises `SessionException` with the advice to join again.
+
+### Known issues
+
+- **With `Model.bind` and a model that reads stacked frames or its previous action, do not mix `step(action)` with `step()` in one episode.** The model can read frames or an action that are not the episode's, without an error. At `replan_every=1` most such mixes raise an error instead. 0.2.0a7 does the same.
+- **For a `Tuple` action space, a model without a spec must not return a list with one tuple for each action.** With as many actions as the space has parts, the list is read by parts, without an error, and wrong actions are played: `[(10, 11), (20, 21)]` is played as `(10, 20)` and `(11, 21)`. Every earlier release does the same.
+  - From `predict` on a vectorized environment, return a tuple with one array for each part: `(np.array([10, 20]), np.array([11, 21]))`.
+  - From `predict_chunk`, such a tuple works only for a chunk with as many actions as parts. Any other chunk for a `Tuple` is refused, so use `predict` for such an environment.
+- **`binding.render()` never returns when you bound an environment object,** with `Model.bind(env)`, and call it between steps. Call the environment's own `render()`. It works inside a hook, and with an environment bound by its address. The earlier 0.2 alphas do the same.
+- **A Python program can crash when it ends,** with status -6 or -11, if a run, a serve or a `robot.control()` loop is still going in a daemon thread. Stop it before the program ends.
+  - A run or a serve: on Python 3.12 and earlier, some versions of 3.13, and a run on 3.14.
+  - A control loop that still turns: usually, on Python 3.10 to 3.12 with the Linux x86_64 wheel. None crashed on 3.13 and 3.14. Its motors are told to stop before that.
+- **When a server with several environments is stopped,** another environment can still start one step, in Python and JavaScript. The run then fails, and can miss steps that the other environments had played.
+- An answer over 1 MiB, such as two 640x480 cameras, needs about 2 Mbit/s for each client. A network gap of 2 seconds or more, or packet loss, can end the run while one of several MB is on its way. When a client is lost then, the others on its server can pause for about 5 seconds.
+- A program that drives several remote environments can lose them all when one of their machines freezes during a large action. This is for macOS and Windows. On Linux it takes a server that is killed then, and happened about one time in ten.
+- A run hook gets an array in `info` as a list. So `np.array([False])` arrives as `[False]`, which is true in an `if`. Return a plain `bool` from the environment, or look at the first element.
+- `RunResult.save` writes a `NaN` or infinite reward that `RunResult.load` then refuses.
+- `result.json` in a recording from `Recorder.record` or `Recorder.capture` lists the episodes in the order they finished, and `result.episodes` in the order of the seeds. In a run over several copies, pair the two by seed and not by index.
+- An integer above 2^53 loses its last digits when a `transform_observation` or `transform_action` hook replaces a `Discrete` value with it. 0.2.0a7 does the same.
+- When an environment puts a `seed` of its own in `info`, a recording's `episode.json` shows that one. `result.json` shows the seed of the run.
+- The `final_obs` in the info of a vector environment with `SAME_STEP` autoreset is neither checked nor converted.
+
+For robots:
+
+- **Set your own signal handlers before the `robot.control()` loop starts, and leave them in place.** One that is put on and taken off beside the loop, also by a library such as a web server, ends the loop's protection. A SIGTERM or SIGHUP then ends the program with the motors on their last command.
+- **On Windows, a program that is ended from outside, such as from the Task Manager, stops no motor.** If the loop runs in a second thread there, let the main thread wait in steps, or Ctrl-C can do nothing: `while thread.is_alive(): thread.join(0.1)`.
+- When a driver call hangs in a second thread, a signal ends the program only after 5 seconds. Its motors are made safe first. The program says after 1 second what it waits for, and a second signal ends it at once. It does not wait for a loop in a daemon thread, whose drivers can stay open.
+- A controller that takes two robots can send the first one nothing until it also has the second.
+- An operator that loses its lease while it holds a robot, because its process or the network stood still for about 1.5 seconds, cannot hand the robot back. `release(to=...)` raises `SessionRefused`, and asking again with `acquire()` times out after 10 seconds. The robot stands still until the program of the model calls `resume()`. 0.2.0a7 does the same.
+
+### Bindings you build from source
+
+These are not published, and all of them are experimental.
+
+- C and C++: a run, an environment and a model can do what they can in Python, including the clock, hooks that end an episode, `plan` and `preprocess`. Specs and tags are structs. A `polarity` or `unit` that could do nothing is refused. Ctrl-C ends a run with `RLMESH_ERR_CANCELLED`, and `RunResult::success_rate()` counts an episode that reports no success as a failure. An object may be freed in its own callback. A cancel token stops every serve that uses it, at once, and one cancelled as it starts reports the cancel. Renders and wrong observations follow the same rules as in Python.
+- C#: an environment derives from `Env` and overrides what it needs. Errors are .NET's own exceptions, and spaces end in `Space`.
+- Unity: one component, `EnvBehaviour`, serves a scene and closes its environment when the scene ends.
+- Unreal: an environment can carry adapter tags, a rendered frame and `PlanEnv`. The plugin's Unreal code has not been compiled against Unreal Engine for this release.
+- JavaScript: a TypeScript API for environments and models in Node and for robot pages in a browser. See [the package](https://github.com/ArenaX-Labs/rlmesh/blob/main/javascript/README.md).
+- ESP32: `due()` gives the value to write on every tick, connected or not, and a board that loses its host stops the motors it drove. Parts of any size work, such as a gripper.
+
 ## [0.2.0-alpha.7] - 2026-12-17
 
 Large arrays move through a session faster. An environment step or a predict call that carries an image takes about a third of the time it took, and a served vector environment no longer turns its batch of observations into Python lists. `rlmesh.adapters.convert_rotation` converts rotations between the encodings adapters use, and an adapter's `invert` and binary commands stay within an actuator range that is not symmetric about zero. This release is wire revision 2, as 0.2.0-alpha.2 to 0.2.0-alpha.6 are. It works with 0.2.0-alpha.6 in both directions, and with the earlier ones as 0.2.0-alpha.6 does: a driver on this release runs environments built on any of them, and a driver from before 0.2.0-alpha.6 refuses an environment built on this one. Nothing in this release is a breaking change.
@@ -551,7 +762,8 @@ RLMesh connects models to environments across process, dependency, and machine b
 - The describe envelope's `runtime` block advertises the edition handshake under the wire's names: `protocol_generation`, `supported_workflow_editions`, and `preferred_workflow_edition`, and `rlmesh.build_info().supported_workflow_editions` lists the editions a build can drive.
 - `python -m rlmesh.serve` warns at startup when the served model declares no `spec`: automated input synthesis requires a `ModelSpec`.
 
-[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.7...HEAD
+[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.8...HEAD
+[0.2.0-alpha.8]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.8
 [0.2.0-alpha.7]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.7
 [0.2.0-alpha.6]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.6
 [0.2.0-alpha.5]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.5

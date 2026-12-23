@@ -1,0 +1,184 @@
+use std::time::Duration;
+
+#[cfg(doc)]
+use super::Controller;
+
+/// How a controller runs.
+#[derive(Clone, Debug)]
+pub struct ControllerConfig {
+    /// The lease ttl (`None`: the session's lease grace).
+    pub lease_ttl: Option<Duration>,
+    /// How long [`Controller::bind`] waits for the robot's parts
+    /// ([`Duration::MAX`]: for as long as it takes), and (until
+    /// [`Controller::set_wait_timeout`]) [`Controller::acquire`] for the
+    /// clocks to be mapped and [`Controller::release_to`] for the hand-back.
+    /// A run whose binding again keeps failing for this long ends with
+    /// [`RunError::Rebind`](super::RunError::Rebind).
+    pub bind_timeout: Duration,
+    /// How often a wanted lease is re-requested while it is refused (it is
+    /// also re-requested on every authority change).
+    pub lease_retry: Duration,
+    /// An inference running this long is reported.
+    pub pending_after: Duration,
+}
+
+impl Default for ControllerConfig {
+    fn default() -> Self {
+        Self {
+            lease_ttl: None,
+            bind_timeout: Duration::from_secs(10),
+            lease_retry: Duration::from_millis(250),
+            pending_after: Duration::from_secs(2),
+        }
+    }
+}
+
+/// What [`Controller::run`] does with a start it cannot command: one with
+/// no lease held (the session not armed, preempted, its robot held).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RunMode {
+    /// The start is skipped (`no_lease`): `predict` runs only while the
+    /// controller can command.
+    #[default]
+    Command,
+    /// `predict` runs, and its actions are packed and checked as for
+    /// sending, then dropped: nothing reaches a robot. The run commands from
+    /// the first start whose inputs were read with a lease held.
+    Shadow,
+}
+
+impl RunMode {
+    /// Every mode.
+    pub const ALL: [Self; 2] = [Self::Command, Self::Shadow];
+
+    /// The mode's name: `command` or `shadow`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Shadow => "shadow",
+        }
+    }
+
+    /// The mode called `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+}
+
+impl std::fmt::Display for RunMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// What [`Controller::run`] does once a higher class took a part from it
+/// and let go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Resume {
+    /// The part stays parked: never asked for again until
+    /// [`Controller::resume`].
+    #[default]
+    Manual,
+    /// The part is asked for again as soon as it is free, as after any other
+    /// loss (an unattended demo).
+    Auto,
+}
+
+impl Resume {
+    /// Every setting.
+    pub const ALL: [Self; 2] = [Self::Manual, Self::Auto];
+
+    /// The setting's name: `manual` or `auto`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// The setting called `name`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|resume| resume.name() == name)
+    }
+}
+
+impl std::fmt::Display for Resume {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// How one [`Controller::run`] runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunConfig {
+    /// How long it runs (`None`: until [`Controller::stop`] or a failure).
+    pub duration: Option<Duration>,
+    /// What a start that cannot command does.
+    pub mode: RunMode,
+    /// What a part a higher class took does once it is free.
+    pub resume: Resume,
+}
+
+impl RunConfig {
+    /// Runs for `duration`.
+    #[must_use]
+    pub fn duration(mut self, duration: Duration) -> Self {
+        self.duration = Some(duration);
+        self
+    }
+
+    /// Runs in `mode`.
+    #[must_use]
+    pub fn mode(mut self, mode: RunMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Takes a part a higher class took back as `resume` says.
+    #[must_use]
+    pub fn resume(mut self, resume: Resume) -> Self {
+        self.resume = resume;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_mode_is_found_by_its_own_name_only() {
+        let names: Vec<String> = RunMode::ALL.iter().map(ToString::to_string).collect();
+        assert_eq!(names, ["command", "shadow"]);
+        for mode in RunMode::ALL {
+            assert_eq!(RunMode::from_name(mode.name()), Some(mode));
+        }
+        assert_eq!(RunMode::from_name("dry"), None);
+    }
+
+    #[test]
+    fn a_resume_setting_is_found_by_its_own_name_only() {
+        let names: Vec<String> = Resume::ALL.iter().map(ToString::to_string).collect();
+        assert_eq!(names, ["manual", "auto"]);
+        for resume in Resume::ALL {
+            assert_eq!(Resume::from_name(resume.name()), Some(resume));
+        }
+        assert_eq!(Resume::from_name("later"), None);
+    }
+
+    #[test]
+    fn a_run_config_builder_sets_only_its_own_field() {
+        let config = RunConfig::default()
+            .duration(Duration::from_secs(3))
+            .mode(RunMode::Shadow)
+            .resume(Resume::Auto);
+        assert_eq!(
+            config,
+            RunConfig {
+                duration: Some(Duration::from_secs(3)),
+                mode: RunMode::Shadow,
+                resume: Resume::Auto,
+            }
+        );
+    }
+}

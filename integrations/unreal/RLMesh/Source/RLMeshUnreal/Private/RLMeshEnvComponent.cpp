@@ -26,12 +26,11 @@ void URLMeshEnvComponent::BeginPlay()
 	}
 	Random.GenerateNewSeed();
 
-	GameThread = std::make_shared<FRLMeshGameThread>();
 	try
 	{
-		FRLMeshGameThreadEnv Env(
-			GameThread, ObservationSpace(), ActionSpace(), std::string(TCHAR_TO_UTF8(*EnvId)),
-			[this](std::optional<int64_t> Seed, const std::optional<rlmesh::InfoDict>& Options)
+		FRLMeshEnvParts EnvParts(
+			ObservationSpace(), ActionSpace(), std::string(TCHAR_TO_UTF8(*EnvId)),
+			[this](std::optional<int64_t> Seed, const rlmesh::InfoDict& Options)
 			{
 				if (Seed)
 				{
@@ -41,20 +40,29 @@ void URLMeshEnvComponent::BeginPlay()
 				}
 				return ResetEnv(Seed, Options);
 			},
-			[this](std::optional<rlmesh::Value> Action)
+			[this](const rlmesh::Value& Action)
 			{
 				return StepEnv(Action);
 			});
-		auto Options = rlmesh::EnvServerOptions{}.with_address(std::string(TCHAR_TO_UTF8(*Address)));
-		Server = std::make_unique<rlmesh::EnvServer>(std::move(Env), std::move(Options));
-		Server->start();
-		ServedAddress = UTF8_TO_TCHAR(Server->address().c_str());
-		UE_LOG(LogRLMesh, Log, TEXT("Serving %s: %s"), *EnvId, UTF8_TO_TCHAR(Server->to_string().c_str()));
+		EnvParts.Plan = [this](rlmesh::Span<const rlmesh::Value> Actions)
+		{
+			PlanEnv(Actions);
+		};
+		EnvParts.Render = [this]
+		{
+			return RenderEnv();
+		};
+		EnvParts.RenderMode = RenderMode();
+		EnvParts.Metadata = EnvMetadata();
+		EnvParts.Tags = Tags();
+		Server = std::make_unique<FRLMeshGameThreadServer>(std::move(EnvParts), std::string(TCHAR_TO_UTF8(*Address)),
+														   ServeOptions());
+		ServedAddress = UTF8_TO_TCHAR(Server->Address().c_str());
+		UE_LOG(LogRLMesh, Log, TEXT("Serving %s: %s"), *EnvId, UTF8_TO_TCHAR(Server->ToString().c_str()));
 	}
 	catch (const std::exception& Error)
 	{
 		Server.reset();
-		GameThread.reset();
 		UE_LOG(LogRLMesh, Error, TEXT("Could not serve %s: %s"), *EnvId, UTF8_TO_TCHAR(Error.what()));
 	}
 }
@@ -63,31 +71,15 @@ void URLMeshEnvComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 										FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	if (GameThread)
+	if (Server)
 	{
-		GameThread->Pump();
+		Server->Pump();
 	}
 }
 
 void URLMeshEnvComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	if (GameThread)
-	{
-		GameThread->Close();
-	}
-	if (Server)
-	{
-		try
-		{
-			Server->shutdown();
-		}
-		catch (const std::exception& Error)
-		{
-			UE_LOG(LogRLMesh, Warning, TEXT("Shutting down %s: %s"), *EnvId, UTF8_TO_TCHAR(Error.what()));
-		}
-		Server.reset();
-	}
-	GameThread.reset();
+	Server.reset();
 	ServedAddress.Reset();
 	Super::EndPlay(EndPlayReason);
 }

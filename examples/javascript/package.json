@@ -1,0 +1,21 @@
+{
+  "name": "rlmesh-examples-javascript",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "node web/build.mjs && node web/start.ts",
+    "typecheck": "tsc && tsc -p web"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "rlmesh": "file:../../javascript"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

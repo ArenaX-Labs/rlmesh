@@ -57,6 +57,42 @@ impl Corners {
     }
 }
 
+/// The CPU half of a policy's predict, run apart from it: outside the model's lock, at most
+/// one batch at a time, while the batch before it is in its forward, and in the order the
+/// forwards then run. It must not read or change per-episode policy state.
+///
+/// [`predict`](Policy::predict) and [`predict_chunk`](Policy::predict_chunk) receive what
+/// [`preprocess`](Preprocess::preprocess) returned; [`predict_batch`](Policy::predict_batch) and
+/// [`predict_chunk_batch`](Policy::predict_chunk_batch) receive what
+/// [`preprocess_batch`](Preprocess::preprocess_batch) returned. An error fails the call as the
+/// corner's own error would. On a route without a spec the runtime calls it right before
+/// the forward, in the same call.
+pub trait Preprocess: Send + Sync {
+    /// One observation (after the adapter) to what the per-row corners take. The default
+    /// passes it through.
+    ///
+    /// # Errors
+    ///
+    /// An error fails the predict.
+    fn preprocess(&self, observation: Value) -> Result<Value> {
+        Ok(observation)
+    }
+
+    /// Every row's observation to what the batched corners take; they still return one
+    /// action (or chunk) per row. The default preprocesses each row with
+    /// [`preprocess`](Preprocess::preprocess).
+    ///
+    /// # Errors
+    ///
+    /// An error fails every row of the call.
+    fn preprocess_batch(&self, observations: Vec<Value>) -> Result<Vec<Value>> {
+        observations
+            .into_iter()
+            .map(|observation| self.preprocess(observation))
+            .collect()
+    }
+}
+
 /// One keyword `load` accepts: the native form of `load`'s signature.
 /// `required` is a parameter with no default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,7 +153,8 @@ fn unwritten(method: &str, list: &str, entry: &str) -> Error {
 /// Write the corners the model has and list them in
 /// [`CORNERS`](Policy::CORNERS); a corner that reads the per-episode context is
 /// also listed in [`CONTEXT`](Policy::CONTEXT) and written as its
-/// `<corner>_with_context` twin. The consts are the declaration: a corner
+/// `<corner>_with_context` twin. One corner is enough: a model with only a chunk corner
+/// answers a single step with the first action of a chunk. The consts are the declaration: a corner
 /// listed but not written fails its first call with the `RuntimeError` class,
 /// and a corner written but not listed is never called. Build the model with
 /// [`Model::new`](crate::Model::new) or
@@ -195,6 +232,12 @@ pub trait Policy: Send + 'static {
         None
     }
 
+    /// The policy's preprocess stage, read once after `load`: each corner then receives what
+    /// [`Preprocess`] returned in place of its observations. `None` (the default) has none.
+    fn preprocessor(&self) -> Option<std::sync::Arc<dyn Preprocess>> {
+        None
+    }
+
     /// One observation to one action.
     fn predict(&mut self, observation: Value) -> Result<Value> {
         let _ = observation;
@@ -216,6 +259,11 @@ pub trait Policy: Send + 'static {
     }
 
     /// One action per observation, in one call.
+    ///
+    /// A copy of an env that is ready waits for others, never longer than one predict, when one
+    /// call for all then serves them sooner. Which copies share a call depends on timing, so batch
+    /// sizes vary between runs, and so may the last digits of a model whose numbers depend on the
+    /// batch size, as on many GPUs.
     fn predict_batch(&mut self, observations: Vec<Value>) -> Result<Vec<Value>> {
         let _ = observations;
         Err(unwritten(

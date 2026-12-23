@@ -6,15 +6,17 @@ pub use crate::binding::spaces::request::{
     CloseResult, ResetRequest, ResetResult, StepRequest, StepResult,
 };
 pub use crate::binding::spaces::{CloseRequest, RenderFrame, RenderRequest, RenderResult};
+pub use crate::env::error::{EnvError, EnvErrorCode};
 pub use crate::env::lanes::LaneEnv;
-pub use crate::env::legacy::{Env, VectorEnv};
+pub use crate::env::sync_wire::UNKNOWN_ENV_ID;
+pub use crate::env::traits::{Env, VectorEnv};
 pub use crate::env::types::{
     CloseResult as VectorCloseResult, EpisodeMetadata, ResetRequest as VectorResetRequest,
     ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
     StepResult as VectorStepResult,
 };
 pub use crate::env::wire::{WireEnvAdapter, WireLaneAdapter};
-pub use rlmesh_proto::{EndpointPhases, lane_skew_ns};
+pub use crate::timing::{EndpointPhases, lane_skew_ns};
 
 /// The any-arity remote env client both shared clients wrap, and how it dials.
 pub use crate::env::client::{CoreConnect, EnvClientCore};
@@ -29,17 +31,12 @@ pub fn env_server_wait(
     server.wait_outcome(timeout)
 }
 
-/// The core behind a [`crate::RemoteEnv`] (the Runtime class while a session
-/// borrows it).
-pub fn env_core(env: &crate::RemoteEnv) -> crate::Result<&EnvClientCore> {
-    env.core_ref()
-        .ok_or_else(|| crate::Error::Runtime("RemoteEnv is in use by a run".to_string()))
-}
-
-/// The core behind a [`crate::RemoteVectorEnv`].
-pub fn vector_env_core(env: &crate::RemoteVectorEnv) -> crate::Result<&EnvClientCore> {
-    env.core_ref()
-        .ok_or_else(|| crate::Error::Runtime("RemoteVectorEnv is in use by a run".to_string()))
+/// Refuses a contract whose declared chunk is not a whole number of actions in range, as the
+/// ValueError class, before anything serves it.
+pub fn check_env_chunk(contract: &rlmesh_spaces::EnvContract) -> crate::Result<()> {
+    crate::clock::declared_env_chunk(contract)
+        .map(|_| ())
+        .map_err(crate::Error::invalid_argument)
 }
 
 /// Validate a required session participant address.

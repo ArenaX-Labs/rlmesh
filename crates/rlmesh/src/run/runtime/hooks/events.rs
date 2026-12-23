@@ -4,10 +4,8 @@
 
 use std::sync::Arc;
 
-use prost::bytes::Bytes;
-use rlmesh_proto::core::v1::EnvContract;
-use rlmesh_proto::spaces::v1::MetaMap;
-use rlmesh_proto::spaces::v1::SpaceSpec;
+use bytes::Bytes;
+use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeEnvContext {
@@ -30,6 +28,9 @@ pub struct SessionStartedEvent {
     pub env_contract: Arc<EnvContract>,
     /// The `info` keys an episode's outcome is read from, as the env published them.
     pub success_info_keys: Vec<String>,
+    /// Whether the driver issues the env's resets. When it does not, the loop cannot end one
+    /// episode and ignores [`Flow::EndEpisode`](crate::Flow).
+    pub driver_resets: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +97,7 @@ pub struct EpisodeCompletedEvent {
     pub duration_ms: i64,
     pub final_info: Option<MetaMap>,
     /// The env-reported task outcome from the final step's info (`is_success`, `success` or
-    /// `task_success`; the first holding a bool or number wins, numbers by truthiness), the
+    /// `task_success`; the first holding a bool or number, or an array of one, wins, numbers by truthiness), the
     /// same value the episode summary carries. `None` when the env emits no such key.
     pub success: Option<bool>,
     pub seed: Option<i64>,
@@ -141,6 +142,8 @@ pub struct StepCompletedEvent {
     pub step: i64,
     pub env_index: i32,
     pub rewards: Vec<f64>,
+    /// The env's infos for all the lanes together; [`lane_info`](Self::lane_info) is one lane's.
+    /// `None` when every lane rolled.
     pub infos: Option<MetaMap>,
     /// Per lane, aligned with `rewards`: whether this step ended the lane's episode in a
     /// terminal state / by truncation (env-reported or a runtime cap), known at the step itself.
@@ -148,11 +151,10 @@ pub struct StepCompletedEvent {
     pub truncated: Vec<bool>,
     /// Per lane, aligned with `rewards`: true where this response is the lane's `NEXT_STEP`
     /// autoreset roll, the new episode's reset observation still attributed to the ended id
-    /// rather than a step. Other lanes' entries are real steps. `infos` is `None` when any lane
-    /// rolled.
+    /// rather than a step. Other lanes' entries are real steps.
     pub autoreset_roll: Vec<bool>,
     /// Wall time, in milliseconds, of the predict(s) that landed since the group's previous
-    /// step (zero for a step served from chunk replay; under prefetch, the next chunk's predict
+    /// step (zero for a step served from chunk replay; under a latency, the next chunk's predict
     /// counts on the step it landed on) and of this step's env round trip. Every lane of the
     /// group experienced both.
     pub predict_ms: f64,
@@ -167,6 +169,28 @@ pub struct StepCompletedEvent {
     /// resets; for an `autoreset_roll` lane it is the new episode's reset
     /// observation. `None` when the env returned none.
     pub observation: Option<Vec<Bytes>>,
+    /// PNG frames of lanes, `(env_index, png)`, taken right after this step when the
+    /// observer's [`StreamNeeds::renders`](super::StreamNeeds) asked for this step's, on its
+    /// stride or because the step ended the lane's episode; empty otherwise, and for a lane
+    /// whose env rendered nothing or failed to render (warned once per episode, also to
+    /// [`RuntimeHooks::log`](super::RuntimeHooks::log)).
+    pub renders: Vec<(u32, Bytes)>,
+}
+
+impl StepCompletedEvent {
+    /// The infos of the step at position `lane` of `rewards`, as its episode's result reads them;
+    /// `None` for a lane that rolled.
+    pub fn lane_info(&self, lane: usize) -> Option<MetaMap> {
+        if self.autoreset_roll.get(lane).copied().unwrap_or(false) {
+            return None;
+        }
+        let infos = self.infos.as_ref()?;
+        Some(crate::run::runtime::lane_info(
+            infos,
+            lane,
+            self.rewards.len(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +217,11 @@ pub struct ObservationEmittedEvent {
     /// The env's reset infos when `is_reset`; step infos ride on
     /// `StepCompletedEvent` instead.
     pub infos: Option<MetaMap>,
+    /// PNG frames of lanes, `(env_index, png)`, taken right after the reset or autoreset roll
+    /// whose observation this carries, when the observer's
+    /// [`RenderNeeds::at_reset`](super::RenderNeeds) asked for them; empty otherwise, and for a
+    /// lane whose env rendered nothing or failed to render.
+    pub renders: Vec<(u32, Bytes)>,
 }
 
 /// A live telemetry snapshot tagged with the route/session it belongs to.

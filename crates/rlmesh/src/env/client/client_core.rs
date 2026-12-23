@@ -15,12 +15,12 @@ use super::{
 };
 #[cfg(doc)]
 use super::{RemoteEnv, RemoteVectorEnv};
+use crate::drive::{CancelWatch, block_on_library, in_async_context, runtime};
 use crate::env::types::{
     ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
     StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 use crate::env::wire::{validate_action_count, validate_count};
-use crate::run::drive::{CancelWatch, block_on_library, in_async_context, runtime};
 use crate::value::{meta_codec, space_codec};
 use crate::{ConnectAddress, EnvironmentError, Error, InfoDict, Result, Value, binding::spaces};
 
@@ -31,6 +31,39 @@ pub struct CoreConnect {
     pub connect_timeout: Option<Duration>,
     /// Default bound on each request; also `close`'s bound.
     pub request_timeout: Option<Duration>,
+    /// The crypto suites the dial's handshake may run (`None`: as `RLMESH_PAIR_SUITES` names,
+    /// else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// Dial even though every allowed suite has a post-quantum key exchange and integrity-only
+    /// payloads are accepted, which such a key exchange does not protect.
+    pub post_quantum_integrity: bool,
+}
+
+fn may_have_run(error: Error) -> Error {
+    match error {
+        Error::Timeout(after, None) => Error::Timeout(
+            after,
+            Some(
+                "the env's answer. The step may have run, so reset the env before the next step"
+                    .into(),
+            ),
+        ),
+        Error::Connection(why) => Error::Connection(format!(
+            "{why}. The step may have run, so reset the env before the next step, on a new \
+             connection if this one is lost"
+        )),
+        other => other,
+    }
+}
+
+fn join_error(error: crate::lockstep::GymError) -> Error {
+    match error {
+        crate::lockstep::GymError::Session(rlmesh_session::SessionError::Timeout(
+            waited,
+            waiting,
+        )) => Error::Timeout(waited, Some(waiting)),
+        other => lockstep_error(other),
+    }
 }
 
 fn join_bound(connect_timeout: Duration) -> Duration {
@@ -38,7 +71,8 @@ fn join_bound(connect_timeout: Duration) -> Duration {
 }
 
 /// The any-arity remote env client both [`RemoteEnv`] and
-/// [`RemoteVectorEnv`] wrap, and the Python extension drives directly
+/// [`RemoteVectorEnv`] wrap, and the Python extension drives directly. It is
+/// binding plumbing, exempt from semver.
 pub struct EnvClientCore {
     inner: Link,
     env_contract: spaces::EnvContract,
@@ -50,6 +84,10 @@ pub struct EnvClientCore {
     workflow_edition: String,
     request_timeout: Option<Duration>,
     closed: bool,
+    /// The lanes that may be somewhere this client does not know: until a reset of theirs
+    /// succeeds, unless the env is a robot no reset was tried on, and from each step until that
+    /// step's outcome is known.
+    unsettled: Vec<bool>,
     warned_shadowed_info_key: bool,
     runtime_info: bool,
     name: &'static str,
@@ -72,17 +110,30 @@ impl EnvClientCore {
     }
 
     /// Dial `address` and handshake. A dial failure is the ConnectionError
-    /// class (a join that ran out of time too, saying why, as with no
+    /// class and a refused handshake the ProtocolException class. A connect
+    /// that runs out of time is the TimeoutError class, naming the address,
+    /// `connect_timeout` and what it was waiting for: the session host at the
+    /// address, the env or robot to declare its parts, or the session to arm
+    /// for its lease. It never takes longer than `connect_timeout`.
     pub async fn connect_with(address: &str, options: CoreConnect) -> Result<Self> {
+        rlmesh_session::transport::refuse_forked_child()
+            .map_err(|err| Error::Runtime(err.to_string()))?;
         let parsed = ConnectAddress::env(address)?;
         let address = parsed.as_str();
         let address = address.as_str();
         let connect_timeout = normalize_timeout(options.connect_timeout);
-        let dial = Self::dial(parsed, connect_timeout.map(join_bound));
+        let dial = Self::dial(
+            parsed,
+            connect_timeout.map(join_bound),
+            options.suites.clone(),
+            options.post_quantum_integrity,
+        );
         let mut core = match connect_timeout {
-            Some(timeout) => tokio::time::timeout(timeout, dial)
-                .await
-                .map_err(|_| Error::Timeout(timeout))?,
+            Some(timeout) => match tokio::time::timeout(timeout, dial).await {
+                Ok(Err(Error::Timeout(_, waited))) => Err(Error::Timeout(timeout, waited)),
+                Ok(dialed) => dialed,
+                Err(_) => Err(Error::Timeout(timeout, None)),
+            },
             None => dial.await,
         }
         .map_err(|err| {
@@ -92,16 +143,25 @@ impl EnvClientCore {
         Ok(core)
     }
 
-    async fn dial(address: ConnectAddress, join_within: Option<Duration>) -> Result<Self> {
+    async fn dial(
+        address: ConnectAddress,
+        join_within: Option<Duration>,
+        suites: Option<crate::PairSuites>,
+        post_quantum_integrity: bool,
+    ) -> Result<Self> {
         let (inner, env_contract, spaces, num_envs, workflow_edition) = match address {
             ConnectAddress::Lockstep(address) => {
-                let mut options = crate::lockstep::ConnectOptions::default();
+                let mut options = crate::lockstep::ConnectOptions {
+                    suites,
+                    post_quantum_integrity,
+                    ..crate::lockstep::ConnectOptions::default()
+                };
                 if let Some(within) = join_within {
                     options.timeout = within;
                 }
                 let client = match crate::lockstep::connect_driver(&address, options)
                     .await
-                    .map_err(lockstep_error)?
+                    .map_err(join_error)?
                 {
                     crate::lockstep::Driven::Gym(client) => client,
                     crate::lockstep::Driven::View(view) => {
@@ -123,6 +183,7 @@ impl EnvClientCore {
         };
         Ok(Self {
             inner,
+            unsettled: vec![true; num_envs],
             env_contract,
             observation_space: spaces.0,
             action_space: spaces.1,
@@ -142,6 +203,8 @@ impl EnvClientCore {
         let (observation_space, action_space) = view.spaces();
         let robot = address.rsplit('/').next().unwrap_or_default().to_string();
         Self {
+            // A reset may move a robot, so attaching to a running one does not ask for it.
+            unsettled: vec![false],
             inner: Link::View {
                 view: Arc::new(std::sync::Mutex::new(Some(Arc::new(view)))),
                 address,
@@ -158,7 +221,7 @@ impl EnvClientCore {
             num_envs: 1,
             env_id: crate::mint_id(),
             episode_ids: vec![String::new()],
-            workflow_edition: rlmesh_proto::Edition::undeclared().name().to_string(),
+            workflow_edition: crate::editions::Edition::undeclared().name().to_string(),
             request_timeout: None,
             closed: false,
             warned_shadowed_info_key: false,
@@ -197,14 +260,6 @@ impl EnvClientCore {
 
     fn shown_address(&self) -> String {
         rlmesh_session::address::redact(self.address())
-    }
-
-    /// The session the env is in (its address), on the v2 path.
-    pub fn session(&self) -> Option<&str> {
-        match &self.inner {
-            Link::Lockstep { client, .. } => client.session(),
-            _ => None,
-        }
     }
 
     /// Whether the endpoint is a v2-native robot driven through its Gym
@@ -272,7 +327,17 @@ impl EnvClientCore {
         if self.closed {
             return Err(Error::Runtime(format!("{} is closed", self.name)));
         }
-        Ok(())
+        rlmesh_session::transport::refuse_forked_child().map_err(|err| {
+            let name = self.name;
+            Error::Runtime(format!(
+                "this {name} belongs to the process it was opened in. {err}"
+            ))
+        })
+    }
+
+    /// The last step's answer did not reach the caller, so the next step needs a reset first.
+    pub fn lose_answer(&mut self) {
+        self.unsettled.fill(true);
     }
 
     fn insert_runtime_info(&mut self, info: &mut MetaMap, key: &'static str, value: MetaValue) {
@@ -312,7 +377,9 @@ impl EnvClientCore {
     }
 
     /// Reset lanes (`env_indices` empty: all of them) and return the wire
-    /// result; `info` carries `episode_ids`. A nonzero `timeout_ms` bounds
+    /// result: the observations of the lanes reset, in the order named; `info`
+    /// carries every lane's `episode_ids`. A nonzero `timeout_ms` bounds
+    /// this call instead of the client's request timeout.
     pub async fn reset(&mut self, req: VectorResetRequest) -> Result<VectorResetResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
@@ -340,27 +407,39 @@ impl EnvClientCore {
         env_indices: Vec<u32>,
         timeout: Option<Duration>,
     ) -> Result<VectorResetResult> {
-        let pushed_ids: Vec<String> = if env_indices.is_empty() {
-            let ids: Vec<String> = (0..self.num_envs).map(|_| crate::mint_id()).collect();
-            self.episode_ids = ids.clone();
-            ids
+        let lanes: Vec<usize> = if env_indices.is_empty() {
+            (0..self.num_envs).collect()
         } else {
-            let ids: Vec<String> = env_indices.iter().map(|_| crate::mint_id()).collect();
-            for (lane, id) in env_indices.iter().zip(&ids) {
-                if let Some(slot) = self.episode_ids.get_mut(*lane as usize) {
-                    *slot = id.clone();
-                }
-            }
-            ids
+            env_indices.iter().map(|lane| *lane as usize).collect()
         };
+        if let Some(lane) = lanes.iter().find(|lane| **lane >= self.num_envs) {
+            return Err(Error::invalid_argument(format!(
+                "partial reset: there is no lane {lane}, only 0 to {}",
+                self.num_envs - 1
+            )));
+        }
+        if !env_indices.is_empty() && !seeds.is_empty() && seeds.len() != lanes.len() {
+            return Err(Error::invalid_argument(format!(
+                "partial reset: {} lanes need one seed each, or none, not {}",
+                lanes.len(),
+                seeds.len()
+            )));
+        }
+        let ids: Vec<String> = lanes.iter().map(|_| crate::mint_id()).collect();
+        // Some of the lanes may restart even when the call fails.
+        lanes.iter().for_each(|lane| self.unsettled[*lane] = true);
         let inner = &mut self.inner;
         let (observations, info) = bounded(
             timeout,
-            inner.reset(env_indices, seeds, options, pushed_ids, timeout),
+            inner.reset(env_indices, seeds, options, ids.clone(), timeout),
         )
         .await?;
-        validate_count(&observations, self.num_envs, "observations")
+        validate_count(&observations, lanes.len(), "observations")
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
+        for (lane, id) in lanes.into_iter().zip(ids) {
+            self.episode_ids[lane] = id;
+            self.unsettled[lane] = false;
+        }
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
@@ -371,15 +450,43 @@ impl EnvClientCore {
         })
     }
 
+    /// Hands a one-lane env the next actions of its chunk before the first is stepped.
+    pub async fn plan(&mut self, actions: Vec<spaces::SpaceValue>) -> Result<()> {
+        self.check_open()?;
+        let timeout = self.call_timeout(0);
+        let inner = &mut self.inner;
+        bounded(timeout, inner.plan(&actions, timeout)).await
+    }
+
     /// Apply one action per lane and return the wire transition; `info`
     /// carries `episode_ids` and `completed_episodes`.
+    ///
+    /// Before this client's first reset of every lane (a robot needs none), after a reset that
+    /// failed, and after a step whose outcome is unknown (it timed out, was cancelled, or its
+    /// connection was lost), it fails with [`Error::Runtime`] until every lane concerned was reset.
     pub async fn step(&mut self, req: VectorStepRequest) -> Result<VectorStepResult> {
         self.check_open()?;
         let timeout = self.call_timeout(req.timeout_ms);
         validate_action_count(&req.actions, self.num_envs)
             .map_err(|error| Error::Environment(EnvironmentError::from_wire(error)))?;
+        if self.unsettled.contains(&true) {
+            return Err(Error::Runtime(format!(
+                "{} needs a reset before it can step: it has not reset the env on this \
+                 connection, its last reset did not succeed, or its last step may have run without \
+                 its answer arriving",
+                self.name
+            )));
+        }
         let pushed_ids = self.episode_ids.clone();
         let inner = &mut self.inner;
+        let mut known = false;
+        self.unsettled.fill(true);
+        let stepped = bounded(
+            timeout,
+            inner.step(&req.actions, pushed_ids, timeout, &mut known),
+        )
+        .await;
+        self.unsettled.fill(!known && stepped.is_err());
         let VectorStepResult {
             observations,
             rewards,
@@ -388,7 +495,13 @@ impl EnvClientCore {
             info,
             completed_episodes,
             ..
-        } = bounded(timeout, inner.step(&req.actions, pushed_ids, timeout)).await?;
+        } = stepped.map_err(|err| {
+            if self.unsettled.contains(&true) {
+                may_have_run(err)
+            } else {
+                err
+            }
+        })?;
 
         let env_count = self.num_envs;
         for check in [
@@ -403,8 +516,14 @@ impl EnvClientCore {
         let mut info = info.unwrap_or_default();
         let ids = self.episode_ids_value();
         self.insert_runtime_info(&mut info, "episode_ids", ids);
-        let completed = if self.num_envs == 1 {
-            usize::from(terminated[0] || truncated[0]).max(completed_episodes.len())
+        let completed = if self.drives_view() {
+            usize::from(terminated[0] || truncated[0])
+        } else if self.num_envs == 1 {
+            // An episode a reset cut off carries the id that reset replaced.
+            completed_episodes
+                .iter()
+                .filter(|ended| ended.episode_id == self.episode_ids[0])
+                .count()
         } else {
             completed_episodes.len()
         };
@@ -445,11 +564,16 @@ impl EnvClientCore {
 
     /// Close this client's session (idempotent). Bounded by the request
     /// timeout, else a 5 s grace; on expiry or a lost connection it detaches
+    /// locally. It always returns `Ok`.
     pub async fn close(&mut self) -> Result<()> {
         if self.closed {
             return Ok(());
         }
         self.closed = true;
+        // The connection is the parent's, and nothing here could wait for its end.
+        if rlmesh_session::transport::refuse_forked_child().is_err() {
+            return Ok(());
+        }
         let bound = self.request_timeout.unwrap_or(CLOSE_GRACE);
         match &self.inner {
             Link::Lockstep { client, .. } => {
@@ -563,6 +687,8 @@ pub(super) async fn connect_core(options: RemoteEnvOptions) -> Result<EnvClientC
         CoreConnect {
             connect_timeout: options.connect_timeout,
             request_timeout: options.request_timeout,
+            suites: options.suites,
+            post_quantum_integrity: options.post_quantum_integrity,
         },
     )
     .await

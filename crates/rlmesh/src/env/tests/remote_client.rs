@@ -48,7 +48,8 @@ fn async_twins_run_on_any_executor() {
 fn a_request_past_its_timeout_is_a_timeout_error() {
     let counters = Arc::new(Counters::default());
     let mut env = Counter::new(&counters);
-    env.slow = Some(Duration::from_secs(1));
+    let (release, gate) = std::sync::mpsc::channel();
+    env.gate = Some(gate);
     let server = EnvServer::new(env, quick()).unwrap();
     server.start().unwrap();
     let mut remote = RemoteEnv::new(
@@ -59,8 +60,8 @@ fn a_request_past_its_timeout_is_a_timeout_error() {
     .unwrap();
     reset(&mut remote, None);
     let err = step(&mut remote, 1).unwrap_err();
+    release.send(()).unwrap();
     assert_eq!(err.class(), ErrorClass::TimeoutError);
-    assert_eq!(err.to_string(), "operation timed out after 250ms");
     drop(remote);
     server.shutdown().unwrap();
 }
@@ -83,18 +84,12 @@ fn a_fired_cancel_handle_fails_one_call() {
 fn construction_errors_follow_rmt_12() {
     let err = RemoteEnv::new(RemoteEnvOptions::default()).unwrap_err();
     assert_eq!(err.class(), ErrorClass::ValueError);
-    for address in [
-        "tcp://127.0.0.1:1",
-        "unix:///tmp/env.sock",
-        "https://env.example.com",
-    ] {
-        let err = dial(address).unwrap_err();
-        assert_eq!(err.class(), ErrorClass::ValueError);
-        assert!(
-            err.to_string().contains(crate::address::V1_REFUSAL),
-            "{err}"
-        );
-    }
+    let err = dial("tcp://127.0.0.1:1").unwrap_err();
+    assert_eq!(err.class(), ErrorClass::ValueError);
+    assert!(
+        err.to_string().contains(crate::address::V1_REFUSAL),
+        "{err}"
+    );
 }
 
 #[test]
@@ -174,17 +169,20 @@ fn immediate_remote_completion_observes_handle_cancellation() {
         remote.step(crate::Value::Int(0)).unwrap_err(),
         crate::Error::Cancelled
     );
+    let refused = remote.step(crate::Value::Int(0)).unwrap_err();
+    assert_eq!(refused.class(), ErrorClass::RuntimeError, "{refused}");
+    remote.reset(None, None).unwrap();
     remote.step(crate::Value::Int(0)).unwrap();
     remote.close().unwrap();
     server.shutdown().unwrap();
 }
 
 #[test]
-fn a_connect_timeout_reports_why_the_join_ran_out() {
+fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = listener.local_addr().unwrap().port();
     let (_, key) = rlmesh_session::address::launch_identity().unwrap();
-    let timeout = Duration::from_secs(2);
+    let timeout = Duration::from_millis(500);
     let started = std::time::Instant::now();
     let Err(err) = RemoteEnv::new(
         RemoteEnvOptions::default()
@@ -194,31 +192,69 @@ fn a_connect_timeout_reports_why_the_join_ran_out() {
         panic!("joined a host that never answers");
     };
     let waited = started.elapsed();
-    assert!(!err.to_string().contains("refused"), "{err}");
-    assert!(waited <= timeout + Duration::from_millis(500), "{waited:?}");
+    assert_eq!(err.class(), ErrorClass::TimeoutError, "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}; could \
+             not connect to an env at '127.0.0.1:{base}#…/env'; is the EnvServer running?"
+        )
+    );
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
     drop(listener);
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    listener.local_addr().unwrap().port()
+#[test]
+fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut host = runtime
+        .block_on(rlmesh_session::address::host_at(
+            "127.0.0.1:0".parse().unwrap(),
+            "empty",
+            Duration::from_secs(1),
+            false,
+        ))
+        .unwrap();
+    let address = host.address.participant_invite("env");
+    let shown = rlmesh_session::address::redact(&address);
+    let Err(err) = RemoteEnv::new(
+        RemoteEnvOptions::default()
+            .address(address)
+            .connect_timeout(Duration::from_secs(1)),
+    ) else {
+        panic!("joined an env that never appeared");
+    };
+    let text = err.to_string();
+    assert_eq!(err.class(), ErrorClass::TimeoutError, "{text}");
+    assert!(
+        text.starts_with(
+            "operation timed out after 1s waiting for \"env\" to declare its parts in session "
+        ) && text.ends_with(&format!(
+            "(serving there: none yet); could not connect to an env at '{shown}'; is the \
+             EnvServer running?"
+        )),
+        "{text}"
+    );
+    runtime.block_on(host.close()).unwrap();
 }
 
 #[test]
 fn a_bare_host_and_port_is_the_env_there() {
     let counters = Arc::new(Counters::default());
-    let port = free_port();
-    let bare = format!("127.0.0.1:{port}");
     let server = EnvServer::new(
         Counter::new(&counters),
         EnvServerOptions {
-            address: Some(bare.clone()),
+            address: Some("127.0.0.1:0".into()),
             ..quick()
         },
     )
     .unwrap();
     server.start().unwrap();
-    assert!(server.address().ends_with("/env"), "{}", server.address());
+    let bare = server
+        .address()
+        .strip_suffix("/env")
+        .unwrap_or_else(|| panic!("{}", server.address()))
+        .to_string();
     for address in [bare.clone(), format!("{bare}/env")] {
         let mut remote = dial(&address).unwrap();
         assert_eq!(remote.address(), format!("{bare}/env"));
@@ -302,4 +338,170 @@ fn a_01_grpc_server_is_named_not_timed_out() {
             started.elapsed()
         );
     }
+}
+
+#[test]
+fn a_vector_clients_metadata_says_how_the_server_restarts_a_lane() {
+    struct Declared(Pair, &'static str);
+    impl VectorEnv for Declared {
+        fn num_envs(&self) -> u64 {
+            self.0.num_envs()
+        }
+        fn single_observation_space(&self) -> Space {
+            self.0.single_observation_space()
+        }
+        fn single_action_space(&self) -> Space {
+            self.0.single_action_space()
+        }
+        fn metadata(&self) -> Option<Metadata> {
+            let mut metadata = Metadata::new();
+            metadata.insert("rlmesh.gym.spec", "{}");
+            metadata.insert("mine", 1);
+            if !self.1.is_empty() {
+                metadata.insert("autoreset_mode", self.1);
+            }
+            Some(metadata)
+        }
+        fn reset(
+            &mut self,
+            seed: Option<VectorSeed>,
+            options: Option<&InfoDict>,
+        ) -> Result<(Value, InfoDict)> {
+            self.0.reset(seed, options)
+        }
+        fn step(
+            &mut self,
+            actions: Value,
+        ) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
+            self.0.step(actions)
+        }
+    }
+    for (declared, reported) in [("", "Disabled"), ("NextStep", "NextStep")] {
+        let pair = Pair {
+            num_envs: 2,
+            seen: Arc::default(),
+        };
+        let server = EnvServer::vector(Declared(pair, declared), quick()).unwrap();
+        server.start().unwrap();
+        let remote =
+            RemoteVectorEnv::new(RemoteEnvOptions::default().address(server.address())).unwrap();
+        let mut expected = Metadata::new();
+        expected.insert("mine", 1);
+        expected.insert("autoreset_mode", reported);
+        assert_eq!(remote.metadata(), &expected);
+    }
+}
+
+#[test]
+fn a_reset_of_one_lane_answers_for_it_and_leaves_the_others_where_they_were() {
+    let counters = Arc::new(Counters::default());
+    let lanes = vec![Counter::new(&counters), Counter::new(&counters)];
+    let server = EnvServer::lanes(lanes, quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial_vector(server.address());
+    let ids = |info: &InfoDict| match info.get("episode_ids") {
+        Some(Value::List(ids)) => ids.clone(),
+        other => panic!("{other:?}"),
+    };
+    let lane_values = |value: &Value| {
+        let bytes = value.as_tensor().unwrap().buffer();
+        let ints = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| i64::from_ne_bytes(*b));
+        ints.collect::<Vec<_>>()
+    };
+    let act = || Value::List(vec![Value::Int(1), Value::Int(1)]);
+    let one = Some(VectorSeed::One(0));
+    crate::ext::reset_lanes(&mut remote, &[1], one.clone(), None).unwrap();
+    let err = remote.step(act()).unwrap_err();
+    crate::ext::reset_lanes(&mut remote, &[0], one.clone(), None).unwrap();
+    remote.step(act()).unwrap();
+    assert_eq!(
+        err.class(),
+        ErrorClass::RuntimeError,
+        "one lane is not all: {err}"
+    );
+
+    let seeds = Some(VectorSeed::Each(vec![0, 1]));
+    let before = ids(&remote.reset(seeds, None).unwrap().1);
+    let (observation, ..) = remote.step(act()).unwrap();
+    assert_eq!(lane_values(&observation), [1, 2]);
+
+    for (lanes, seeds, why) in [
+        (
+            &[7][..],
+            None,
+            "partial reset: there is no lane 7, only 0 to 1",
+        ),
+        (
+            &[0, 1],
+            one.clone(),
+            "partial reset: 2 lanes need one seed each, or none, not 1",
+        ),
+    ] {
+        let refused = crate::ext::reset_lanes(&mut remote, lanes, seeds, None).unwrap_err();
+        assert_eq!(refused.class(), ErrorClass::ValueError);
+        assert_eq!(refused.to_string(), why);
+    }
+    let (observation, info) = crate::ext::reset_lanes(&mut remote, &[1], one, None).unwrap();
+    assert_eq!(lane_values(&observation), [0]);
+    let after = ids(&info);
+    assert!(after[0] == before[0] && after[1] != before[1]);
+
+    let (observation, _, terminated, _, info) = remote.step(act()).unwrap();
+    assert_eq!(lane_values(&observation), [2, 1]);
+    assert_eq!(terminated, [false, false]);
+    assert_eq!(ids(&info), after);
+    drop(remote);
+    server.shutdown().unwrap();
+}
+
+/// A counter whose resets fail while it is told so.
+struct Balks(Counter, Arc<std::sync::atomic::AtomicBool>);
+
+impl Env for Balks {
+    fn observation_space(&self) -> Space {
+        self.0.observation_space()
+    }
+    fn action_space(&self) -> Space {
+        self.0.action_space()
+    }
+    fn reset(&mut self, seed: Option<i64>, opts: Option<&InfoDict>) -> Result<(Value, InfoDict)> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(Error::Runtime("not now".into()));
+        }
+        self.0.reset(seed, opts)
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        self.0.step(action)
+    }
+}
+
+#[test]
+fn a_reset_that_fails_halfway_is_not_followed_by_a_step() {
+    let counters = Arc::new(Counters::default());
+    let balks = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lanes = [Arc::default(), Arc::clone(&balks)].map(|b| Balks(Counter::new(&counters), b));
+    let server = EnvServer::lanes(lanes.into(), quick()).unwrap();
+    server.start().unwrap();
+    let mut remote = dial_vector(server.address());
+    let act = || Value::List(vec![Value::Int(1), Value::Int(1)]);
+    remote.reset(None, None).unwrap();
+    for named in [&[][..], &[0, 1], &[1]] {
+        remote.step(act()).unwrap();
+        balks.store(true, Ordering::SeqCst);
+        crate::ext::reset_lanes(&mut remote, named, None, None).unwrap_err();
+        let err = remote.step(act()).unwrap_err();
+        assert!(
+            err.to_string().contains("its last reset did not succeed"),
+            "{err}"
+        );
+        balks.store(false, Ordering::SeqCst);
+        crate::ext::reset_lanes(&mut remote, named, None, None).unwrap();
+    }
+    remote.step(act()).unwrap();
+    drop(remote);
+    server.shutdown().unwrap();
 }

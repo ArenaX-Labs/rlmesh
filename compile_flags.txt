@@ -1,0 +1,3 @@
+-Icrates/rlmesh-capi/include
+-Icpp/include
+-Icrates/rlmesh-device/include

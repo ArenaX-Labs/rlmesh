@@ -5,6 +5,12 @@ use std::fmt;
 /// This crate's version, in SemVer (`0.1.0-rc.12`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// How this build was made: `release`, `package`, or `git`.
+pub(crate) const BUILD_SOURCE: &str = env!("RLMESH_BUILD_SOURCE");
+
+/// The short git commit a source build was stamped from; empty otherwise.
+pub(crate) const BUILD_GIT: &str = env!("RLMESH_BUILD_GIT");
+
 /// How a build was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -69,11 +75,11 @@ pub struct BuildInfo {
 pub fn build_info() -> BuildInfo {
     BuildInfo {
         version: VERSION,
-        protocol_generation: rlmesh_proto::PROTOCOL_GENERATION,
+        protocol_generation: rlmesh_session::wire::version::PROTOCOL_GENERATION,
         session_wire_revision: rlmesh_session::wire::version::WIRE_REVISION,
-        workflow_edition: rlmesh_proto::CURRENT_WORKFLOW_EDITION,
-        build_source: BuildSource::of(rlmesh_proto::BUILD_SOURCE),
-        git: Some(rlmesh_proto::BUILD_GIT).filter(|git| !git.is_empty()),
+        workflow_edition: crate::editions::CURRENT_WORKFLOW_EDITION,
+        build_source: BuildSource::of(BUILD_SOURCE),
+        git: Some(BUILD_GIT).filter(|git| !git.is_empty()),
     }
 }
 
@@ -101,26 +107,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fields_follow_the_build() {
+    fn the_build_source_is_a_closed_set_and_only_a_git_build_carries_a_commit() {
         let info = build_info();
-        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(info.protocol_generation, "rlmesh-realtime-v1");
-        assert_eq!(
-            info.session_wire_revision,
-            rlmesh_session::wire::version::WIRE_REVISION
-        );
-        assert_eq!(info.workflow_edition, crate::current_workflow_edition());
-        assert_eq!(
-            rlmesh_proto::Edition::parse(info.workflow_edition),
-            Ok(rlmesh_proto::Edition::current()),
-            "every build, release or not, reports the bare edition"
-        );
         assert_eq!(info.git.is_some(), info.build_source == BuildSource::Git);
-        assert_eq!(
-            info.build_source.as_str(),
-            rlmesh_proto::BUILD_SOURCE,
-            "a closed set"
-        );
+        assert_eq!(info.build_source.as_str(), BUILD_SOURCE, "a closed set");
     }
 
     #[test]

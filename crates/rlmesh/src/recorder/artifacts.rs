@@ -7,8 +7,6 @@
 mod invariants;
 pub mod schema;
 pub mod stamp;
-#[cfg(test)]
-mod tests;
 mod trajectory;
 mod video;
 
@@ -18,12 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::data::{
-    decode_batched_partial_values, leaves_value, meta_map_from_proto, space_spec_from_proto,
-};
 use chrono::{DateTime, Utc};
-use rlmesh_proto::spaces::v1::{MetaMap, SpaceSpec as ProtoSpaceSpec, meta_value};
-use rlmesh_spaces::{DType, MetaValue, SpaceKind, SpaceSpec, SpaceValue};
+use rlmesh_spaces::leaves::decode_leaf_slab;
+use rlmesh_spaces::{DType, MetaMap, MetaValue, SpaceKind, SpaceSpec, SpaceValue};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 
@@ -31,7 +26,7 @@ use crate::recorder::video::Encoding;
 use crate::run::runtime::telemetry::{Horizon, Kind};
 use crate::run::runtime::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, ObservationEmittedEvent,
-    SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent,
+    SessionStartedEvent, StepCompletedEvent, TelemetrySnapshotEvent, lane_info,
 };
 use crate::{Error, Result};
 use invariants::EpisodeInvariants;
@@ -115,7 +110,6 @@ pub struct EpisodeArtifacts {
     root: PathBuf,
     options: ArtifactOptions,
     video: Video,
-    spaces: HashMap<&'static str, (Arc<ProtoSpaceSpec>, Arc<SpaceSpec>)>,
     episodes: HashMap<String, Episode>,
     lanes: HashMap<i32, String>,
     offset: u32,
@@ -132,7 +126,6 @@ impl EpisodeArtifacts {
             root: root.into(),
             options,
             video: Video::default(),
-            spaces: HashMap::new(),
             episodes: HashMap::new(),
             lanes: HashMap::new(),
             offset: 0,
@@ -214,40 +207,18 @@ impl EpisodeArtifacts {
         Ok(())
     }
 
-    fn space(&mut self, key: &'static str, proto: &Arc<ProtoSpaceSpec>) -> Result<Arc<SpaceSpec>> {
-        if let Some((raw, parsed)) = self.spaces.get(key)
-            && Arc::ptr_eq(raw, proto)
-        {
-            return Ok(parsed.clone());
-        }
-        let parsed = Arc::new(space_spec_from_proto((**proto).clone()).map_err(os)?);
-        self.spaces.insert(key, (proto.clone(), parsed.clone()));
-        Ok(parsed)
-    }
-
     pub fn observation(&mut self, event: &ObservationEmittedEvent) -> Result<()> {
         let Some(observation) = event.observation.as_ref() else {
             return Ok(());
         };
         let lanes = usize::try_from(event.num_envs).unwrap_or(1).max(1);
         let trajectory = self.options.record.trajectory.clone();
-        let reset_seed = info_seed(event.infos.as_ref());
-        let info = trajectory
-            .info
-            .then(|| {
-                event
-                    .infos
-                    .as_ref()
-                    .map(|i| meta_map_to_json(i).to_string())
-            })
-            .flatten();
-        let space = self.space("obs", &event.observation_space)?;
+        let space = event.observation_space.clone();
         let raw_leaves = event.raw_observation.as_ref().unwrap_or(observation);
         let mut perturbed: Option<Vec<SpaceValue>> = None;
         let mut raw: Option<Vec<SpaceValue>> = None;
         let decode = |leaves: &Vec<bytes::Bytes>| -> Result<Vec<SpaceValue>> {
-            decode_batched_partial_values(Some(&leaves_value(leaves.clone())), &space, lanes)
-                .map_err(os)
+            decode_leaf_slab(leaves, &space, lanes).map_err(os)
         };
         let now = Instant::now();
         for lane in 0..lanes {
@@ -260,8 +231,10 @@ impl EpisodeArtifacts {
                 continue;
             }
             let reset = !std::mem::replace(&mut episode.observed, true);
-            if reset && reset_seed.is_some() {
-                episode.info_seed = reset_seed;
+            let info = event.infos.as_ref().filter(|_| reset);
+            let info = info.map(|info| lane_info(info, lane, lanes));
+            if let Some(seed) = info_seed(info.as_ref()) {
+                episode.info_seed = Some(seed);
             }
             episode.observed_at = Some(now);
             if let Some(primary) = &self.video.primary
@@ -271,7 +244,10 @@ impl EpisodeArtifacts {
             }
             let row = || StepRow {
                 t_ns: Utc::now().timestamp_nanos_opt().unwrap_or_default(),
-                info: reset.then(|| info.clone()).flatten(),
+                info: info
+                    .as_ref()
+                    .filter(|_| trajectory.info)
+                    .map(|info| meta_map_to_json(info).to_string()),
                 ..StepRow::default()
             };
             let wants_obs =
@@ -335,10 +311,9 @@ impl EpisodeArtifacts {
             TrajectoryStream::None
         };
         let lanes = event.episode_record_ids.len().max(1);
-        let space = self.space("act", &event.action_space)?;
+        let space = event.action_space.clone();
         let decode = |leaves: &Vec<bytes::Bytes>| -> Result<Vec<SpaceValue>> {
-            decode_batched_partial_values(Some(&leaves_value(leaves.clone())), &space, lanes)
-                .map_err(os)
+            decode_leaf_slab(leaves, &space, lanes).map_err(os)
         };
         let raw_values = decode(event.raw_action.as_ref().unwrap_or(action))?;
         let lane_values = |values: &[SpaceValue]| -> Vec<StepValue> {
@@ -378,8 +353,8 @@ impl EpisodeArtifacts {
         Ok(())
     }
 
-    /// Closes every lane's open step: lane `i` takes `rewards[i]`; infos are
-    /// shared across lanes. A trajectory over its memory budget is written
+    /// Closes every lane's open step: lane `i` takes `rewards[i]` and its own
+    /// infos. A trajectory over its memory budget is written
     /// as a row group here.
     pub fn step(&mut self, event: &StepCompletedEvent) -> Result<()> {
         if let Some((started_at, env_id)) = self.warmup.take() {
@@ -388,17 +363,12 @@ impl EpisodeArtifacts {
                 phase: "warmup".into(),
                 started_at,
                 ended_at,
-                duration_ms: (ended_at - started_at).num_milliseconds().max(0),
+                duration_ms: self.started.elapsed().as_millis() as i64,
                 env_id,
             });
         }
-        let space = self.space("obs", &event.observation_space)?;
+        let space = event.observation_space.clone();
         let trajectory = &self.options.record.trajectory;
-        let info_value = event.infos.as_ref().map(meta_map_to_json);
-        let info = trajectory
-            .info
-            .then(|| info_value.as_ref().map(Json::to_string))
-            .flatten();
         let lanes = event.rewards.len().max(1);
         let ended = |lane: usize| {
             !event.autoreset_roll.get(lane).copied().unwrap_or(false)
@@ -406,10 +376,9 @@ impl EpisodeArtifacts {
                     || event.truncated.get(lane).copied().unwrap_or(false))
         };
         let finals = match &event.observation {
-            Some(leaves) if (0..lanes).any(ended) => Some(
-                decode_batched_partial_values(Some(&leaves_value(leaves.clone())), &space, lanes)
-                    .map_err(os)?,
-            ),
+            Some(leaves) if (0..lanes).any(ended) => {
+                Some(decode_leaf_slab(leaves, &space, lanes).map_err(os)?)
+            }
             _ => None,
         };
         for lane in 0..lanes {
@@ -429,7 +398,8 @@ impl EpisodeArtifacts {
                 episode.open = None;
                 continue;
             }
-            if let Some(info) = &info_value {
+            let info = event.lane_info(lane).map(|info| meta_map_to_json(&info));
+            if let Some(info) = &info {
                 episode.invariants.step_info(info);
             }
             let last = finals
@@ -453,8 +423,8 @@ impl EpisodeArtifacts {
                 .reward
                 .then(|| event.rewards.get(lane).copied())
                 .flatten();
-            if info.is_some() {
-                row.info = info.clone();
+            if let Some(info) = info.filter(|_| trajectory.info) {
+                row.info = Some(info.to_string());
             }
             if trajectory.step_timing {
                 row.step_ms = episode.action_at.map(|at| at.elapsed().as_secs_f64() * 1e3);
@@ -481,7 +451,11 @@ impl EpisodeArtifacts {
     /// Close the episode's encoders and trajectory, apply the `when`
     /// filters and write `episode.json`. Every tail failure is warned about
     /// rather than returned, so the record lists whatever succeeded.
-    pub fn episode_completed(&mut self, event: &EpisodeCompletedEvent) -> Result<()> {
+    pub fn episode_completed(
+        &mut self,
+        event: &EpisodeCompletedEvent,
+        end_reason: Option<String>,
+    ) -> Result<()> {
         let Some(episode) = self.episodes.remove(&event.episode_record_id) else {
             return Ok(());
         };
@@ -547,6 +521,7 @@ impl EpisodeArtifacts {
             verdict,
             terminated: event.terminated,
             truncated: event.truncated,
+            end_reason,
             files,
             recordings,
             flags,
@@ -653,8 +628,8 @@ fn take_lane(values: &mut [StepValue], index: usize, keep: bool) -> Option<StepV
 }
 
 fn info_seed(info: Option<&MetaMap>) -> Option<i64> {
-    match info?.entries.get("seed")?.kind {
-        Some(meta_value::Kind::Integer(seed)) => Some(seed),
+    match info?.get("seed")? {
+        MetaValue::Int(seed) => Some(*seed),
         _ => None,
     }
 }
@@ -678,12 +653,7 @@ fn meta_map_to_json(map: &MetaMap) -> Json {
             }
         }
     }
-    Json::Object(
-        meta_map_from_proto(map.clone())
-            .iter()
-            .map(|(key, v)| (key.clone(), value(v)))
-            .collect(),
-    )
+    Json::Object(map.iter().map(|(key, v)| (key.clone(), value(v))).collect())
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -717,3 +687,6 @@ fn list_files(dir: &Path, root: &Path) -> std::io::Result<Vec<EpisodeFile>> {
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
+
+#[cfg(test)]
+mod tests;

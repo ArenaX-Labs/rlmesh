@@ -1,0 +1,6 @@
+binding refused: spans on scene (1 problem)
+
+  [ambiguous] action "gaze" (kind joints, at "*/gaze") matches 2 parts:
+      eye_l/gaze   joints 2 joints @50 Hz
+      eye_r/gaze   joints 2 joints @50 Hz
+    fix: controller.bind(at={"gaze": "eye_l/gaze"})

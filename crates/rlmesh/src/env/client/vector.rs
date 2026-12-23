@@ -3,11 +3,14 @@
 use super::client_core::{EnvClientCore, cancellable, connect_core, teardown};
 use super::link::wire_lane;
 use super::{Lendable, RemoteEnvOptions, Shared};
-use crate::run::drive::{block_on_library, in_library, refuse_in_async_context};
+use crate::drive::{block_on_library, in_library, refuse_in_async_context};
+use crate::env::sync_wire::{AUTORESET_KEY, autoreset_word};
 use crate::spaces::{Space, SpaceSpec};
 use crate::{EnvContract, Error, InfoDict, Metadata, Result, Value, VectorSeed};
 
-/// A client for a remote vector env (two or more lanes stepped in lockstep):
+/// A client for a remote vector env (two or more lanes stepped in lockstep).
+/// Observations and actions are one batched [`Value`], and rewards and flags
+/// are per-lane vectors.
 pub struct RemoteVectorEnv {
     core: Option<Box<EnvClientCore>>,
     shared: Shared,
@@ -56,8 +59,12 @@ impl RemoteVectorEnv {
         let mut core = connect_core(options).await?;
         core.require_vector()?;
         core.set_name("RemoteVectorEnv");
+        let mut shared = Shared::of(&core)?;
+        // The mode the server runs, which the env's own metadata may not say.
+        let mode = autoreset_word(shared.contract.autoreset_mode());
+        shared.metadata.insert(AUTORESET_KEY, mode);
         Ok(RemoteVectorEnv {
-            shared: Shared::of(&core)?,
+            shared,
             core: Some(Box::new(core)),
             cancel: crate::ext::CancelToken::new(),
         })
@@ -90,6 +97,7 @@ impl RemoteVectorEnv {
 
     /// Reset every lane: the batched observation and the info (with one
     /// `episode_ids` entry per lane). An int seed is sent as a one-element
+    /// list.
     pub fn reset(
         &mut self,
         seed: Option<VectorSeed>,
@@ -139,6 +147,13 @@ impl RemoteVectorEnv {
 
     /// Apply one batched action: the batched observation, per-lane rewards,
     /// terminated and truncated flags, and the info (`completed_episodes` is
+    /// the count of lanes whose episode ended on this step or was cut short
+    /// by a reset since the last step; a lane stepped after its episode
+    /// ended, without a reset, does not count).
+    ///
+    /// It fails (the RuntimeError class) before this client's first `reset`, after a `reset` that
+    /// failed, and after a step that may have run unseen (it timed out, was cancelled, or its
+    /// connection was lost), until the next `reset` that succeeds.
     #[allow(clippy::type_complexity)]
     pub fn step(
         &mut self,
@@ -179,19 +194,25 @@ impl RemoteVectorEnv {
         subscriptions: Vec<crate::ext::CancelSubscription>,
     ) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
         let observation = self.shared.contract.observation_space().wire().clone();
-        self.io_subscribed(subscriptions, move |core| {
-            Box::pin(async move {
-                let (lanes, rewards, terminated, truncated, info) = core.step_values(lanes).await?;
-                Ok((
-                    super::super::batch::stack_lanes(&observation, lanes)?,
-                    rewards,
-                    terminated,
-                    truncated,
-                    info,
-                ))
+        let stepped = self
+            .io_subscribed(subscriptions, move |core| {
+                Box::pin(async move {
+                    let (lanes, rewards, terminated, truncated, info) =
+                        core.step_values(lanes).await?;
+                    Ok((
+                        super::super::batch::stack_lanes(&observation, lanes)?,
+                        rewards,
+                        terminated,
+                        truncated,
+                        info,
+                    ))
+                })
             })
-        })
-        .await
+            .await;
+        if matches!(stepped, Err(Error::Cancelled)) {
+            self.core_mut()?.lose_answer();
+        }
+        stepped
     }
 }
 

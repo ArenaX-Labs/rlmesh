@@ -1,5 +1,5 @@
-//! Observer telemetry: what a participant publishes so an observer
-//! (the cockpit) can show the counters only the measuring side knows.
+//! Observer telemetry: what a participant publishes so an observer can
+//! show the counters only the measuring side knows.
 //!
 //! Every [`REPORT_PERIOD`] a participant that publishes streams or runs a controller sends one
 //! [`ParticipantReport`] on `p/{participant}/report`, best effort: its publishers' counts and,

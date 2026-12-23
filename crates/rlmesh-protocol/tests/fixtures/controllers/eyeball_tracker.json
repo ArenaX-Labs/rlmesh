@@ -1,0 +1,31 @@
+{
+  "hz": 30,
+  "inputs": {
+    "image": {
+      "kind": "camera",
+      "at": "cam-1:cam"
+    },
+    "left_gaze": {
+      "kind": "joints",
+      "at": "eye-l:gaze",
+      "fields": ["pos"],
+      "names": ["pan", "tilt"]
+    }
+  },
+  "actions": {
+    "left": {
+      "kind": "joints",
+      "at": "eye-l:gaze",
+      "names": ["pan", "tilt"]
+    },
+    "right": {
+      "kind": "joints",
+      "at": "eye-r:gaze",
+      "names": ["pan", "tilt"]
+    },
+    "jaw": {
+      "kind": "joints",
+      "at": "skull:jaw"
+    }
+  }
+}

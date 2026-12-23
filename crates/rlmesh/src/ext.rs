@@ -84,7 +84,10 @@ pub trait TensorExt: Sized {
         element_strides: Option<&[usize]>,
         byte_offset: usize,
     ) -> Result<Self>;
-    /// Stack same-shaped tensors along a new leading dimension.
+    /// Stack same-shaped tensors along a new leading dimension. Tensors that already lie side
+    /// by side in one storage, as [`unstack`](Self::unstack) leaves them, are not copied: the
+    /// result is a view that keeps the whole of that storage alive, however little of it is
+    /// stacked. [`Tensor::copy`] gives a compact tensor.
     fn stack(tensors: &[Self]) -> Result<Self>;
     /// Split along the leading dimension.
     fn unstack(&self) -> Result<Vec<Self>>;
@@ -213,60 +216,42 @@ pub struct EnvServerOptions {
 }
 
 /// The Rust- and C-only fields of a model serve, reached through
-/// [`ModelServeOptions::ext`](crate::ModelServeOptions::ext).
+/// [`ModelServeOptions::ext`](crate::ModelServeOptions::ext). Rust has none.
 #[derive(Clone, Debug, Default)]
-pub struct ModelServeOptions {
-    /// How many Join-stream requests the served model processes at once per connection;
-    /// `None` is the build's default cap. `Some(0)` is the ValueError class.
-    pub predict_concurrency: Option<usize>,
-}
+pub struct ModelServeOptions {}
 
 /// `EnvTags` from its wire JSON (the form
-/// [`EnvTags::to_dict`](crate::adapters::EnvTags::to_dict) writes), checked for unknown
-/// fields.
+/// [`SpecMetadata::to_dict`](crate::adapters::SpecMetadata::to_dict) writes), checked for
+/// unknown fields.
 pub fn env_tags_from_json(json: &str) -> Result<crate::adapters::EnvTags> {
-    crate::adapters::EnvTags::from_json(json)
+    crate::adapters::SpecMetadata::from_json(json)
 }
 
 /// `ModelSpec` from its wire JSON (the form
-/// [`ModelSpec::to_dict`](crate::adapters::ModelSpec::to_dict) writes), checked for
+/// [`SpecMetadata::to_dict`](crate::adapters::SpecMetadata::to_dict) writes), checked for
 /// unknown fields.
 pub fn model_spec_from_json(json: &str) -> Result<crate::adapters::ModelSpec> {
-    crate::adapters::ModelSpec::from_json(json)
+    crate::adapters::SpecMetadata::from_json(json)
 }
 
 /// Partial reset: reset the listed lanes (an empty slice resets all of them; a per-lane
-/// seed list aligns with `env_indices`) and return the batched observation of every
-/// lane and the info with every lane's `episode_ids`.
+/// seed list aligns with `env_indices`) and return their batched observation, in that order,
+/// and the info with every lane's `episode_ids`. The other lanes go on where they were. Only an
+/// env served as lanes ([`EnvServer::lanes`](crate::EnvServer::lanes)) takes one; a vector env
+/// refuses it.
 pub fn reset_lanes(
     env: &mut crate::RemoteVectorEnv,
     env_indices: &[u64],
     seed: Option<crate::VectorSeed>,
     options: Option<&crate::InfoDict>,
 ) -> Result<(Value, crate::InfoDict)> {
-    crate::run::drive::refuse_in_async_context("reset_lanes")?;
-    crate::run::drive::block_on_library(crate::env::client::reset_lanes_in(
+    crate::drive::refuse_in_async_context("reset_lanes")?;
+    crate::drive::block_on_library(crate::env::client::reset_lanes_in(
         env,
         env_indices,
         seed,
         options,
     ))
-}
-
-/// The async twin of [`reset_lanes`].
-pub async fn reset_lanes_async(
-    env: &mut crate::RemoteVectorEnv,
-    env_indices: &[u64],
-    seed: Option<crate::VectorSeed>,
-    options: Option<&crate::InfoDict>,
-) -> Result<(Value, crate::InfoDict)> {
-    crate::run::drive::in_library(crate::env::client::reset_lanes_in(
-        env,
-        env_indices,
-        seed,
-        options,
-    ))
-    .await
 }
 
 /// Cancellation reported as `KeyboardInterrupt`. Every clone is the same token, so
@@ -283,7 +268,11 @@ struct CancelState {
     generation: u64,
     subscribers: usize,
     pending: bool,
+    on_fire: Vec<std::sync::Weak<OnFire>>,
 }
+
+/// Runs in every [`CancelToken::cancel`], on its thread, while something holds it.
+pub(crate) type OnFire = dyn Fn() + Send + Sync;
 
 pub(crate) struct CancelSubscription {
     token: CancelToken,
@@ -298,13 +287,22 @@ impl CancelToken {
         Self::default()
     }
 
-    /// Fire every call currently using the token, or the next call when idle.
+    /// Fire every call currently using the token, or the next call when idle. It locks and
+    /// allocates, so never call it inside a POSIX signal handler.
     pub fn cancel(&self) {
         let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
         state.generation = state.generation.wrapping_add(1);
         if state.subscribers == 0 {
             state.pending = true;
         }
+        state.on_fire.retain(|run| run.strong_count() > 0);
+        let running: Vec<_> = state
+            .on_fire
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect();
+        drop(state);
+        running.iter().for_each(|run| run());
     }
 
     pub(crate) fn subscribe(&self) -> CancelSubscription {
@@ -318,13 +316,41 @@ impl CancelToken {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn take(&self) -> bool {
         let mut state = self.0.lock().unwrap_or_else(|err| err.into_inner());
         std::mem::take(&mut state.pending)
     }
 }
 
+/// Call it first in a serve: while another call shares the token, a cancel before it is lost.
+pub(crate) fn subscribe_all(
+    tokens: impl IntoIterator<Item = CancelToken>,
+) -> Result<Vec<CancelSubscription>> {
+    let cancels: Vec<_> = tokens.into_iter().map(|token| token.subscribe()).collect();
+    if cancels.iter().any(CancelSubscription::fired) {
+        return Err(crate::Error::Cancelled);
+    }
+    Ok(cancels)
+}
+
+/// A start that fails after a cancel reports the cancel, so that a caller's retry loop ends.
+pub(crate) fn or_cancelled<T>(started: Result<T>, cancels: &[CancelSubscription]) -> Result<T> {
+    started.map_err(|err| {
+        if cancels.iter().any(CancelSubscription::fired) {
+            crate::Error::Cancelled
+        } else {
+            err
+        }
+    })
+}
+
 impl CancelSubscription {
+    pub(crate) fn on_fire(&self, run: &std::sync::Arc<OnFire>) {
+        let mut state = self.token.0.lock().unwrap_or_else(|err| err.into_inner());
+        state.on_fire.push(std::sync::Arc::downgrade(run));
+    }
+
     pub(crate) fn fired(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
             && (self.pending
@@ -358,8 +384,10 @@ impl Drop for CancelSubscription {
     }
 }
 
-/// Register a trusted custom-input entrypoint for subsequent adapter resolves.
-/// Re-registering replaces it; existing routes retain their transform.
+/// Register the callback a spec names, for subsequent adapter resolves: a custom input's
+/// `transform`, or a custom encoding's `from_base` or `to_base`. A registered name runs
+/// without `trust_entrypoints`, since this process supplied its code. Re-registering replaces
+/// it; existing routes retain their transform.
 pub fn register_entrypoint(name: &str, transform: crate::adapters::ObsTransform) -> Result<()> {
     crate::adapters::register(name, transform)
 }
@@ -378,13 +406,13 @@ pub fn unregister_entrypoint(
 pub use crate::address::ConnectAddress;
 
 #[cfg(test)]
-mod cancellation_regressions {
+mod tests {
     use super::*;
 
     #[test]
     fn completion_observes_a_firing_without_polling_and_detaches_atomically() {
         let token = CancelToken::new();
-        let watch = crate::run::drive::CancelWatch::start(
+        let watch = crate::drive::CancelWatch::start(
             vec![token.clone()],
             tokio_util::sync::CancellationToken::new(),
         )
@@ -401,7 +429,7 @@ mod cancellation_regressions {
         let token = CancelToken::new();
         let subscription = token.subscribe();
         token.cancel();
-        let result = crate::run::drive::CancelWatch::from_subscriptions(
+        let result = crate::drive::CancelWatch::from_subscriptions(
             vec![subscription],
             tokio_util::sync::CancellationToken::new(),
         );
@@ -415,7 +443,7 @@ mod cancellation_regressions {
     #[test]
     fn idle_cancel_after_a_finished_call_is_pending_even_before_its_watcher_exits() {
         let token = CancelToken::new();
-        let watch = crate::run::drive::CancelWatch::start(
+        let watch = crate::drive::CancelWatch::start(
             vec![token.clone()],
             tokio_util::sync::CancellationToken::new(),
         )

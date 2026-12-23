@@ -4,7 +4,7 @@
 
 Tags carry only _meaning_. All _structure_ (shapes, dtypes, bounds) stays in the spaces, and the tags are checked against them.
 
-This page is the grammar for authors who write the JSON by hand: C and C++ envs (`RLMeshEnvConfig.adapter_tags_json`, `rlmesh::EnvConfig::adapter_tags_json`) and anything else that emits it directly. Python authors normally build it with `rlmesh.adapters.tag(...)`, which produces the same document. The source of truth is the Rust codec in `rlmesh-adapters` (`spec/env_tags.rs`, `spec/action.rs`, `spec/strict.rs`, `join.rs`) and the role registry in `rlmesh-session-core` (`spec/role/roles/registry.rs`); where this page and the code disagree, the code wins.
+This page is the grammar for authors who write the JSON by hand: C and C++ envs (`rlmesh_env_tags_from_json`, `rlmesh::adapters::EnvTags::from_json`) and anything else that emits it directly. Python authors normally build it with `rlmesh.adapters.tag(...)`, which produces the same document. The source of truth is the Rust codec in `rlmesh-adapters` (`spec/env_tags.rs`, `spec/action.rs`, `spec/strict.rs`, `join.rs`) and its role registry (`role/roles/registry.rs`); where this page and the code disagree, the code wins.
 
 On the wire the tags travel in the env contract metadata under the key `rlmesh.adapters.v1.env_tags`. The v1 format grows only additively; a breaking change ships under a new key.
 
@@ -53,21 +53,24 @@ A camera frame. The space leaf must be a 3-D `Box`; height, width, and channels 
 | `upside_down` | no       | `false` | The camera is mounted rotated 180°.                                                              |
 | `part`        | no       |         | The body part the camera sits on, when the role repeats across a body (`left_arm`, `head`, ...). |
 
-A shape whose channel count looks implausible under the declared layout but plausible under the other (for example `[3, 224, 224]` declared `hwc`) produces an advisory, not an error.
+A shape whose channel count looks implausible under the declared layout but plausible under the other (for example `[3, 224, 224]` declared `hwc`) is refused when the env is tagged or served. A model that meets such an env anyway gets an advisory.
+
+An image that the env returns in exactly the other layout is converted to the one its space declares, and the env's author is told once. A value of any other shape is refused.
 
 ### `state`
 
 A numeric vector read whole. The space leaf must be numeric (`Box`, `Discrete`, `MultiBinary`, or `MultiDiscrete`); its width is its element count.
 
-| Field        | Required | Default      | Meaning                                                                                                                                                                  |
-| ------------ | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `role`       | yes      |              | The role, e.g. `proprio/joint_pos`. An observation may not carry an `action/` role.                                                                                      |
-| `encoding`   | no       |              | A rotation encoding (see [Rotation Encodings](#rotation-encodings)): one name, or a non-empty list in preference order. The first recognized entry must match the width. |
-| `range`      | no       | space bounds | `[min, max]`, finite, `min <= max`. Use it when the space is unbounded. When the space has finite uniform bounds, a declared range must agree with them.                 |
-| `frame`      | no       |              | The coordinate frame of an absolute pose: `world`, `robot_base`, or `tool`.                                                                                              |
-| `provenance` | no       |              | Where the numbers come from: `sensed`, `estimated`, or `privileged`.                                                                                                     |
-| `part`       | no       |              | The body part this vector belongs to.                                                                                                                                    |
-| `labels`     | no       |              | One distinct name per element, in the order the env emits them. A model that names labels is permuted onto these.                                                        |
+| Field        | Required | Default      | Meaning                                                                                                                                                                   |
+| ------------ | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `role`       | yes      |              | The role, e.g. `proprio/joint_pos`. An observation may not carry an `action/` role.                                                                                       |
+| `encoding`   | no       |              | A rotation encoding (see [Rotation Encodings](#rotation-encodings)): one name, or a non-empty list in preference order. The first recognized entry must match the width.  |
+| `range`      | no       | space bounds | `[min, max]`, finite, `min <= max`. Use it when the space is unbounded. When the space has finite uniform bounds, a declared range must agree with them.                  |
+| `frame`      | no       |              | The coordinate frame of an absolute pose: `world`, `robot_base`, or `tool`.                                                                                               |
+| `provenance` | no       |              | Where the numbers come from: `sensed`, `estimated`, or `privileged`.                                                                                                      |
+| `part`       | no       |              | The body part this vector belongs to.                                                                                                                                     |
+| `labels`     | no       |              | One distinct name per element, in the order the env emits them. A model that names labels is permuted onto these.                                                         |
+| `polarity`   | no       |              | What a larger gripper value does, `open` or `close`. A model that declares the other one reads it reversed when its spec allows `flip_gripper`, and is refused otherwise. |
 
 ### `split`
 
@@ -79,16 +82,17 @@ One flat numeric leaf whose fixed index ranges mean different things (for exampl
 
 `split` takes no other keys. Fields are laid out in order from offset 0, and their `dim`s must sum to the leaf's width. Each field:
 
-| Field        | Required | Default      | Meaning                                                                                               |
-| ------------ | -------- | ------------ | ----------------------------------------------------------------------------------------------------- |
-| `dim`        | yes      |              | Elements this field covers, an integer `>= 1`.                                                        |
-| `role`       | no       |              | The field's role. A field with no role is a **skip**: it advances the offset but produces no feature. |
-| `encoding`   | no       |              | As on `state`; must match `dim`.                                                                      |
-| `range`      | no       | slice bounds | As on `state`, checked against this field's slice of the space bounds.                                |
-| `frame`      | no       |              | As on `state`.                                                                                        |
-| `provenance` | no       |              | As on `state`.                                                                                        |
-| `part`       | no       |              | As on `state`.                                                                                        |
-| `labels`     | no       |              | As on `state`, exactly `dim` of them.                                                                 |
+| Field        | Required | Default      | Meaning                                                                                                                                                                   |
+| ------------ | -------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dim`        | yes      |              | Elements this field covers, an integer `>= 1`.                                                                                                                            |
+| `role`       | no       |              | The field's role. A field with no role is a **skip**: it advances the offset but produces no feature.                                                                     |
+| `encoding`   | no       |              | As on `state`; must match `dim`.                                                                                                                                          |
+| `range`      | no       | slice bounds | As on `state`, checked against this field's slice of the space bounds.                                                                                                    |
+| `frame`      | no       |              | As on `state`.                                                                                                                                                            |
+| `provenance` | no       |              | As on `state`.                                                                                                                                                            |
+| `part`       | no       |              | As on `state`.                                                                                                                                                            |
+| `labels`     | no       |              | As on `state`, exactly `dim` of them.                                                                                                                                     |
+| `polarity`   | no       |              | What a larger gripper value does, `open` or `close`. A model that declares the other one reads it reversed when its spec allows `flip_gripper`, and is refused otherwise. |
 
 A skip carries only `dim`. Within one `split`, a `(role, part, provenance)` triple may appear once: one role may repeat across parts or provenances, never within the same one.
 
@@ -131,6 +135,8 @@ Any other key is a parse error. Each actuator:
 | `reference`   | no       |              | What a delta command is added to: `current` (the measured pose) or `target` (the last commanded target).                                                                                                                                                                                                             |
 | `part`        | no       |              | The body part this component drives.                                                                                                                                                                                                                                                                                 |
 | `labels`      | no       |              | One distinct name per axis, exactly `dim` of them.                                                                                                                                                                                                                                                                   |
+| `polarity`    | no       |              | What a larger gripper command does, `open` or `close`. A model that declares the other one is reversed when its spec allows `flip_gripper`, and is refused otherwise.                                                                                                                                                |
+| `unit`        | no       |              | The SI size of one command unit, a positive number (`0.05` for a delta of 5 cm). A model that declares another one is rescaled when its spec allows `convert_units`, and is refused otherwise.                                                                                                                       |
 
 An **opaque** component (no `role`) occupies its dims with the constant `fill` and is matched by no model; it may carry only `dim` and `fill`. A `(role, part)` pair may appear once in a layout.
 
@@ -186,11 +192,13 @@ Suggested `part` names are `left_arm`, `right_arm`, `head`, `torso`, `base`, `le
 
 Tags are checked in three stages. An env built with the C API runs all three in `rlmesh_env_new`, which fails with `RLMESH_ERR_INVALID_ARGUMENT` and a message naming the offending key; Python's `adapters.tag()` runs the same checks.
 
-1. **Parse.** The JSON must match the grammar above: required keys present, values of the right type, counts as non-negative integers (`3.0` is refused), ranges as finite `[min, max]` pairs with `min <= max`, a known `layout`, a known action `encoding`, no unknown keys on the top level, the action envelope, or a `split`. Cross-field rules are enforced here too: a skip or opaque component carries nothing else, labels match `dim`, no duplicate roles, `scale` and `axis_scale` are not both set.
+1. **Parse.** The JSON must match the grammar above: required keys present, values of the right type, counts as non-negative integers (`3.0` is refused), ranges as finite `[min, max]` pairs with `min <= max`, a known `layout`, a known action `encoding`, no unknown keys on the top level, the action envelope, or a `split`. Cross-field rules are enforced here too: a skip or opaque component carries nothing else, labels match `dim`, no duplicate roles, `scale` and `axis_scale` are not both set, `axis_scale` and `axis_offset` have one value for each of the actuator's `dim` axes.
 2. **Publish gate.** The parser is deliberately tolerant so a newer writer's spec survives an older reader: an unrecognized field on an `image`, `state`, or `text` leaf, a `split` field, or an actuator is captured rather than refused, and a leaf with an unrecognized `"type"` parses as an unknown kind. Publishing then rejects both. An unknown field is refused unless its name starts with `x-` or `ext.`, the namespace a producer uses to mark a field safe to ignore. An unknown leaf kind is refused because this core cannot build it. A role with an undefined kind prefix is refused here too.
 3. **Join against the spaces.** Every tagged key exists in the space; each leaf has the space class its kind needs; Tuple arity matches; `split` fields and action components sum to their leaf's width; an encoding's width matches; a fixed-width role has its width; a declared `range` agrees with finite space bounds; the action space is a `Box`.
 
-When a model resolves against published tags (the read side), unknown bare fields still fail, and an unknown leaf kind is ignored with an advisory unless the model's spec asks for its role, which then fails resolution. A `frame`, `reference`, or `provenance` value outside its vocabulary, and a state `encoding` naming no recognized encoding, parse and round-trip but fail at resolve; unrecognized entries in an encoding list are skipped when another entry is recognized.
+A driver that reads the tags of a newer env skips a key it does not know, wherever it stands, with a warning that names it, and refuses the env over a value it cannot read, naming the tag and the value. A key marked `x-` or `ext.` it skips without a warning. In an observation `Dict` every key names an observation, so there it skips only a marked key, and only one the observation space does not have.
+
+When a model with a spec resolves against published tags, it skips a key marked `x-` or `ext.` wherever it stands, the top level, `action`, a `split` and a custom encoding included. Unknown bare fields still fail, and an unknown leaf kind is ignored with an advisory unless the model's spec asks for its role, which then fails resolution. A `frame`, `reference`, or `provenance` value outside its vocabulary, and a state `encoding` naming no recognized encoding, parse and round-trip but fail at resolve; unrecognized entries in an encoding list are skipped when another entry is recognized.
 
 ## Example
 

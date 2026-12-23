@@ -1,7 +1,7 @@
 //! Run a binding's plans on host values: the observation and action [`Value`] trees, Gym
 //! spaces, the JPEG codec and the host-language holes.
 //!
-//! The binder ([`rlmesh_session_core::spec::role`]) decides and converts; this module reads each
+//! The binder ([`crate::role`]) decides and converts; this module reads each
 //! plan's sources out of the raw observation and places what comes back into the payload tree.
 //! Custom inputs are host-language holes: provide a [`CustomTransform`] to fill them, or use
 //! [`NoCustoms`] when the specs are fully declarative.
@@ -14,7 +14,7 @@ pub(crate) mod value;
 
 use std::collections::BTreeMap;
 
-use rlmesh_session_core::spec::apply::Tensor as Array;
+use rlmesh_protocol::spec::apply::Tensor as Array;
 use rlmesh_spaces::{DType, Tensor};
 
 pub use crate::error::ApplyError;
@@ -98,16 +98,40 @@ pub fn transform_action(
     Ok(value::tensor_from_f32(vec![env.len() as i64], &env))
 }
 
-pub(crate) fn from_core(error: rlmesh_session_core::spec::apply::ApplyError) -> ApplyError {
+pub(crate) fn from_core(error: rlmesh_protocol::spec::apply::ApplyError) -> ApplyError {
     ApplyError::new(error.0)
 }
 
-pub(crate) fn to_core(error: ApplyError) -> rlmesh_session_core::spec::apply::ApplyError {
-    rlmesh_session_core::spec::apply::ApplyError(error.message)
+pub(crate) fn to_core(error: ApplyError) -> rlmesh_protocol::spec::apply::ApplyError {
+    rlmesh_protocol::spec::apply::ApplyError(error.message)
 }
 
 pub(crate) fn from_array(array: Array) -> Result<Tensor, ApplyError> {
     let dtype = DType::try_from(array.dtype.code() as i32).map_err(ApplyError::new)?;
     let shape = array.shape.iter().map(|&d| i64::from(d)).collect();
     Tensor::from_vec(array.data, shape, dtype).map_err(|err| ApplyError::new(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{NoCustoms, SkipCustoms, Value, obs};
+    use crate::path::NodePath;
+    use crate::plans::{CustomPlan, ObsPlan};
+
+    #[test]
+    fn no_customs_refuses_a_custom_input_and_skip_customs_leaves_it_out() {
+        let placement = NodePath::root().push_key("extra");
+        let plans = [ObsPlan::Custom(CustomPlan {
+            placement_key: placement.to_string(),
+            placement,
+            transform: "host:extra".to_owned(),
+        })];
+        let raw = BTreeMap::new();
+        let err = obs::transform_obs(&plans, &raw, &NoCustoms, None).unwrap_err();
+        assert!(err.message.contains("custom input 'extra'"), "{err:?}");
+        let payload = obs::transform_obs(&plans, &raw, &SkipCustoms, None).expect("skips");
+        assert_eq!(payload, Value::Map(BTreeMap::new()));
+    }
 }

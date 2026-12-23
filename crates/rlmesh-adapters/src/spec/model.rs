@@ -10,6 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::action::Action;
 use super::leaf_codec::leaf_codec;
+use super::parse;
+use crate::path::NodePath;
 
 pub use custom::Custom;
 pub use image::{CHANNEL_ORDERS, CROP_MODES, Image, Normalize, StackPad};
@@ -51,8 +53,9 @@ impl<'de, N: TreeNode> Visitor<'de> for NodeVisitor<N> {
 
     fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<N, A::Error> {
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element::<N>()? {
-            items.push(item);
+        while let Some(item) = seq.next_element::<serde_json::Value>()? {
+            let step = format!("[{}]", items.len());
+            items.push(child(step, item)?);
         }
         Ok(N::from_shape(NodeShape::Tuple(items)))
     }
@@ -75,11 +78,15 @@ impl<'de, N: TreeNode> Visitor<'de> for NodeVisitor<N> {
         }
         let mut children: BTreeMap<String, N> = BTreeMap::new();
         for (key, value) in buffered {
-            let child = N::deserialize(value).map_err(serde::de::Error::custom)?;
-            children.insert(key, child);
+            let node = child(parse::key(&key), value)?;
+            children.insert(key, node);
         }
         Ok(N::from_shape(NodeShape::Dict(children)))
     }
+}
+
+fn child<N: TreeNode, E: serde::de::Error>(step: String, node: serde_json::Value) -> Result<N, E> {
+    N::deserialize(node).map_err(|error| E::custom(parse::under(step, error)))
 }
 
 /// One input *leaf* expected by a model, tagged by the kind of payload it is.
@@ -107,9 +114,7 @@ pub enum ModelLeaf {
 
 leaf_codec! {
     leaf: ModelLeaf,
-    known: ModelLeafKnown,
     known_ref: ModelLeafKnownRef,
-    vocab: MODEL_LEAF_TYPES = "The leaf-vocabulary `type` discriminants that mark a JSON object as a known\n[`ModelLeaf`] variant; any other string `type` is an `Unknown` leaf.",
     missing_type_msg: "a model input leaf needs a string \"type\"",
     lift_role: no,
     variants: {
@@ -136,6 +141,59 @@ pub enum InputNode {
     Leaf(ModelLeaf),
     Dict(BTreeMap<String, InputNode>),
     Tuple(Vec<InputNode>),
+}
+
+impl From<ModelLeaf> for InputNode {
+    fn from(leaf: ModelLeaf) -> Self {
+        InputNode::Leaf(leaf)
+    }
+}
+
+macro_rules! model_leaf_from {
+    ($($input:ident),+ $(,)?) => {$(
+        impl From<$input> for ModelLeaf {
+            fn from(input: $input) -> Self {
+                ModelLeaf::$input(input)
+            }
+        }
+
+        impl From<$input> for InputNode {
+            fn from(input: $input) -> Self {
+                InputNode::Leaf(ModelLeaf::$input(input))
+            }
+        }
+    )+};
+}
+
+model_leaf_from!(Image, State, Text, Custom);
+
+impl InputNode {
+    /// Every leaf with its placement, in document order: dict keys sorted, tuple entries by
+    /// position.
+    pub fn leaves(&self) -> Vec<(NodePath, &ModelLeaf)> {
+        fn walk<'a>(
+            node: &'a InputNode,
+            placement: NodePath,
+            out: &mut Vec<(NodePath, &'a ModelLeaf)>,
+        ) {
+            match node {
+                InputNode::Leaf(leaf) => out.push((placement, leaf)),
+                InputNode::Dict(map) => {
+                    for (key, child) in map {
+                        walk(child, placement.push_key(key.clone()), out);
+                    }
+                }
+                InputNode::Tuple(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        walk(item, placement.push_index(index), out);
+                    }
+                }
+            }
+        }
+        let mut leaves = Vec::new();
+        walk(self, NodePath::root(), &mut leaves);
+        leaves
+    }
 }
 
 impl TreeNode for InputNode {
@@ -184,6 +242,18 @@ pub struct ModelSpec {
     /// How the model paces its actions (see [`Timing`]).
     #[serde(default, skip_serializing_if = "Timing::is_unset")]
     pub timing: Timing,
+}
+
+impl ModelSpec {
+    /// A spec of `input` and `output` that allows no projection and declares no timing.
+    pub fn new(input: impl Into<InputNode>, output: Action) -> Self {
+        Self {
+            input: input.into(),
+            output,
+            allow: Vec::new(),
+            timing: Timing::default(),
+        }
+    }
 }
 
 /// How a model paces its actions. `execution` is how many actions of each predicted chunk

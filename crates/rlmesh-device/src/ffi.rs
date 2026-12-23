@@ -2,13 +2,11 @@
 
 use core::ffi::c_int;
 
-use rlmesh_session_core::crypto::{Rng, RngError};
+use rlmesh_protocol::crypto::{Rng, RngError};
 
 use crate::timing::{self, TimingError};
 
-mod provision;
 mod robot;
-pub use provision::*;
 pub use robot::*;
 
 /// Success.
@@ -24,7 +22,7 @@ pub const RLMESH_DEVICE_ERR_CRYPTO: c_int = -3;
 pub const RLMESH_DEVICE_ERR_CONFIG: c_int = -4;
 /// Not running yet, or the stream's key hasn't arrived: nothing was sent.
 pub const RLMESH_DEVICE_ERR_NOT_READY: c_int = -5;
-/// A value not in its part's dense layout.
+/// A value not in its part's packed layout.
 pub const RLMESH_DEVICE_ERR_INVALID: c_int = -6;
 /// `RLMESH_DEVICE_ERR_NO_MEMORY`.
 pub const RLMESH_DEVICE_ERR_NO_MEMORY: c_int = -7;
@@ -49,7 +47,6 @@ pub extern "C" fn rlmesh_device_version() -> u32 {
 pub struct RlmeshDeviceTiming {
     pub handshake_start_us: u32,
     pub handshake_finish_us: u32,
-    pub state_verify_us: u32,
     pub chunk_open_sign_us: u32,
     pub chunk_open_seal_us: u32,
     pub sample_seal_sign_us: u32,
@@ -92,7 +89,6 @@ pub unsafe extern "C" fn rlmesh_device_timing(
                 out.write(RlmeshDeviceTiming {
                     handshake_start_us: t.handshake_start_us,
                     handshake_finish_us: t.handshake_finish_us,
-                    state_verify_us: t.state_verify_us,
                     chunk_open_sign_us: t.chunk_open_sign_us,
                     chunk_open_seal_us: t.chunk_open_seal_us,
                     sample_seal_sign_us: t.sample_seal_sign_us,

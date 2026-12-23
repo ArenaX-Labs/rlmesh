@@ -12,7 +12,7 @@ pub use serve::{ServeCommand, check_serve_command, parse_serve_command, shell_wo
 
 use std::collections::BTreeMap;
 
-use rlmesh_proto::{Edition, PROTOCOL_GENERATION};
+use rlmesh::binding::{Edition, PROTOCOL_GENERATION};
 use rlmesh_session::wire::version::{WIRE_REVISION, wire_revision_name};
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,24 @@ impl CheckReport {
     /// Whether nothing failed (warnings and unchecked items do not block a push).
     pub fn ok(&self) -> bool {
         self.failed.is_empty()
+    }
+
+    /// The report with every address key, and every other secret the session layer makes, left
+    /// out of its messages ([`rlmesh_session::address::redact_text`]): a command or an `ENV` an
+    /// image bakes may carry an invite.
+    pub fn redacted(&self) -> CheckReport {
+        let clean = |messages: &[String]| -> Vec<String> {
+            messages
+                .iter()
+                .map(|m| rlmesh_session::address::redact_text(m))
+                .collect()
+        };
+        CheckReport {
+            failed: clean(&self.failed),
+            warnings: clean(&self.warnings),
+            not_checked: clean(&self.not_checked),
+            passed: clean(&self.passed),
+        }
     }
 
     /// Append another report's findings, bucket by bucket.
@@ -524,7 +542,7 @@ pub fn check_editions(runtime: &DescribeRuntime, target: &EditionTarget) -> Chec
              runs it on those values, and one built before them refuses an edition it does not \
              know{}",
             target.editions.as_deref().unwrap_or_default(),
-            rlmesh_proto::renamed_edition_hint(edition)
+            rlmesh::binding::renamed_edition_hint(edition)
                 .map(|hint| format!(" ({hint})"))
                 .unwrap_or_default(),
         )),

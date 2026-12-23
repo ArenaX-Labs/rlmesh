@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::RunHooks;
 use crate::{Error, Result};
 
-pub(crate) const MAX_EXECUTION_HORIZON: u32 = 1024;
+pub(crate) const MAX_EXECUTION_HORIZON: u32 = rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY;
 
 /// Options for [`run`](crate::run) and [`Model::run`](crate::Model::run).
 #[derive(Default)]
@@ -31,17 +31,22 @@ pub struct RunOptions<'h> {
     pub close_env: bool,
     /// Override the model's `trust_entrypoints` for this run.
     pub trust_entrypoints: Option<bool>,
-    /// Actions of each predicted chunk executed before re-planning
-    /// (1..=1024). `None`: the model's own, the one its `load()` chose, else
-    /// its spec's `timing.execution`, else 1.
-    pub execution_horizon: Option<u32>,
-    /// Native-loop async inference: predict the next chunk while this many
-    /// replay frames remain (0 = off; at most `u32::MAX`).
-    pub prefetch_lead: u64,
+    /// Who advances the run's ticks, how often the model replans and what a
+    /// chunk's latency is. `None` is [`Clock::stepped`](crate::Clock::stepped)
+    /// with no settings: the model's own cadence and no latency. A
+    /// [`Clock::Wall`](crate::Clock::Wall) is refused: a wall-clock robot runs
+    /// through [`realtime`](crate::realtime), an opt-in preview.
+    pub clock: Option<crate::Clock>,
     /// The first trial ordinal; episode `i` walks `trial_index_base + i`.
     pub trial_index_base: u64,
     /// Cancels the run.
     pub cancel: Option<crate::ext::CancelToken>,
+    /// For an env reached by address: the crypto suites the run's dial may run (`None`: as
+    /// `RLMESH_PAIR_SUITES` names, else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// For an env reached by address: dial even when every allowed suite has a post-quantum
+    /// key exchange while integrity-only payloads are accepted.
+    pub post_quantum_integrity: bool,
 }
 
 impl fmt::Debug for RunOptions<'_> {
@@ -55,9 +60,10 @@ impl fmt::Debug for RunOptions<'_> {
             .field("view", &self.view)
             .field("close_env", &self.close_env)
             .field("trust_entrypoints", &self.trust_entrypoints)
-            .field("execution_horizon", &self.execution_horizon)
-            .field("prefetch_lead", &self.prefetch_lead)
+            .field("clock", &self.clock)
             .field("trial_index_base", &self.trial_index_base)
+            .field("suites", &self.suites)
+            .field("post_quantum_integrity", &self.post_quantum_integrity)
             .field("cancel", &self.cancel)
             .finish()
     }
@@ -68,23 +74,31 @@ impl fmt::Debug for RunOptions<'_> {
 pub struct BindOptions<'h> {
     /// Close a local env (or shut a served one down) with the binding.
     pub close_env: bool,
-    /// Actions of each predicted chunk executed before re-planning
-    /// (1..=1024). `None`: the model's own, as for
-    /// [`RunOptions::execution_horizon`].
-    pub execution_horizon: Option<u32>,
+    /// Ticks between replans: the actions of each predicted chunk replayed
+    /// before the model is asked again (1..=1024). `None`: the model's own,
+    /// as for [`Stepped::replan_every`](crate::clock::Stepped::replan_every).
+    pub replan_every: Option<u32>,
     /// Observer callbacks, borrowed for the binding's life: the binding is
     /// their [`RunContext`](super::RunContext), an episode reset over
     /// before it ended counts as truncated, and `on_run_end` fires at close.
     pub hooks: Option<&'h mut dyn RunHooks>,
     /// Live viewer; the native loop refuses a set view.
     pub view: Option<crate::View>,
+    /// For an env reached by address: the crypto suites the binding's dial may run (`None`: as
+    /// `RLMESH_PAIR_SUITES` names, else classical only).
+    pub suites: Option<crate::PairSuites>,
+    /// For an env reached by address: dial even when every allowed suite has a post-quantum
+    /// key exchange while integrity-only payloads are accepted.
+    pub post_quantum_integrity: bool,
 }
 
 impl fmt::Debug for BindOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BindOptions")
             .field("close_env", &self.close_env)
-            .field("execution_horizon", &self.execution_horizon)
+            .field("replan_every", &self.replan_every)
+            .field("suites", &self.suites)
+            .field("post_quantum_integrity", &self.post_quantum_integrity)
             .field("hooks", &self.hooks.as_ref().map(|_| "<hooks>"))
             .finish()
     }
@@ -105,9 +119,10 @@ pub(crate) fn episode_budget(episodes: Option<u64>, seeds: Option<&[i64]>) -> Re
     }
 }
 
-/// Select the action execution horizon and validate it against the model's
-/// native chunk. An explicit run value wins over the checkpoint's loaded value,
-/// then the spec's timing, then 1. Bindings use this same Rust policy.
+/// Select the replan cadence and validate it against the model's native chunk. An explicit
+/// run value (`replan_every`) wins over the checkpoint's loaded `execution_horizon`, then the
+/// spec's `timing.execution`, then 1. A refusal names the setting the value came from.
+/// Bindings use this same Rust policy.
 #[doc(hidden)]
 pub fn resolve_execution_horizon(
     explicit: Option<i128>,
@@ -115,31 +130,58 @@ pub fn resolve_execution_horizon(
     timing: Option<i128>,
     native_chunk: Option<u32>,
 ) -> Result<u32> {
-    let horizon = explicit.or(loaded).or(timing).unwrap_or(1);
+    let (name, horizon) = match (explicit, loaded, timing) {
+        (Some(horizon), _, _) => ("replan_every", horizon),
+        (None, Some(horizon), _) => ("execution_horizon", horizon),
+        (None, None, Some(horizon)) => ("timing.execution", horizon),
+        (None, None, None) => return Ok(1),
+    };
     if horizon < 1 {
         return Err(Error::invalid_argument(format!(
-            "execution_horizon must be >= 1, got {horizon}"
+            "{name} must be >= 1, got {horizon}"
         )));
     }
     if horizon > i128::from(MAX_EXECUTION_HORIZON) {
         return Err(Error::invalid_argument(format!(
-            "execution_horizon must be <= {MAX_EXECUTION_HORIZON}, got {horizon}"
+            "{name} must be <= {MAX_EXECUTION_HORIZON}, got {horizon}"
         )));
     }
     let horizon = horizon as u32;
     if let Some(chunk) = native_chunk
         && horizon > chunk
     {
+        let fix = match name {
+            "replan_every" => format!("give replan_every={chunk} or fewer"),
+            _ => format!(
+                "lower the model's {name} to at most {chunk}, or give the run \
+                 Clock.stepped(replan_every=...)"
+            ),
+        };
         return Err(Error::invalid_argument(format!(
-            "execution_horizon={horizon} exceeds the model's declared native_chunk={chunk}: it \
-             cannot produce that many actions per predict. Lower the horizon to at most {chunk}."
+            "{name}={horizon} exceeds the model's declared native_chunk={chunk}: it cannot \
+             produce that many actions per predict; {fix}"
         )));
     }
     Ok(horizon)
 }
 
 pub(crate) fn check_horizon(horizon: u32, native_chunk: Option<u32>) -> Result<()> {
-    resolve_execution_horizon(Some(horizon.into()), None, None, native_chunk).map(|_| ())
+    rlmesh_protocol::chunk_schedule::ChunkSchedule::new(horizon, 0, 1, native_chunk)
+        .map(|_| ())
+        .map_err(|err| Error::invalid_argument(err.to_string()))
+}
+
+/// `max_episode_seconds` as an [`RunOptions::max_episode`]: infinity is no limit, and NaN or a
+/// negative number is refused. Zero is left to the run, which refuses it.
+#[doc(hidden)]
+pub fn max_episode_from_secs(seconds: f64) -> Result<Duration> {
+    if seconds.is_nan() || seconds < 0.0 {
+        return Err(Error::invalid_argument(format!(
+            "max_episode_seconds must be > 0, got {}",
+            crate::value::repr::py_float(seconds)
+        )));
+    }
+    Ok(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
 }
 
 pub(crate) struct Caps {
@@ -175,15 +217,6 @@ pub(crate) fn check_caps(
         max_episode_seconds: max_episode
             .filter(|cap| *cap != Duration::MAX)
             .map(|cap| cap.as_secs_f64()),
-    })
-}
-
-pub(crate) fn check_prefetch(prefetch_lead: u64) -> Result<u32> {
-    u32::try_from(prefetch_lead).map_err(|_| {
-        Error::invalid_argument(format!(
-            "prefetch_lead must be <= {}, got {prefetch_lead}",
-            u32::MAX
-        ))
     })
 }
 

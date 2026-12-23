@@ -11,15 +11,13 @@ use crate::lifecycle::ShutdownTrigger;
 
 use super::{Env, VectorEnv, signals};
 use crate::adapters::EnvTags;
+use crate::lockstep::EnvBinding;
 use crate::specs::EnvContract;
 use crate::{Error, Result, ServeOptions};
 
 mod build;
 mod runner;
 mod wrappers;
-
-#[cfg(test)]
-mod cancellation_tests;
 
 use runner::{BackgroundCancel, CancelProbe, cleanup_ready, run};
 pub(crate) use wrappers::Tagged;
@@ -83,48 +81,46 @@ enum Served {
     Vector(Box<dyn VectorEnv + Send>),
 }
 
-enum Listener {
-    Lockstep(Box<crate::lockstep::LockstepBinding>),
+/// The MCAP file the lockstep tee records an env's steps into, when set.
+pub(crate) const RECORD_VAR: &str = "RLMESH_LOCKSTEP_RECORD";
+
+pub(crate) fn recording() -> bool {
+    std::env::var_os(RECORD_VAR).is_some_and(|path| !path.is_empty())
 }
 
-impl Listener {
-    fn bind(
-        address: &str,
-        runtime: &tokio::runtime::Runtime,
-        contract: &crate::EnvContract,
-    ) -> Result<(Self, String)> {
-        if !crate::address::is_v2(address) {
-            return Err(crate::address::refusal(address));
-        }
-        crate::lockstep::check(contract.to_wire()?)
-            .map_err(|err| Error::invalid_argument(err.to_string()))?;
-        let binding = std::thread::scope(|scope| {
-            scope
-                .spawn(|| runtime.block_on(crate::lockstep::bind(address)))
-                .join()
-        })
-        .map_err(|_| Error::Internal("binding the lockstep env panicked".into()))?
-        .map_err(|err| match err {
-            crate::lockstep::GymError::Config(why) => Error::invalid_argument(why),
-            other => Error::Connection(other.to_string()),
-        })?;
-        let bound = binding.address();
-        Ok((Self::Lockstep(Box::new(binding)), bound))
+fn bind(
+    address: &str,
+    runtime: &tokio::runtime::Runtime,
+    contract: &crate::EnvContract,
+    serve: &crate::ServeOptions,
+) -> Result<EnvBinding> {
+    if !crate::address::is_v2(address) {
+        return Err(crate::address::refusal(address));
     }
-
-    fn release(self, runtime: &tokio::runtime::Runtime) {
-        match self {
-            Self::Lockstep(binding) => std::thread::scope(|scope| {
-                scope.spawn(|| runtime.block_on(binding.close()));
-            }),
-        }
-    }
+    crate::lockstep::check(contract.to_wire()?)
+        .map_err(|err| Error::invalid_argument(err.to_string()))?;
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                runtime.block_on(crate::lockstep::pair::bind_env_with(
+                    address,
+                    recording(),
+                    serve,
+                ))
+            })
+            .join()
+    })
+    .map_err(|_| Error::Internal("binding the env panicked".into()))?
+    .map_err(|err| match err {
+        crate::lockstep::GymError::Config(why) => Error::invalid_argument(why),
+        other => Error::Connection(other.to_string()),
+    })
 }
 
 struct Resources {
     served: Served,
     runtime: tokio::runtime::Runtime,
-    listener: Listener,
+    binding: EnvBinding,
     workflow_edition: String,
     close_timeout: Duration,
     close_env_on_shutdown: bool,
@@ -136,6 +132,8 @@ enum State {
     Starting,
     Foreground,
     Background(Arc<Drain>),
+    /// Told to stop, and its env not closed yet.
+    Stopping,
     Stopped,
 }
 
@@ -144,6 +142,7 @@ struct Shared {
     address: String,
     contract: EnvContract,
     binding_description: Mutex<Option<String>>,
+    pair_suites: Option<rlmesh_session::crypto::Suites>,
     shutdown: ShutdownTrigger,
     background_cancel: Mutex<std::sync::Weak<CancelProbe>>,
     state: Mutex<State>,
@@ -246,7 +245,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub(crate) fn in_async_context() -> bool {
-    crate::run::drive::in_async_context()
+    crate::drive::in_async_context()
 }
 
 pub(crate) fn refuse_in_async_context(call: &str) -> Result<()> {
@@ -264,6 +263,10 @@ impl EnvServer {
         &self.shared.address
     }
 
+    pub(crate) fn in_own_callback(&self) -> bool {
+        IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id
+    }
+
     /// The contract this endpoint serves.
     pub fn env_contract(&self) -> &EnvContract {
         &self.shared.contract
@@ -271,6 +274,8 @@ impl EnvServer {
 
     /// Serve in the foreground until the server stops: lane 0 (or the vector
     /// env) runs on this thread, every other lane on its own. SIGINT stops the
+    /// server, and this returns the cancellation class after the drain and
+    /// close. SIGTERM stops it and this returns `Ok`.
     pub fn serve(&self) -> Result<()> {
         refuse_in_async_context("serve")?;
         let resources = self.take_resources("serve", State::Foreground)?;
@@ -295,7 +300,7 @@ impl EnvServer {
         &self,
         subscription: Option<crate::ext::CancelSubscription>,
     ) -> Result<()> {
-        let _drain = crate::run::drive::run_sync(self.shared.drain.lock());
+        let _drain = crate::drive::run_sync(self.shared.drain.lock());
         let handle = self.spawn_background("start", State::Starting, subscription)?;
         *lock(&self.shared.state) =
             State::Background(Drain::new(handle, false, self.shared.done.clone()));
@@ -309,33 +314,10 @@ impl EnvServer {
         next: State,
         subscription: Option<crate::ext::CancelSubscription>,
     ) -> Result<JoinHandle<Result<()>>> {
-        self.spawn_background_with_watcher(action, next, subscription, BackgroundCancel::start)
-    }
-
-    fn spawn_background_with_watcher(
-        &self,
-        action: &str,
-        next: State,
-        subscription: Option<crate::ext::CancelSubscription>,
-        start_watcher: impl FnOnce(
-            crate::ext::CancelSubscription,
-            ShutdownTrigger,
-        ) -> Result<BackgroundCancel>,
-    ) -> Result<JoinHandle<Result<()>>> {
         let resources = self.take_resources(action, next)?;
-        let watcher = match subscription
-            .map(|subscription| start_watcher(subscription, self.shared.shutdown.clone()))
-            .transpose()
-        {
-            Ok(watcher) => watcher,
-            Err(error) => {
-                self.shared.shutdown.trigger("watcher startup failed");
-                self.set_stopped();
-                let _ = cleanup_ready(*resources, &self.shared);
-                self.shared.done.send_replace(true);
-                return Err(error);
-            }
-        };
+        let watcher = subscription.map(|subscription| {
+            BackgroundCancel::start(subscription, self.shared.shutdown.clone())
+        });
         if let Some(watcher) = &watcher {
             *lock(&self.shared.background_cancel) = Arc::downgrade(&watcher.probe);
         }
@@ -351,6 +333,7 @@ impl EnvServer {
 
     /// Wait for a started server to stop: `Ok(false)` when `timeout` passes
     /// first, `Ok(true)` once it has stopped. The call that observes the stop
+    /// returns the serve error, once. `timeout` may be zero.
     pub fn wait(&self, timeout: Option<Duration>) -> Result<bool> {
         self.wait_outcome(timeout)?
             .transpose()
@@ -379,18 +362,20 @@ impl EnvServer {
     }
 
     fn poll_wait(&self) -> Result<Option<Result<()>>> {
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
-            return Ok(if matches!(*lock(&self.shared.state), State::Stopped) {
-                Some(Ok(()))
-            } else {
-                None
-            });
+        if self.in_own_callback() {
+            return Ok(
+                if matches!(*lock(&self.shared.state), State::Stopping | State::Stopped) {
+                    Some(Ok(()))
+                } else {
+                    None
+                },
+            );
         }
         let drain = {
             let state = lock(&self.shared.state);
             match &*state {
                 State::Background(drain) => Arc::clone(drain),
-                State::Starting => return Ok(None),
+                State::Starting | State::Stopping => return Ok(None),
                 State::Stopped => match lock(&self.shared.detached).clone() {
                     Some(drain) => drain,
                     None => return Ok(Some(Ok(()))),
@@ -408,7 +393,7 @@ impl EnvServer {
         if !drain.finished() {
             return Ok(None);
         }
-        crate::run::drive::run_sync(drain.wait());
+        crate::drive::run_sync(drain.wait());
         let mut state = lock(&self.shared.state);
         if matches!(*state, State::Background(_)) {
             *state = State::Stopped;
@@ -421,19 +406,20 @@ impl EnvServer {
     /// `close_env_on_shutdown`), or trigger the drain and join a started one,
     /// returning its serve error unless a `wait()` already returned it. Called
     /// from one of this server's own env callbacks, it only triggers the drain.
+    /// Either way the env finishes the reset or step it is in and gets no other.
     pub fn shutdown(&self) -> Result<()> {
         refuse_in_async_context("shutdown")?;
         self.shared.trigger_shutdown("local shutdown");
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if self.in_own_callback() {
             let mut state = lock(&self.shared.state);
             if matches!(*state, State::Foreground) {
-                *state = State::Stopped;
+                *state = State::Stopping;
             }
             return Ok(());
         }
         let drain = self.begin_shutdown();
         if let Some(drain) = drain {
-            crate::run::drive::run_sync(drain.wait());
+            crate::drive::run_sync(drain.wait());
             drain.result(false)
         } else {
             Ok(())
@@ -441,7 +427,7 @@ impl EnvServer {
     }
 
     fn begin_shutdown(&self) -> Option<Arc<Drain>> {
-        let _transition = crate::run::drive::run_sync(self.shared.drain.lock());
+        let _transition = crate::drive::run_sync(self.shared.drain.lock());
         let mut state = lock(&self.shared.state);
         let previous = std::mem::replace(&mut *state, State::Stopped);
         let drain = match previous {
@@ -459,7 +445,10 @@ impl EnvServer {
                     .clone()
                     .filter(|drain| !drain.serve_owned.load(Ordering::Acquire));
             }
-            State::Foreground | State::Starting => return None,
+            State::Foreground | State::Starting | State::Stopping => {
+                *state = State::Stopping;
+                return None;
+            }
         };
         *lock(&self.shared.detached) = drain.clone();
         drain
@@ -467,6 +456,8 @@ impl EnvServer {
 
     /// The async twin of [`serve`](Self::serve): every lane, lane 0 included,
     /// runs on library threads and no signal handler is installed; resolves
+    /// when the server stops, with its serve error if any. Dropping it
+    /// stops the server, and the drain and close finish detached.
     pub async fn serve_async(&self) -> Result<()> {
         let drain = {
             let _transition = self.shared.drain.lock().await;
@@ -516,7 +507,7 @@ impl EnvServer {
     /// drain it triggered to finish detached.
     pub async fn shutdown_async(&self) -> Result<()> {
         self.shared.trigger_shutdown("local shutdown");
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if self.in_own_callback() {
             return Ok(());
         }
         // No transition lock is held across a suspension, so a synchronous observer can join an unpolled future.
@@ -556,7 +547,7 @@ impl EnvServer {
     }
 
     pub(crate) fn join_abandoned(&self) {
-        if IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if self.in_own_callback() {
             return;
         }
         let threads = std::mem::take(&mut *lock(&self.shared.abandoned));
@@ -569,6 +560,7 @@ impl EnvServer {
 
     fn set_stopped(&self) {
         *lock(&self.shared.state) = State::Stopped;
+        self.shared.done.send_replace(true);
     }
 }
 
@@ -603,7 +595,7 @@ impl Drop for EnvServer {
         self.shared.trigger_shutdown("drop");
         let previous = std::mem::replace(&mut *lock(&self.shared.state), State::Stopped);
         let detached = lock(&self.shared.detached).take();
-        if in_async_context() || IN_CALLBACK.with(std::cell::Cell::get) == self.shared.id {
+        if in_async_context() || self.in_own_callback() {
             // Never join a callback's own drain, and never block an executor.
             if let State::Ready(resources) = previous {
                 let shared = Arc::clone(&self.shared);
@@ -616,13 +608,13 @@ impl Drop for EnvServer {
         let _ = match previous {
             State::Ready(resources) => cleanup_ready(*resources, &self.shared),
             State::Background(drain) => {
-                crate::run::drive::run_sync(drain.wait());
+                crate::drive::run_sync(drain.wait());
                 Ok(())
             }
             _ => Ok(()),
         };
         if let Some(drain) = detached {
-            crate::run::drive::run_sync(drain.wait());
+            crate::drive::run_sync(drain.wait());
         }
     }
 }
@@ -661,3 +653,6 @@ fn join(handle: JoinHandle<Result<()>>) -> Result<()> {
         ))
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,36 +1,50 @@
 //! Plumbing for the in-repo bindings (the Python extension and the C ABI).
 
-/// Legacy DLPack capsules are Python protocol plumbing, not a native API.
+/// DLPack's legacy (pre-1.0, unversioned) capsule. Python's `__dlpack__` protocol still requires it
+/// for a consumer that passes no `max_version`; the native tensor API is the versioned form.
 pub mod dlpack {
     pub use crate::dlpack::{DLManagedTensor, export_legacy, import_legacy};
 }
 
 pub mod env;
+pub mod lock {
+    pub use crate::lock::lend;
+}
 pub mod model;
 pub mod spaces;
 
 /// Shared action pacing selection and validation for language bindings.
-pub use crate::run::resolve_execution_horizon;
+pub use crate::run::{
+    CadenceDecl, EnvChunk, Replan, max_episode_from_secs, replan_cadence, resolve_execution_horizon,
+};
 
-/// The async-trait macro the binding seams (`ModelHandler`, the legacy env
+/// The async-trait macro the binding seams (`ModelHandler`, the wire-level env
 /// traits) are written with.
 pub use async_trait::async_trait;
 
+/// The build's wire identity and the host-supplied handshake `PeerInfo`
+/// override, for a non-Rust host (the C ABI) that describes itself.
+pub use crate::editions::{
+    CURRENT_WORKFLOW_EDITION, Edition, EditionDefaults, UnknownEdition,
+    defaults as edition_defaults, renamed_edition_hint,
+};
 pub use crate::editions::{
     described_driver_defaults, resolve_workflow_edition, validate_workflow_edition,
 };
-/// The build's wire identity and the host-supplied handshake `PeerInfo`
-/// override, for a non-Rust host (the C ABI) that describes itself.
-pub use rlmesh_proto::{
-    CURRENT_WORKFLOW_EDITION, PROTOCOL_GENERATION, PeerInfoOverride, peer_info_override,
-    update_peer_info_override,
-};
+pub use crate::peer_info::{PeerInfoOverride, peer_info_override, set_peer_info_override};
+pub use rlmesh_session::wire::version::PROTOCOL_GENERATION;
 
 /// The readiness signal: the serving hook a binding prints its line from,
 /// and the `RLMESH_READY_FILE` a launcher waits on.
 pub use crate::ready::{Announce, READY_FILE_ENV, Ready, ready_file_from_env, set_ready_hook};
 
 use crate::{Error, Metadata, Result, Tensor, Value};
+
+/// Takes the message of an advisory.
+pub type AdvisoryHook = Box<dyn Fn(&str) + Send + Sync>;
+/// Called with each advisory as a model in this process is fitted to an env, for a run or a serve: a
+/// binding sets it, once, to show them before the first step.
+pub static ADVISORY_HOOK: std::sync::OnceLock<AdvisoryHook> = std::sync::OnceLock::new();
 
 /// The shared [`crate::spaces::SpaceSpec`] for a wire spec.
 pub fn space_spec_from_wire(spec: rlmesh_spaces::SpaceSpec) -> crate::spaces::SpaceSpec {
@@ -40,6 +54,19 @@ pub fn space_spec_from_wire(spec: rlmesh_spaces::SpaceSpec) -> crate::spaces::Sp
 /// The wire spec behind a shared [`crate::spaces::SpaceSpec`].
 pub fn space_spec_wire(spec: &crate::spaces::SpaceSpec) -> &rlmesh_spaces::SpaceSpec {
     spec.wire()
+}
+
+/// The children of a Tuple space, in order; none for a space of another kind.
+pub fn tuple_spaces(spec: &crate::spaces::SpaceSpec) -> Vec<crate::spaces::SpaceSpec> {
+    match &spec.wire().spec {
+        Some(rlmesh_spaces::spaces::SpaceKind::Tuple(tuple)) => tuple
+            .spaces
+            .iter()
+            .cloned()
+            .map(crate::spaces::SpaceSpec::from_wire)
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The shared [`Tensor`] for a core tensor; refuses an unspecified dtype.
@@ -67,19 +94,17 @@ pub fn box_elementwise(
     crate::spaces::Box::from_spec(spec)
 }
 
-/// Draw a wire value for binding plumbing. Shared C values instead use
-/// [`crate::spaces::Space::sample`], which restores Dict declaration order.
-pub fn space_sample_wire(space: &crate::spaces::Space) -> Result<rlmesh_spaces::SpaceValue> {
-    space.sample_wire()
-}
-
-/// Strict wire membership for binding plumbing. Shared C values instead use
-/// [`crate::spaces::Space::contains`] and its broader facade Value acceptance.
-pub fn space_contains_wire(
-    space: &crate::spaces::Space,
-    value: &rlmesh_spaces::SpaceValue,
-) -> bool {
-    rlmesh_spaces::contains(space.spec().wire(), value).is_ok()
+/// A uniform Box from a host whose integers can be wider than 64 bits (the
+/// Python binding): `Err(value)` is an integer that fits neither `i64` nor
+/// `u64`, given as its nearest float, and is never an exact integer bound.
+pub fn box_uniform(
+    low: std::result::Result<crate::spaces::Bound, f64>,
+    high: std::result::Result<crate::spaces::Bound, f64>,
+    shape: Vec<i64>,
+    options: crate::spaces::BoxOptions,
+) -> Result<crate::spaces::Box> {
+    let spec = crate::spaces::box_space::box_spec(low, high, shape, options.dtype)?;
+    crate::spaces::Box::from_spec(spec)
 }
 
 /// The shared [`Value`] for a wire value of the space `spec` (SPC-10).
@@ -98,6 +123,8 @@ pub fn value_to_space(
     crate::value::space_codec::value_to_space(spec, value)
 }
 
+pub use crate::value::place::{Edge, Fit, Place, range};
+
 /// A [`Metadata`] encoded for the wire.
 pub fn metadata_to_wire(map: &Metadata) -> Result<rlmesh_spaces::MetaMap> {
     crate::value::meta_codec::metadata_to_wire(map)
@@ -108,25 +135,21 @@ pub fn metadata_from_wire(map: rlmesh_spaces::MetaMap) -> Metadata {
     crate::value::meta_codec::metadata_from_wire(map)
 }
 
-/// One [`Value`] encoded for the wire.
-pub fn meta_value_to_wire(value: &Value) -> Result<rlmesh_spaces::MetaValue> {
-    crate::value::meta_codec::value_to_wire(value)
+/// A JSON document as a [`Value`].
+pub fn json_to_value(json: serde_json::Value) -> Value {
+    crate::specs::json_to_value(json)
 }
 
-/// One wire value decoded as a [`Value`].
-pub fn meta_value_from_wire(value: rlmesh_spaces::MetaValue) -> Value {
-    crate::value::meta_codec::value_from_wire(value)
-}
-
-/// The reserved reset-option key a reset's `trial_index` travels under.
-pub use crate::run::runtime::TRIAL_INDEX_OPTION;
+/// The reserved reset-option key a reset's `trial_index` travels under, and
+/// the per-episode reset seed derived from a base seed.
+pub use crate::run::runtime::{TRIAL_INDEX_OPTION, episode_seed};
 
 /// The runtime driver's observer seam, its report and telemetry, and the
 /// driver's cancellation token: the bindings' native-loop plumbing.
 pub use crate::run::runtime::{
     ActionReceivedEvent, EpisodeCompletedEvent, EpisodeStartedEvent, HookError, NoopRuntimeHooks,
-    ObservationEmittedEvent, RunDirective, RuntimeHooks, RuntimeReport, SessionStartedEvent,
-    StepCompletedEvent, telemetry,
+    ObservationEmittedEvent, RuntimeHooks, RuntimeReport, SessionStartedEvent, StepCompletedEvent,
+    telemetry,
 };
 pub use tokio_util::sync::CancellationToken;
 
@@ -137,18 +160,11 @@ pub mod report {
     pub use crate::run::report::*;
 }
 
-/// Evaluation plans: a request compiled into local workloads, driven by `eval run`.
-pub mod plan {
-    pub use crate::run::plan::*;
-}
-
 /// Many routes against one model in one process: a start barrier, env
 /// connect retry, and a verdict per route. Drives Python's
 /// `Model.run_routes` and `RunResult.merge`.
 pub mod routes {
-    pub use crate::run::routes::{
-        Route, in_route, merge_results, run_routes, run_routes_async, run_routes_prepared,
-    };
+    pub use crate::run::routes::{Route, in_route, merge_results, run_routes, run_routes_prepared};
 }
 
 /// The per-episode artifact tree (`episodes/epNNNNNN/`, the managed
@@ -159,83 +175,11 @@ pub mod artifacts {
     pub use crate::recorder::artifacts::*;
 }
 
-/// `rlmesh doctor` and `rlmesh bench`: checks and benchmarks on one machine,
-/// against a served env or model, reporting in the
-/// `probe-report.json` shape. Drives the CLI.
-pub mod doctor {
-    pub use crate::doctor::*;
-}
-
-/// The managed platform's profile store, session refresh and sign-in
-/// discovery behind [`crate::managed::Client`], for the CLI that signs in,
-/// lists and edits profiles. One store serves both, so `rlmesh login`
-/// signs in the library too.
-#[cfg(feature = "managed")]
-pub mod managed {
-    pub use crate::managed::http::{expect_json, get_json, http_client, require_trusted_endpoint};
-    pub use crate::managed::session::{
-        Refresh, Session, ensure_fresh_session, switch_organization,
-    };
-    pub use crate::managed::settings::Settings;
-    pub use crate::managed::sign_in::{
-        SignInEndpoints, TokenDenial, TokenResponse, fetch_auth_config,
-    };
-    pub use crate::managed::store::{
-        Config, CredentialStatus, CredentialStorage, Credentials, Identity, Profile, ProfileStore,
-        ResolvedProfile,
-    };
-
-    use crate::managed::{Client, Result};
-    use std::time::SystemTime;
-
-    /// A client for the CLI: the store's `RLMESH_API_KEY` first, then the
-    /// named (or default) profile's session.
-    pub async fn connect(store: ProfileStore, profile: Option<&str>) -> Result<Client> {
-        Client::from_store(store, profile).await
-    }
-
-    /// A client on `profile`'s session, whatever `RLMESH_API_KEY` says.
-    pub async fn connect_profile(store: ProfileStore, profile: ResolvedProfile) -> Result<Client> {
-        Client::signed_in(store, profile).await
-    }
-
-    /// The bearer credential the client sends.
-    pub fn access_token(client: &Client) -> &str {
-        client.access_token()
-    }
-
-    /// When that credential lapses; `None` for an API key or an opaque token.
-    pub fn expires_at(client: &Client) -> Option<SystemTime> {
-        client.expires_at()
-    }
-}
+pub use crate::drive::{block_on_library, runtime as library_runtime};
 
 /// The runtime driver itself, for tests and custom runners.
 #[doc(hidden)]
 pub use crate::run::runtime;
-
-/// The env envelope a served env publishes (ENV-13), for the C ABI:
-pub fn env_describe_envelope(
-    contract: &crate::EnvContract,
-    qualname: Option<&str>,
-    catalog: Option<&serde_json::Value>,
-    component: &'static str,
-    language: &'static str,
-    host_runtime: serde_json::Map<String, serde_json::Value>,
-) -> Result<String> {
-    crate::env::envelope::env_envelope(
-        contract,
-        qualname,
-        catalog,
-        &crate::env::envelope::DescribingHost {
-            component,
-            language,
-            extra: host_runtime,
-        },
-        None,
-        contract.num_envs() > 1,
-    )
-}
 
 /// The shared contract for a wire contract (refuses one without spaces).
 pub fn env_contract_from_wire(wire: &rlmesh_spaces::EnvContract) -> Result<crate::EnvContract> {
@@ -256,17 +200,44 @@ pub fn foreground_sigterm_scope(
     crate::env::signals::enter_with(trigger, false)
 }
 
+/// Leaves the signals to the program while its robot loop runs: a foreground serve takes them
+/// again when it is over.
+pub fn hold_signals(held: bool) {
+    crate::env::signals::hold(held);
+}
+
+/// Stops the foreground serves as `signal` (`sigint`, `sigterm`) would: how a robot loop passes
+/// on the one it held.
+pub fn stop_serves(signal: &str) {
+    crate::env::signals::stop_serves(signal);
+}
+
+/// The signal a robot loop has to end the program for, once: one that came while the loop holds
+/// the signals and that the program does not handle.
+pub fn taken_signal() -> Option<i32> {
+    crate::env::signals::taken()
+}
+
+/// Lets a robot loop take SIGINT too, when the program's main thread is over.
+pub fn take_interrupt() {
+    crate::env::signals::take_interrupt();
+}
+
+/// Ends the process by the default action of `signal`.
+pub fn end_by_signal(signal: i32) {
+    crate::env::signals::end_by(signal);
+}
+
+/// Interrupts the system call that the living thread `ident` (a `pthread_t`) waits in.
+pub fn wake_thread(ident: u64) {
+    crate::env::signals::wake(ident);
+}
+
 /// Ends the process as an unhandled SIGINT does: the Python binding's
 /// foreground model serve on a second Ctrl-C while its stop waits on a
 /// call that will not return.
 pub fn end_by_interrupt() -> ! {
     crate::env::signals::end_by_interrupt()
-}
-
-/// PNG-encode a render frame by Python's lenient rule (ENV-5); `None` for a
-/// value that is no image.
-pub fn encode_render_frame(frame: &Value) -> Result<Option<Vec<u8>>> {
-    crate::env::batch::encode_frame(frame)
 }
 
 /// Shared canonical adapter JSON formatter for language bindings.
@@ -369,6 +340,23 @@ pub fn env_server_binding_host(
     server.binding_host(component, language, extra)
 }
 
+/// Whether this thread is inside one of `server`'s callbacks, where nothing may wait for it.
+pub fn env_server_in_callback(server: &crate::EnvServer) -> bool {
+    server.in_own_callback()
+}
+
+/// `run` with a Ctrl-C cancelling `token`, unless the program handles SIGINT itself. A second one
+/// ends the process.
+pub fn interruptible<R>(token: &crate::ext::CancelToken, run: impl FnOnce() -> R) -> R {
+    let _signals = crate::env::signals::enter_run(token.clone());
+    run()
+}
+
+/// Tells `server` to stop, and does not wait for it.
+pub fn env_server_ask_to_stop(server: &crate::EnvServer) {
+    server.shutdown_handle().trigger("local shutdown");
+}
+
 /// C free joins threads abandoned by bounded Rust shutdown, after finish().
 pub fn env_server_join_abandoned(server: &crate::EnvServer) {
     server.join_abandoned();
@@ -466,7 +454,8 @@ pub fn env_factory_native_start<F: crate::EnvFactory>(
             language: "c",
             extra: host_runtime,
         },
-    )?;
+    );
+    let server = crate::ext::or_cancelled(server, subscription.as_slice())?;
     if subscription
         .as_ref()
         .is_some_and(crate::ext::CancelSubscription::fired)
@@ -481,11 +470,6 @@ pub fn env_factory_native_start<F: crate::EnvFactory>(
 
 /// Explicit per-call cancellation for native bindings.
 pub mod calls;
-
-/// Internal driver data conversions; no transport or wire contract.
-pub mod data {
-    pub use crate::data::*;
-}
 
 /// Shared shutdown primitives for native bindings.
 pub mod lifecycle {

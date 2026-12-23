@@ -2,7 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::adapters::AdapterResolutionError;
-use crate::data::{EnvError, EnvErrorCode};
+use crate::env::error::{EnvError, EnvErrorCode};
 
 /// The result type used throughout this crate: `Result<T, `[`Error`]`>`.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -288,8 +288,10 @@ pub enum Error {
     Os(String),
     /// A transport failure (`ConnectionError`).
     Connection(String),
-    /// A connect or request deadline (`TimeoutError`).
-    Timeout(Duration),
+    /// A connect or request deadline (`TimeoutError`): the bound that ran
+    /// out and, when known, what the call was waiting for (`"the session host
+    /// at 127.0.0.1:7447"`).
+    Timeout(Duration, Option<String>),
     /// The call was cancelled (`KeyboardInterrupt`).
     Cancelled,
     /// In-process host exception transport; only bindings construct this.
@@ -385,7 +387,7 @@ impl Error {
             Self::Runtime(_) => ErrorClass::RuntimeError,
             Self::Os(_) => ErrorClass::OSError,
             Self::Connection(_) => ErrorClass::ConnectionError,
-            Self::Timeout(_) => ErrorClass::TimeoutError,
+            Self::Timeout(..) => ErrorClass::TimeoutError,
             Self::Cancelled => ErrorClass::KeyboardInterrupt,
             Self::Attached(attached) => attached.error.class(),
         }
@@ -405,13 +407,8 @@ impl Error {
     pub(crate) fn is_transient(&self) -> bool {
         match self {
             Self::Attached(attached) => attached.error.is_transient(),
-            _ => matches!(self, Self::Connection(_) | Self::Timeout(_)) || self.is_recoverable(),
+            _ => matches!(self, Self::Connection(_) | Self::Timeout(..)) || self.is_recoverable(),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_protocol(value: crate::data::ProtocolError) -> Self {
-        Self::Protocol(value.to_string())
     }
 
     pub(crate) fn from_apply(value: rlmesh_adapters::v1::ApplyError) -> Self {
@@ -430,6 +427,16 @@ pub(crate) fn dial_failure(err: Error, peer: &str, address: &str, hint: &str) ->
         Error::Connection(cause) => Error::Connection(format!(
             "could not connect to {peer} at '{address}'; {hint} ({cause})"
         )),
+        Error::Timeout(after, waited) => {
+            let peer = format!("{peer} at '{address}'; {hint}");
+            Error::Timeout(
+                after,
+                Some(match waited {
+                    Some(waited) => format!("{waited}; could not connect to {peer}"),
+                    None => peer,
+                }),
+            )
+        }
         other => other,
     }
 }
@@ -465,6 +472,17 @@ impl fmt::Display for EnvironmentError {
 
 impl std::error::Error for EnvironmentError {}
 
+impl EnvironmentError {
+    /// Whether a render that failed with this leaves only that frame missing: the env's own
+    /// failure, not a timeout, a cancellation, a closed env or a crash.
+    pub(crate) fn misses_only_the_frame(&self) -> bool {
+        !matches!(
+            self.code,
+            ErrorCode::Timeout | ErrorCode::Cancelled | ErrorCode::Closed | ErrorCode::Crashed
+        )
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -478,7 +496,13 @@ impl fmt::Display for Error {
             Self::Environment(error) => error.fmt(f),
             Self::Model(error) => error.fmt(f),
             Self::InvalidArgument(error) => error.fmt(f),
-            Self::Timeout(duration) => write!(f, "operation timed out after {duration:?}"),
+            Self::Timeout(duration, None) => write!(f, "operation timed out after {duration:?}"),
+            Self::Timeout(duration, Some(waiting)) => {
+                write!(
+                    f,
+                    "operation timed out after {duration:?} waiting for {waiting}"
+                )
+            }
             Self::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -488,16 +512,9 @@ impl std::error::Error for Error {}
 
 fn map_env_error_code(code: EnvErrorCode) -> ErrorCode {
     match code {
-        EnvErrorCode::Unspecified => ErrorCode::Unspecified,
-        EnvErrorCode::Timeout => ErrorCode::Timeout,
         EnvErrorCode::InvalidAction => ErrorCode::InvalidAction,
-        EnvErrorCode::NotReady => ErrorCode::NotReady,
-        EnvErrorCode::Busy => ErrorCode::Busy,
         EnvErrorCode::Unsupported => ErrorCode::Unsupported,
         EnvErrorCode::Internal => ErrorCode::Internal,
-        EnvErrorCode::Crashed => ErrorCode::Crashed,
-        EnvErrorCode::Cancelled => ErrorCode::Cancelled,
-        EnvErrorCode::Closed => ErrorCode::Closed,
     }
 }
 
@@ -517,36 +534,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_error_constructors_set_recoverability() {
-        assert!(!Error::model("nope").is_recoverable());
-        assert!(Error::model_recoverable("retry").is_recoverable());
-        assert!(!Error::environment("nope").is_recoverable());
-        assert!(Error::environment_recoverable("retry").is_recoverable());
-    }
-
-    #[test]
-    fn only_environment_and_model_flags_are_recoverable() {
-        assert!(!Error::Connection("reset".into()).is_recoverable());
-        assert!(!Error::Timeout(Duration::from_secs(1)).is_recoverable());
-        assert!(Error::Connection("reset".into()).is_transient());
-        assert!(Error::Timeout(Duration::from_secs(1)).is_transient());
-        assert!(!Error::Internal("boom".into()).is_transient());
-    }
-
-    #[test]
     fn unsupported_env_code_survives_the_wire_mapping() {
         let wire = EnvError::new(EnvErrorCode::Unsupported, "no render");
         let error = EnvironmentError::from_wire(wire);
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(error.code.as_str(), "UNSUPPORTED");
-    }
-
-    #[test]
-    fn protocol_failures_map_to_the_protocol_variant() {
-        let error =
-            Error::from_protocol(crate::data::ProtocolError::DecodeError("bad data".into()));
-        assert!(matches!(error, Error::Protocol(_)), "{error:?}");
-        assert_eq!(error.class(), ErrorClass::ProtocolException);
     }
 
     #[test]
@@ -573,8 +565,12 @@ mod tests {
             (Error::invalid_argument("bad seed"), "bad seed"),
             (Error::invalid_address("nope"), "invalid address: nope"),
             (
-                Error::Timeout(Duration::from_secs(5)),
+                Error::Timeout(Duration::from_secs(5), None),
                 "operation timed out after 5s",
+            ),
+            (
+                Error::Timeout(Duration::from_secs(5), Some("the session host".into())),
+                "operation timed out after 5s waiting for the session host",
             ),
             (Error::Cancelled, "cancelled"),
         ];
@@ -584,18 +580,58 @@ mod tests {
     }
 
     #[test]
-    fn class_reports_the_exact_python_class() {
-        assert_eq!(
-            Error::environment_recoverable("x").class(),
-            ErrorClass::RecoverableEnvironmentException
-        );
-        assert_eq!(
-            Error::environment("x").class(),
-            ErrorClass::EnvironmentException
-        );
-        assert_eq!(Error::server("x").class(), ErrorClass::RLMeshException);
-        assert_eq!(Error::invalid_address("x").class(), ErrorClass::ValueError);
-        assert_eq!(Error::Cancelled.class(), ErrorClass::KeyboardInterrupt);
+    fn each_error_reports_its_python_class_recoverability_and_transience() {
+        use ErrorClass as C;
+        let second = Duration::from_secs(1);
+        for (error, recoverable, transient, class) in [
+            (Error::model("nope"), false, false, C::ModelException),
+            (
+                Error::model_recoverable("retry"),
+                true,
+                true,
+                C::ModelException,
+            ),
+            (
+                Error::environment("nope"),
+                false,
+                false,
+                C::EnvironmentException,
+            ),
+            (
+                Error::environment_recoverable("retry"),
+                true,
+                true,
+                C::RecoverableEnvironmentException,
+            ),
+            (
+                Error::Connection("reset".into()),
+                false,
+                true,
+                C::ConnectionError,
+            ),
+            (Error::Timeout(second, None), false, true, C::TimeoutError),
+            (
+                Error::Internal("boom".into()),
+                false,
+                false,
+                C::RLMeshException,
+            ),
+            (
+                Error::Protocol("decode error: bad data".into()),
+                false,
+                false,
+                C::ProtocolException,
+            ),
+            (Error::server("x"), false, false, C::RLMeshException),
+            (Error::invalid_address("x"), false, false, C::ValueError),
+            (Error::Cancelled, false, false, C::KeyboardInterrupt),
+        ] {
+            assert_eq!(
+                (error.class(), error.is_recoverable(), error.is_transient()),
+                (class, recoverable, transient),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
-use super::handler::{HeldState, ModelHandler, ModelResetOptions, ModelRouteSetup, PredictFrames};
+use super::handler::{
+    HeldState, ModelHandler, ModelPreprocess, ModelResetOptions, ModelRouteSetup, PredictFrames,
+    PreprocessedBatch,
+};
 use super::predict_fn::{PredictFn, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::Result;
@@ -20,13 +23,10 @@ mod corners;
 mod predict;
 mod route;
 mod setup;
+mod staged;
 
-#[cfg(test)]
-mod fused_predict_tests;
-#[cfg(test)]
-mod fused_route_tests;
-
-pub(crate) use corners::{ShortChunkWarned, short_chunk_text};
+pub(crate) use corners::ShortChunkWarned;
+pub use corners::{chunk_length_text, short_chunk_text};
 use predict::{GroupLane, predict_grouped_fused, predict_route};
 use route::{HeldCells, RouteEntry, Routes, SpecLessHorizons, frame_history_limit};
 use setup::AdaptedRouteSetup;
@@ -98,6 +98,15 @@ impl ModelHandler for AdaptedModelHandler {
     }
 
     async fn predict_chunked(&mut self, observation: ModelObservation) -> Result<PredictFrames> {
+        if self.predict.has_preprocess() {
+            return self
+                .predict_grouped(vec![observation])
+                .await
+                .pop()
+                .unwrap_or_else(|| {
+                    Err(crate::Error::Internal("a predict went unanswered".into()))
+                });
+        }
         let entry = self.entry(&observation.route.env_id);
         let spec_less_horizon = if entry.is_none() {
             self.spec_less_horizon(&observation.route.env_id)
@@ -124,6 +133,10 @@ impl ModelHandler for AdaptedModelHandler {
         &mut self,
         observations: Vec<ModelObservation>,
     ) -> Vec<Result<PredictFrames>> {
+        if let Some(stage) = self.preprocess_stage() {
+            let preprocessed = stage.preprocess(observations).await;
+            return self.predict_preprocessed(preprocessed).await;
+        }
         if observations.len() <= 1 || !self.fuses_groups() {
             let mut results = Vec::with_capacity(observations.len());
             for observation in observations {
@@ -163,6 +176,32 @@ impl ModelHandler for AdaptedModelHandler {
 
     fn take_adapter_ns(&mut self) -> u64 {
         self.adapter_ns.swap(0, Ordering::Relaxed)
+    }
+
+    fn preprocess_stage(&self) -> Option<Arc<dyn ModelPreprocess>> {
+        self.predict.has_preprocess().then(|| {
+            Arc::new(staged::EnginePreprocess {
+                predict: Arc::clone(&self.predict),
+                routes: Arc::clone(&self.routes),
+                spec_less_horizons: Arc::clone(&self.spec_less_horizons),
+                fuses: self.fuses_groups(),
+            }) as _
+        })
+    }
+
+    async fn predict_preprocessed(
+        &mut self,
+        preprocessed: PreprocessedBatch,
+    ) -> Vec<Result<PredictFrames>> {
+        let (groups, plan) = staged::take_plan(preprocessed);
+        let predict = Arc::clone(&self.predict);
+        let adapter_ns = Arc::clone(&self.adapter_ns);
+        let short_chunk_warned = Arc::clone(&self.short_chunk_warned);
+        crate::warnings::blocking(move || {
+            staged::forward(plan, groups, &predict, &adapter_ns, &short_chunk_warned)
+        })
+        .await
+        .unwrap_or_else(|err| (0..groups).map(|_| Err(err.clone())).collect())
     }
 
     fn reset_options(&self) -> Option<Arc<dyn ModelResetOptions>> {
@@ -225,3 +264,6 @@ impl ModelHandler for AdaptedModelHandler {
         crate::warnings::blocking(move || predict.on_close()).await?
     }
 }
+
+#[cfg(test)]
+mod tests;

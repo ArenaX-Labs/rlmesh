@@ -11,7 +11,7 @@ use crate::{DType, Error, Result};
 pub struct DiscreteOptions {
     /// The first value (`0`).
     pub start: i64,
-    /// Element dtype: `Int64` (the default), `Int32` or `Uint8`.
+    /// Element dtype: any integer one, `Int64` by default.
     pub dtype: DType,
 }
 
@@ -32,9 +32,8 @@ pub struct Discrete(Space);
 space_newtype!(Discrete, Discrete);
 
 impl Discrete {
-    /// `Discrete(n, start, dtype)`. `n <= 0`, a dtype other than `Int64`,
-    /// `Int32` or `Uint8`, or a range the dtype cannot hold is the ValueError
-    /// class.
+    /// `Discrete(n, start, dtype)`. `n <= 0`, a dtype that is no integer one,
+    /// or a range the dtype cannot hold is the ValueError class.
     pub fn new(n: i64, options: DiscreteOptions) -> Result<Discrete> {
         let spec = DiscreteBuilder::new(n)
             .start(options.start)

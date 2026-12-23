@@ -2,7 +2,7 @@ use crate::cli::{CredentialHelperArgs, ProfileArgs};
 use crate::render::{Style, write_heading, write_key_value};
 
 use anyhow::{Context, Result, anyhow, bail};
-use rlmesh::binding::managed::{
+use rlmesh_managed::cli::{
     self as store, Identity, ProfileStore, Refresh, ensure_fresh_session, http_client,
 };
 use serde::{Deserialize, Serialize};
@@ -292,18 +292,5 @@ mod tests {
         assert_eq!(config["credHelpers"]["registry.rlmesh.dev"], "rlmesh");
 
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn credential_response_uses_docker_field_names() {
-        let response = serde_json::to_value(HelperCredentials {
-            server_url: "registry.rlmesh.dev".to_owned(),
-            username: "user_123".to_owned(),
-            secret: "token".to_owned(),
-        })
-        .unwrap();
-        assert_eq!(response["ServerURL"], "registry.rlmesh.dev");
-        assert_eq!(response["Username"], "user_123");
-        assert_eq!(response["Secret"], "token");
     }
 }

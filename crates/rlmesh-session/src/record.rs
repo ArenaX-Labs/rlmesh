@@ -31,9 +31,9 @@ mod writer;
 pub use capture::{QUEUE_BYTES, Recorder, SampleTee};
 pub use reader::{
     DecodedSample, Field, LeaseChange, Recorded, RecordedMessage, SampleDecoder, Samples, Summary,
-    TopicSummary, decode_samples, mcap_files, read, samples, summarize,
+    TopicSummary, decode_samples, read, samples, summarize,
 };
-pub use rolling::{Episode, Rolling, collect, keep};
+pub use rolling::{Rolling, keep};
 
 use std::path::PathBuf;
 

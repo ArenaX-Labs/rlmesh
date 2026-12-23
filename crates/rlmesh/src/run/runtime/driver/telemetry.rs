@@ -2,7 +2,7 @@
 //! timings into the aggregator, and the live window ticker.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -23,16 +23,33 @@ pub(super) const SRC_STEP: Source = Source {
     op: "env.step",
     component: "env",
 };
+pub(super) const SRC_PLAY: Source = Source {
+    op: "env.play",
+    component: "env",
+};
+pub(super) const SRC_PLAN: Source = Source {
+    op: "env.plan",
+    component: "env",
+};
+pub(super) const SRC_RENDER: Source = Source {
+    op: "env.render",
+    component: "env",
+};
 pub(super) const SRC_RESET: Source = Source {
     op: "env.reset",
     component: "env",
 };
-pub(super) const SRC_TRANSFORM_OBS: Source = Source {
+pub(crate) const SRC_TRANSFORM_OBS: Source = Source {
     op: "runner.transform_observation",
     component: "runner",
 };
-pub(super) const SRC_TRANSFORM_ACTION: Source = Source {
+pub(crate) const SRC_TRANSFORM_ACTION: Source = Source {
     op: "runner.transform_action",
+    component: "runner",
+};
+/// One wait of a ready predict for more copies to share it.
+pub(super) const SRC_WAIT: Source = Source {
+    op: "runner.wait",
     component: "runner",
 };
 pub(super) const SRC_ROUND: Source = Source {
@@ -40,8 +57,8 @@ pub(super) const SRC_ROUND: Source = Source {
     component: "runner",
 };
 
-pub(super) fn record_transform(telemetry: &Mutex<Aggregator>, source: Source, started: Instant) {
-    lock_agg(telemetry).record(Sample::dur(source, metrics::RPC_TOTAL, started.elapsed()));
+pub(crate) fn record_transform(telemetry: &mut Aggregator, source: Source, took: Duration) {
+    telemetry.record(Sample::dur(source, metrics::RPC_TOTAL, took));
 }
 
 pub(super) fn leaf_bytes(leaves: &[Bytes]) -> u64 {
@@ -73,6 +90,13 @@ pub(super) fn record_history_rows(telemetry: &Arc<Mutex<Aggregator>>, msg: &Mode
     }
 }
 
+pub(super) fn record_chunk_delays(telemetry: &Mutex<Aggregator>, delays: &[u64]) {
+    let mut agg = lock_agg(telemetry);
+    for &delay in delays {
+        agg.record(Sample::count(SRC_PREDICT, metrics::CHUNK_DELAY, delay));
+    }
+}
+
 pub(super) fn record_op(
     telemetry: &Mutex<Aggregator>,
     src: Source,
@@ -83,6 +107,89 @@ pub(super) fn record_op(
 ) {
     let mut agg = lock_agg(telemetry);
     agg.record(Sample::dur(src, metrics::RPC_TOTAL, rpc));
+    record_peer_into(&mut agg, src, peer);
+    agg.record(Sample::bytes(src, metrics::REQUEST_BYTES, request_bytes));
+    agg.record(Sample::bytes(src, metrics::RESPONSE_BYTES, response_bytes));
+}
+
+/// Records what the peer measured answering, with no round trip or bytes of the driver's own:
+/// a tick of a play had none.
+pub(super) fn record_peer(telemetry: &Mutex<Aggregator>, src: Source, peer: PeerReport) {
+    record_peer_into(&mut lock_agg(telemetry), src, peer);
+}
+
+/// Records how many ticks of a play the driver applied and how many the env delivered.
+pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, applied: u64, delivered: u64) {
+    let mut agg = lock_agg(telemetry);
+    agg.record(Sample::count(SRC_PLAY, metrics::PLAY_TICKS, applied));
+    agg.record(Sample::count(SRC_PLAY, metrics::PLAY_DELIVERED, delivered));
+}
+
+/// The calls a step or play made besides itself: the env's plan before a step, and each render
+/// request after it, with the frames the env failed to render.
+#[derive(Clone, Debug, Default)]
+pub(super) struct AuxCalls {
+    pub(super) plan: Option<(Duration, u64)>,
+    pub(super) renders: Vec<(Duration, u64)>,
+    pub(super) missed: Vec<MissedFrame>,
+}
+
+/// A frame the env failed to render itself, which the run goes on without.
+#[derive(Clone, Debug)]
+pub(super) struct MissedFrame {
+    pub(super) lane: u32,
+    pub(super) episode_id: String,
+    /// The tick of the lane's episode the frame was for, 0 right after its reset.
+    pub(super) step: u64,
+    pub(super) error: String,
+}
+
+impl AuxCalls {
+    /// Renders `lane` of `env` as its own request, timing it: the frame of tick `step` of the
+    /// lane's episode `episode_id`. A render the env itself fails is no frame, noted in
+    /// `missed`; any other failure is the error.
+    pub(super) async fn render<E: super::RuntimeEnv>(
+        &mut self,
+        env: &mut E,
+        lane: u32,
+        (episode_id, step): (&str, u64),
+    ) -> Result<Option<Bytes>, super::RuntimeError> {
+        let started = tokio::time::Instant::now();
+        let png = match env.render(lane).await {
+            Ok(png) => png,
+            Err(err) => {
+                let Some(error) = err.frame_failure().map(ToString::to_string) else {
+                    return Err(err);
+                };
+                self.missed.push(MissedFrame {
+                    lane,
+                    episode_id: episode_id.to_string(),
+                    step,
+                    error,
+                });
+                None
+            }
+        };
+        let bytes = png.as_ref().map_or(0, |png| png.len() as u64);
+        self.renders.push((started.elapsed(), bytes));
+        Ok(png)
+    }
+}
+
+/// Records a step's plan and its render requests, each its own op with its time and bytes.
+pub(super) fn record_aux(telemetry: &Mutex<Aggregator>, aux: AuxCalls) {
+    let mut agg = lock_agg(telemetry);
+    if let Some((took, bytes)) = aux.plan {
+        agg.record(Sample::dur(SRC_PLAN, metrics::RPC_TOTAL, took));
+        agg.record(Sample::bytes(SRC_PLAN, metrics::REQUEST_BYTES, bytes));
+    }
+    for (took, bytes) in aux.renders {
+        agg.record(Sample::dur(SRC_RENDER, metrics::RPC_TOTAL, took));
+        agg.record(Sample::bytes(SRC_RENDER, metrics::RESPONSE_BYTES, bytes));
+    }
+}
+
+fn record_peer_into(agg: &mut Aggregator, src: Source, peer: PeerReport) {
     if let Some(ns) = peer.endpoint_total_ns {
         agg.record(Sample::dur(
             src,
@@ -96,6 +203,9 @@ pub(super) fn record_op(
         (metrics::ENDPOINT_ENCODE, peer.phases.encode_ns),
         (metrics::ENDPOINT_QUEUE, peer.phases.queue_ns),
         (metrics::PREDICT_ADAPTER, peer.phases.adapter_ns),
+        (metrics::PREDICT_PREPROCESS, peer.phases.preprocess_ns),
+        (metrics::PREDICT_LOCK_WAIT, peer.phases.lock_wait_ns),
+        (metrics::PREDICT_FORWARD, peer.phases.forward_ns),
     ] {
         if ns != 0 {
             agg.record(Sample::dur(src, metric, Duration::from_nanos(ns)));
@@ -122,11 +232,12 @@ pub(super) fn record_op(
             u64::from(episodes),
         ));
     }
+    if peer.phases.rows != 0 {
+        agg.record(Sample::count(src, metrics::PREDICT_ROWS, peer.phases.rows));
+    }
     if let Some(bytes) = peer.phases.held_state_bytes {
         agg.record(Sample::bytes(src, metrics::HELD_BYTES, bytes));
     }
-    agg.record(Sample::bytes(src, metrics::REQUEST_BYTES, request_bytes));
-    agg.record(Sample::bytes(src, metrics::RESPONSE_BYTES, response_bytes));
     if let Some(group) = peer.group_size {
         agg.record(Sample::count(src, metrics::GROUP_SIZE, group));
     }

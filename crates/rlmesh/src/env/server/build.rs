@@ -9,10 +9,10 @@ use rlmesh_adapters::v1::ENV_BRANCH_METADATA_KEY;
 
 use super::wrappers::Tagged;
 use super::{
-    DEFAULT_SHUTDOWN_GRACE, EnvServer, EnvServerOptions, Listener, NEXT_SERVER, Publish, Resources,
-    Served, Shared, State, lock,
+    DEFAULT_SHUTDOWN_GRACE, EnvServer, EnvServerOptions, NEXT_SERVER, Publish, Resources, Served,
+    Shared, State, bind, lock,
 };
-use crate::adapters::EnvTags;
+use crate::adapters::{EnvTags, SpecMetadata};
 use crate::env::envelope::{DescribingHost, env_envelope};
 use crate::env::single_lane::SingleLaneEnv;
 use crate::env::sync_wire::{env_contract_of, vector_contract_of};
@@ -91,6 +91,8 @@ impl EnvServer {
             Some(&resources.workflow_edition),
             matches!(resources.served, Served::Vector(_)),
         )?;
+        let envelope =
+            crate::serve_options::with_pair_suites(&envelope, self.shared.pair_suites.as_ref());
         *lock(&self.shared.binding_description) = Some(envelope.clone());
         Ok(())
     }
@@ -112,18 +114,13 @@ impl EnvServer {
     pub(crate) fn loopback(
         env: crate::run::LoopbackEnv,
         declared: Option<String>,
-        beside: Option<&str>,
     ) -> Result<EnvServer> {
+        let address = format!(
+            "{}/env",
+            crate::lockstep::local_run_session().map_err(|err| Error::Internal(err.to_string()))?
+        );
         let options = EnvServerOptions {
-            address: Some(format!(
-                "{}/env",
-                match beside {
-                    Some(model) => crate::lockstep::run_session_beside(model)
-                        .map_err(|err| Error::Connection(err.to_string()))?,
-                    None => crate::lockstep::local_run_session()
-                        .map_err(|err| Error::Internal(err.to_string()))?,
-                }
-            )),
+            address: Some(address.clone()),
             close_env_on_shutdown: false,
             ..Default::default()
         };
@@ -131,7 +128,11 @@ impl EnvServer {
             crate::run::LoopbackEnv::Env(env) => Served::Lanes(vec![env]),
             crate::run::LoopbackEnv::Vector(env) => Served::Vector(env),
         };
-        Self::build_declaring(served, options, None, false, declared.as_deref())
+        let built = Self::build_declaring(served, options, None, false, declared.as_deref());
+        if built.is_err() {
+            crate::lockstep::pair::release_reserved(&address);
+        }
+        built
     }
 
     fn build(
@@ -189,7 +190,11 @@ impl EnvServer {
                         && let Some(metadata) = contract.metadata()
                         && let Some(published) = EnvTags::from_metadata(metadata)?
                     {
-                        published.validate(&lane.observation_space(), &lane.action_space())?;
+                        crate::adapters::validate(
+                            &published,
+                            &lane.observation_space(),
+                            &lane.action_space(),
+                        )?;
                     }
                     check_expected_branch(contract.metadata())?;
                     contracts.push(contract);
@@ -209,7 +214,7 @@ impl EnvServer {
                 let contract = match &options.tags {
                     Some(tags) => {
                         let mut metadata = env.metadata().unwrap_or_default();
-                        tags.stamp(&mut metadata)?;
+                        crate::adapters::stamp(tags, &mut metadata)?;
                         let base = vector_contract_of(env.as_ref())?;
                         EnvContract::new(
                             base.id().to_string(),
@@ -223,6 +228,15 @@ impl EnvServer {
                     }
                     None => vector_contract_of(env.as_ref())?,
                 };
+                if let Some(metadata) = contract.metadata()
+                    && let Some(published) = EnvTags::from_metadata(metadata)?
+                {
+                    crate::adapters::validate(
+                        &published,
+                        &env.single_observation_space(),
+                        &env.single_action_space(),
+                    )?;
+                }
                 check_expected_branch(contract.metadata())?;
                 contract
             }
@@ -255,7 +269,12 @@ impl EnvServer {
             .thread_name("rlmesh-env-server")
             .build()
             .map_err(|err| Error::Internal(format!("failed to create tokio runtime: {err}")))?;
-        let (listener, address) = Listener::bind(&address, &runtime, &contract)?;
+        let binding = bind(&address, &runtime, &contract, &serve)?;
+        let address = binding.address();
+        let pair_suites = binding.pair_suites();
+        let binding_description = binding_description.map(|envelope| {
+            crate::serve_options::with_pair_suites(&envelope, pair_suites.as_ref())
+        });
 
         let close_timeout = serve.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE);
         let close_env_on_shutdown = options.close_env_on_shutdown;
@@ -266,12 +285,13 @@ impl EnvServer {
                 address,
                 contract,
                 binding_description: Mutex::new(binding_description),
+                pair_suites,
                 shutdown: ShutdownTrigger::new(),
                 background_cancel: Mutex::new(std::sync::Weak::new()),
                 state: Mutex::new(State::Ready(Box::new(Resources {
                     served,
                     runtime,
-                    listener,
+                    binding,
                     workflow_edition: edition,
                     close_timeout,
                     close_env_on_shutdown,
@@ -287,13 +307,16 @@ impl EnvServer {
 }
 
 fn check_expected_branch(metadata: Option<&crate::Metadata>) -> Result<()> {
-    let Ok(expected) = std::env::var("RLMESH_EXPECTED_ENV_BRANCH") else {
+    let Some(expected) = std::env::var_os("RLMESH_EXPECTED_ENV_BRANCH") else {
         return Ok(());
     };
+    let expected = expected.to_str().ok_or_else(|| {
+        Error::invalid_argument("RLMESH_EXPECTED_ENV_BRANCH is not valid Unicode")
+    })?;
     if expected.trim().is_empty() {
         return Ok(());
     }
-    let expected_json: serde_json::Value = serde_json::from_str(&expected).map_err(|err| {
+    let expected_json: serde_json::Value = serde_json::from_str(expected).map_err(|err| {
         Error::invalid_argument(format!(
             "RLMESH_EXPECTED_ENV_BRANCH is not valid JSON: {err}"
         ))

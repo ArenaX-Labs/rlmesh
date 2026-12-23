@@ -1,6 +1,8 @@
-# Release Process
+# Release process
 
-RLMesh is versioned, gated, and tagged from a maintainer's machine; pushing the tag hands off to CI (`.github/workflows/release.yml`), which builds the wheel matrix on Linux and macOS runners and publishes the Python wheels to PyPI and, when switched on, the Rust crates to crates.io. SemVer is the source of truth (`Cargo.toml [workspace.package].version`); the PEP 440 spelling for PyPI is derived from it. The version rules are in [versions and channels](#versions-and-channels).
+A maintainer versions, gates and tags a release from their own machine. Pushing the tag hands off to CI (`.github/workflows/release.yml`). CI builds the wheel matrix on Linux and macOS runners and publishes the Python wheels to PyPI and, when switched on, the Rust crates to crates.io.
+
+The SemVer version in `Cargo.toml` (`[workspace.package].version`) is the source of truth, and the PEP 440 spelling for PyPI comes from it. [Versions and channels](#versions-and-channels) has the rules.
 
 The mechanical steps are scripted. You still own the changelog prose and the version number. The one irreversible action, pushing the tag, never runs without you asking.
 
@@ -8,31 +10,49 @@ The mechanical steps are scripted. You still own the changelog prose and the ver
 
 ```bash
 # Curate the changelog first (see below), then:
-python scripts/release.py X.Y.Z --dry-run   # bump + full gate; no commit, tag, or publish
-python scripts/release.py X.Y.Z             # also commit and tag vX.Y.Z (does NOT push)
-git push origin HEAD --tags                 # you push; CI does the rest
+python tools/release/release.py X.Y.Z --dry-run   # bump + full gate; no commit, tag, or publish
+python tools/release/release.py X.Y.Z             # also commit and tag vX.Y.Z (does NOT push)
+git push origin HEAD --tags                       # you push, CI does the rest
 ```
 
-The gate is `mise run release:check`. Among its steps, `test:sandbox:docker --require` runs `SandboxEnv` and `SandboxModel` against real containers built from the release's wheel (see [testing](testing.md#sandbox-docker-gate)); it is required, so run the release from a machine with a Docker daemon. A failure there blocks the release like any other.
+The gate is `mise run release:check`. One of its steps, `test:sandbox:docker --require`, runs `SandboxEnv` and `SandboxModel` against real containers built from the release's wheel, as [testing](testing.md#sandbox-docker-gate) describes. It is required, so run the release from a machine with a Docker daemon. A failure there blocks the release like any other.
 
-`release.py` refuses to proceed if the working tree is dirty, the `vX.Y.Z` tag already exists, the changelog still has `<!-- DRAFT -->` markers, or there is no `## [X.Y.Z]` changelog section.
+`release.py` stops when:
 
-The tag push triggers the release workflow: Linux/Windows wheels build on a Linux runner and macOS wheels on a macOS runner (each system-tested against the built artifacts), then a publish job validates the assembled 14-wheel matrix and publishes to PyPI (and to crates.io when switched on, see [publish order](#publish-order)) through trusted publishing, then creates the GitHub Release with the curated release notes. Retry failed jobs only, preserving successful builder artifacts (see GitHub Releases below). Registry pushes skip existing package versions. In 0.2 the GitHub Release has no native distribution assets.
+- the working tree is dirty
+- the `vX.Y.Z` tag already exists
+- the changelog still has `<!-- DRAFT -->` markers
+- the changelog has no `## [X.Y.Z]` section
+
+The tag push starts the release workflow:
+
+1. The Linux and Windows wheels build on a Linux runner, and the macOS wheels on a macOS runner. Each runner system-tests the artifacts it built.
+2. A publish job checks the assembled matrix of 14 wheels and publishes it to PyPI through trusted publishing, and to crates.io when that is switched on, as [publish order](#publish-order) describes.
+3. It creates the GitHub Release with the curated release notes.
+
+Retry failed jobs only, so the successful builders keep their artifacts, as [what 0.2 publishes](#what-02-publishes) explains. Registry pushes skip package versions that already exist. In 0.2 the GitHub Release has no native distribution assets.
 
 ## Prerequisites
 
-- **Future Unity release gate (outside 0.2):** complete the [Unity release checklist](unity-release-checklist.md): Linux IL2CPP player smoke, Mono Editor reload, and failed-barrier reload. Unity support must not be claimed until all three pass; .NET tests and NativeAOT do not substitute for Unity verification.
+You need no publish tokens locally. crates.io and PyPI authenticate through OIDC trusted publishing, scoped to `release.yml` and the `release` GitHub environment. The GitHub Release uses the workflow's own token.
 
-- Nothing local: no publish tokens. crates.io and PyPI authenticate via OIDC trusted publishing scoped to `release.yml` and the `release` GitHub environment; the GitHub Release uses the workflow's own token.
-- One-time registry setup: a trusted publisher configured on the PyPI `rlmesh` project and on each of the nine published `rlmesh*` crates (repository `ArenaX-Labs/rlmesh`, workflow `release.yml`, environment `release`), plus the `release` environment created in the repository settings (add required reviewers there if you want a manual approval gate before publish).
-- Break-glass local publish, from the tagged commit: no single host builds the full wheel matrix anymore, so first assemble `python/rlmesh/dist` from the release run's artifacts (`gh run download <run-id> -p 'wheels-*'`, then move the `.whl` files in) or build each half on its own host without re-running `release:python:prepare` in between (it wipes dist). Then `python scripts/release.py X.Y.Z --publish-crates` (needs `CARGO_REGISTRY_TOKEN`) and `--github-release` (needs `gh` auth); wheels would need a manual `twine upload`.
+Set up once:
+
+- A trusted publisher on the PyPI `rlmesh` project and on each published `rlmesh*` crate, with repository `ArenaX-Labs/rlmesh`, workflow `release.yml` and environment `release`.
+- The `release` environment in the repository settings. Add required reviewers there for a manual approval before publishing.
+
+To publish by hand in an emergency, start from the tagged commit:
+
+1. Assemble `python/dist`. No single host builds the whole wheel matrix, so either download the release run's artifacts (`gh run download <run-id> -p 'wheels-*'`, then move the `.whl` files in), or build each half on its own host with `mise run release:python:wheels` and copy the wheels together. The task clears `python/dist` before it builds.
+2. Run `python tools/release/release.py X.Y.Z --publish-crates`, which needs `CARGO_REGISTRY_TOKEN`, and `--github-release`, which needs `gh` auth.
+3. Upload the wheels with `twine upload`.
 
 ## Curate the changelog
 
-The changelog is hand-written. `git-cliff` is gone.
+The changelog is hand-written.
 
-1. `mise run changelog:draft` appends draft bullets under `## [Unreleased]` in `CHANGELOG.md`, one per user-facing commit since the last `v*` tag, each marked `<!-- DRAFT -->`.
-2. Rewrite each bullet in your own words, drop internal-only changes, and group them under the Keep a Changelog sections. **Delete every `<!-- DRAFT -->` marker** — the release driver refuses to ship while any remain.
+1. `mise run changelog:draft` appends draft bullets under `## [Unreleased]` in `CHANGELOG.md`, one per `feat`, `fix`, `perf` and `refactor` commit since the last `v*` tag, each marked `<!-- DRAFT -->`. Other commit types are skipped.
+2. Rewrite each bullet in your own words, drop internal-only changes, and group them under the Keep a Changelog sections. **Delete every `<!-- DRAFT -->` marker.** The release driver refuses to ship while any remain.
 3. Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a fresh empty `## [Unreleased]` above it, and add the `[X.Y.Z]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/vX.Y.Z` link reference at the bottom.
 
 A breaking change to a stable symbol gets a `### Breaking` entry with a before/after migration note (see [versions and channels](#versions-and-channels)).
@@ -49,7 +69,7 @@ RLMesh follows SemVer. Before 1.0, a minor release (`0.1` to `0.2`) may break a 
 
 Core artifacts release together. A patch release may cover only the artifact it fixes.
 
-Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mise.toml`, and `policy:check` fails when they differ. The minimum Rust version moves with that toolchain.
+Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mise.toml`, and `check:policy` fails when they differ. The minimum Rust version moves with that toolchain.
 
 ## Bump the version
 
@@ -59,186 +79,98 @@ Every crate declares a `rust-version` equal to the Rust toolchain pinned in `mis
 mise run bump X.Y.Z
 ```
 
-It rewrites every manifest and install snippet and the release status, runs `cargo update` and `uv lock`, then `policy:check` — the backstop that fails loudly if any version-bearing spot was missed. A version bump never changes the workflow edition. A stable release seals a provisional current edition in `rlmesh.toml` with `sealed_in` and `spec_sha256`. See [workflow editions](editions/index.md).
+It rewrites every manifest and install snippet, runs `cargo update` and `uv lock`, then runs `check:policy`, which fails loudly if it missed any place that carries the version. A version bump never changes the workflow edition. A stable release seals a provisional current edition in `registry.toml` with `sealed_in` and `spec_sha256`. See [workflow editions](editions/index.md).
 
-**Before 0.2.0, a push that breaks the session wire bumps `WIRE_REVISION`.** Until 0.2.0 freezes the realtime protocol, any change that stops a build from talking to the previous one (an encoding, a key, the transport) bumps `WIRE_REVISION` in `crates/rlmesh-session-core/src/wire/version.rs` in the same push, with a line in its `REVISIONS` naming what changed, so two builds that cannot talk refuse each other by name instead of timing out. The prerelease number (`mise run bump 0.2.0-alpha.N+1`) is bumped when the release is cut, together with any wire revision change since the last release, so two releases never share a number across a wire break. A change that keeps the wire compatible needs neither.
+**A push that breaks the session wire bumps `WIRE_REVISION`.** 0.2.0 freezes the pair channel only, so this holds for the robot session after it too. A change that stops a build from talking to the previous one, such as an encoding, a key or the transport, bumps `WIRE_REVISION` in `crates/rlmesh-protocol/src/wire/version.rs` in the same push. Add a line to its `REVISIONS` naming what changed. Two builds that cannot talk then refuse each other by name instead of timing out.
+
+`check:policy` holds the rule. Until a stable release has frozen the pair, it asks for a bump on any change to the protos or their vectors, so an alpha may break anything under a new revision. After that, it compares the vectors that are not pinned with the last release and asks for a bump when one changed or is gone. A new vector needs none. It sees only what a vector holds: a change to a key, the transport or a field no vector sets is yours to notice.
+
+The prerelease number (`mise run bump 0.2.0-alpha.N+1`) goes up when the release is cut, together with any wire revision change since the last release, so two releases never share a number across a wire break. A change that keeps the wire compatible needs neither.
 
 ## Freeze a wire protocol
 
-The real-time session protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `rlmesh.toml`) is provisional until the 0.2.0 release freezes it. Anything in `session.proto` then is permanent, so delete dead messages and values before. In the release commit:
+The real-time protocol (`rlmesh.session.v2`, `[protocols."rlmesh-realtime-v1"]` in `registry.toml`) is two files in one package. `pair.proto` holds every message that a client and a served env or model send each other, and the types the robot session shares with them. `session.proto` imports it and holds the rest of the robot session. The 0.2.0 release freezes `pair.proto`, the file the entry's `freezes` names. The robot session stays provisional: it may add to a shared type, never break one. Anything in `pair.proto` is permanent once frozen, so delete dead messages and values before.
 
-1. Set its `status = "frozen"` and `frozen_in = "v0.2.0"`.
-2. Run `mise run protocol:baseline-regen rlmesh-realtime-v1` to snapshot `crates/rlmesh-session-core/baselines/rlmesh-realtime-v1`.
-3. Run `mise run check`. From then on `protocol:baseline-verify` keeps the live tree byte-identical to the baseline, and `protocol:breaking` checks it against the tag. The byte goldens (`crates/rlmesh-session-core/tests/vectors/wire`) already catch any change to an encoding.
+The pair runs on Zenoh, so the freeze also covers Zenoh's own protocol, its link password included, at the version `Cargo.toml` pins (1.10.1). After 0.2.0, move Zenoh only to a release that still links with that one: a peer it cannot link with fails below our version check, with no message that names the cause.
+
+Freeze in the commit of the stable release itself. A release candidate or a later commit cannot: the check refuses a `frozen_in` that is neither tagged nor the version being released. In that commit:
+
+1. Run `mise run bump 0.2.0`, so the tree is at the version the freeze names.
+2. Add `frozen_in = "v0.2.0"` to the entry.
+3. Run `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1` to snapshot `pair.proto` in `crates/rlmesh-protocol/baselines/rlmesh-realtime-v1`.
+4. Run `mise run check`, commit, and release with `release.py 0.2.0`, which finds the tree bumped and tags this commit. From then on `check:policy` keeps `pair.proto` byte-identical to the baseline and compares each tree with the last stable release. The release commit itself has none to compare with yet, so there it only checks the baseline.
+
+The entry's `pins` freeze with the file. They hold what the proto cannot show: the pair's byte vectors, its handshake and the table a Gym env's spaces become parts by (`crates/rlmesh-protocol/tests/vectors/gym_parts.txt`; the rule for a later table is in `crates/rlmesh/src/lockstep/part_roles.rs`). Add a new pair vector file to `pins`.
+
+## Change a frozen protocol
+
+One rule holds from the freeze on: **what the last stable release shipped may be added to, never changed or removed.** The last one is the one with the highest version, wherever it was tagged, so a 0.2.1 made after 0.3.0 must hold what 0.3.0 added. That release's own registry says what it froze, so an addition is protected from the first stable release that has it, and a line dropped from `pins`, or the whole entry, fails. An addition that only a prerelease had may still change.
+
+Additive changes are allowed: new fields, new messages, new enum values where an older peer ignores them or safely refuses them (the compatibility table in `crates/rlmesh-protocol/src/wire/version.rs` names which), and new feature strings. Breaking changes are not; a breaking change is a new generation on new keys. `check:policy` runs two checks on a frozen protocol:
+
+- `protocol_baseline.py verify` fails on any difference between `pair.proto` and its stored baseline, so no edit to it lands unseen, additive or not. A change to `session.proto` alone passes; its vectors decide whether it needs a new `WIRE_REVISION`.
+- `verify` also compares each of the `pins`, and the entry itself, with the last stable release. A new line, or a new key of a JSON file, passes; a changed, moved or removed one fails, so regenerating a vector cannot hide a changed encoding.
+- `protocol_baseline.py breaking` runs `buf breaking` on `pair.proto` (its `FILE` rules) against the same release. It fails on a removed or renumbered field, a changed type or a renamed message.
+
+To land an addition, in one change:
+
+1. Edit the proto.
+2. Run `python tools/policy/protocol_baseline.py breaking`. If it fails, the change is not allowed on a frozen protocol.
+3. Retake the baseline on purpose: `python tools/policy/protocol_baseline.py regen rlmesh-realtime-v1`.
+4. Add byte vectors for what the addition encodes (`RLMESH_REGENERATE_WIRE_VECTORS=1 cargo nextest run -p rlmesh-protocol -E 'test(codec::)'`). No existing line changes.
 
 ## Tag scheme
 
-One unscoped annotated tag per release: `vX.Y.Z`. The legacy `rust/v*` and `python/v*` tags are history — do not add more.
+Each release gets one unscoped annotated tag, `vX.Y.Z`. The old `rust/v*` and `python/v*` tags are history. Do not add more.
 
 ## Wheels
 
-RLMesh publishes wheels only; do not build or upload an sdist. Wheel builds are host-specific, and CI runs both halves in parallel:
+RLMesh publishes wheels only. Do not build or upload an sdist. Wheel builds depend on the host, and CI runs both halves in parallel. `mise run release:python:wheels` builds the half its host can:
 
-- macOS (`mise run release:python:wheels:macos`) builds the macOS arm64 and x86_64 wheels.
-- Linux (`mise run release:python:wheels:linux`) builds the Linux and Windows subset. The Windows wheels cross-build through maturin's embedded cargo-xwin and, like the other Windows cross-builds, archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`scripts/xwin-env.sh`); the host supplies only `clang`.
+- macOS builds the macOS arm64 and x86_64 wheels.
+- Linux builds the Linux and Windows wheels. The Windows wheels cross-build through maturin's embedded cargo-xwin. Like the other Windows cross-builds, they archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`tools/dev/xwin-env.sh`). The host supplies only `clang`.
 
-`python scripts/check_python_wheels.py python/rlmesh/dist` validates ABI/platform tags and payload contents. Release validation rejects plain `linux_*` tags; uploadable Linux wheels use `manylinux` or `musllinux`. The publish job validates license payloads (`release:artifacts:licenses`) over the merged wheel matrix and freshly packaged crates before anything uploads.
+`python python/tools/check_python_wheels.py python/dist` checks the ABI and platform tags and the payload. Release validation rejects plain `linux_*` tags, since uploadable Linux wheels use `manylinux` or `musllinux`. The publish job validates license payloads (`tools/release/check_release_artifact_licenses.py`) over the merged wheel matrix and freshly packaged crates before anything uploads.
 
 ## Publish order
 
-The publish job uploads the wheels to PyPI first. When the `RLMESH_PUBLISH_CRATES` repository variable is `1`, it then runs `release.py --publish-crates`, which publishes the crates in dependency order (`rlmesh-spaces`, `rlmesh-proto`, `rlmesh-tether`, `rlmesh-session-core`, `rlmesh-adapters`, `rlmesh-session`, `rlmesh-cockpit`, `rlmesh`, `rlmesh-cli`); otherwise it skips them with a notice. Last, it cuts the GitHub Release via `release.py --github-release`. Trusted publishing on crates.io can be configured only for a crate that already exists, so a crate never published before is published once by hand with a token, its trusted publisher configured, and only then is `RLMESH_PUBLISH_CRATES` set to `1`. `cargo publish` waits for each crate to appear in the index before the next one builds, so the ordered run is safe to leave unattended.
+The publish job runs in this order:
 
-## GitHub Releases
+1. It uploads the wheels to PyPI.
+2. When the repository variable `RLMESH_PUBLISH_CRATES` is `1`, it runs `release.py --publish-crates`. That publishes every workspace crate without `publish = false`, in dependency order, which `python tools/registry.py publish-order` prints. Otherwise it skips the crates with a notice.
+3. It cuts the GitHub Release with `release.py --github-release`.
 
-Every release gets a GitHub Release built from its tag and curated changelog.
-For 0.2, the published distributions are the Python wheels and the nine Rust
-crates above once `RLMESH_PUBLISH_CRATES` is on (0.2.0-alpha.7 ships the wheels
-only). C/C++, C#, Unity, Unreal and board-library release assets are
-fenced. Their code remains in the tree, and CI still builds and tests all of
-them but C# and Unity.
-C ABI 7 is cut only when the native bindings ship.
+crates.io allows trusted publishing only for a crate that already exists. So publish a new crate once by hand with a token, configure its trusted publisher, and only then set `RLMESH_PUBLISH_CRATES` to `1`. `cargo publish` waits for each crate to appear in the index before the next one builds, so the ordered run is safe to leave unattended.
 
-`release.py --github-release` does not require or attach native packages in 0.2,
-even if they exist locally. Prereleases (`-alpha.N`, `-beta.N`, `-rc.N`) are marked
-`--prerelease` so they stay out of "Latest"; a final `X.Y.Z` becomes Latest.
+## What 0.2 publishes
 
-**Re-run failed jobs only** for releases, preserving successful builder artifacts.
-If a successful builder must be replaced after publishing began, stop and plan
-a new version instead of rebuilding the release in place.
+0.2 publishes the Python wheels to PyPI and, once `RLMESH_PUBLISH_CRATES` is `1`, those Rust crates to crates.io. Every release also gets a GitHub Release, built from its tag and curated changelog, with no assets attached.
 
-## Fenced distribution machinery
+0.2 does not publish the C and C++ library, the C# and Unity packages, the Unreal plugin, the ESP32 board library or the npm package. CI tests the C# and JavaScript bindings only on pull requests that change their files, and the Unity integration only together with C#. It does not build or test the ESP32 integration unless someone starts the `Boards` workflow.
 
-The sections below document retained packaging machinery for future releases.
-These release workflow steps are disabled in 0.2, including signing, artifact
-assembly, uploads and registry authentication. Configuring credentials or
-`NUGET_USER` does not enable them; re-enabling publication needs a separate
-release decision and the relevant integration gates.
+`release.py --github-release` marks a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`) with `--prerelease`, so it stays out of "Latest". A final `X.Y.Z` becomes Latest.
 
-## C# and Unity distributions
+**Re-run failed jobs only**, so the successful builders keep their artifacts. If a successful builder must be replaced after publishing began, stop and plan a new version instead of rebuilding the release in place.
 
-When re-enabled, the Linux builder also runs `csharp:pack` and `csharp:upm`, installing the scoped
-dotnet SDK only for packaging. These preliminary Linux/Windows packages verify
-assembly locally on that builder and are not uploaded; publish rebuilds the final
-packages after downloading both builders' C tarballs. Final assembly uses
-`--require-all`: `RLMesh.X.Y.Z.nupkg`, `RLMesh.X.Y.Z.snupkg`, and
-`com.rlmesh.rlmesh-X.Y.Z.tgz`, each attached to the GitHub Release with a SHA-256
-sidecar. Final assembly refuses a missing native target. NuGet includes both
-`netstandard2.1` and `net10.0`, and native assets for `linux-x64`, `win-x64`,
-`osx-arm64` and `osx-x64`. The two macOS RIDs contain the same universal dylib.
-UPM contains the same netstandard DLL and native bytes, with Unity importer
-settings; no source compilation or asmdef is required for a prebuilt DLL.
+## Signed macOS CLI in the wheels
 
-### Enable nuget.org trusted publishing
-
-The fenced tag-only publish steps use GitHub OIDC via `NuGet/login` (pinned to
-v1.2.0's full commit SHA), then pushes the nupkg and snupkg to
-`https://api.nuget.org/v3/index.json` with `--skip-duplicate`. It already grants
-`id-token: write` and uses the GitHub environment **release**. There is no
-long-lived NuGet API key. Login and push run only when the repository variable
-`NUGET_USER` is nonempty; otherwise the job emits a notice and still attaches
-the packages to the GitHub Release.
-
-Complete this one-time setup before setting that variable:
-
-1. Sign into nuget.org as the account that will publish `RLMesh`. Ensure that
-   account has permission to publish under the intended package owner (the user
-   or organization). In **Trusted Publishing**, create a GitHub policy owned by
-   that NuGet user/organization; the policy's owner is the package owner, not a
-   GitHub repository name. Select the `RLMesh` package scope (or the narrowly
-   matching package-ID pattern if it has not yet been published), with permission
-   to push new packages/versions.
-2. Set **Repository Owner** to `ArenaX-Labs`, **Repository** to `rlmesh`,
-   **Workflow File** to `release.yml` (filename only, without `.github/workflows/`),
-   and **Environment** to `release`, matching `jobs.publish.environment`.
-3. In GitHub's `ArenaX-Labs/rlmesh` repository settings, under **Secrets and
-   variables → Actions → Variables**, add the repository variable `NUGET_USER`.
-   Its value is the policy creator's nuget.org profile username, not an email
-   address or organization name. That user must be authorized for the policy's
-   NuGet owner. Keep this variable unset/empty until the policy is ready.
-4. Confirm the policy is active, then publish a release tag or retry only the
-   publish job in the existing tag run. If nuget.org reports pending full activation, publish during its
-   activation window (or restart the window in nuget.org before rerunning).
-
-See [NuGet's trusted-publishing setup](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing).
-The action returns a temporary key used only by the push step; do not print it,
-turn on shell tracing, or store it as a repository secret. Reruns skip existing
-package and symbol versions. Until configured, use GitHub's nupkg as a local feed.
-
-### Signed macOS CLI in the wheels
-
-On a tag, `wheels-macos` builds a universal `rlmesh` (`mise run release:cli:macos`, with the cockpit) and signs it as `dev.rlmesh.cli` with the Developer ID identity and hardened runtime, using the script and secrets described below. The macOS wheels then carry its thinned slice as `rlmesh/_bin/rlmesh`, and `rlmesh`, `rlmeshd`, `docker-credential-rlmesh` and `python -m rlmesh` exec it, so the process that touches the Keychain is the signed binary rather than the Python interpreter. Keychain approvals attach to that signature's designated requirement (identifier plus team), so they survive upgrades.
+On a tag, `wheels-macos` builds a universal `rlmesh` (`mise run release:cli:macos`) and signs it as `dev.rlmesh.cli` with the Developer ID identity and hardened runtime (`tools/release/release-macos-sign.sh`). The macOS wheels then carry its thinned slice as `rlmesh/_bin/rlmesh`, and `rlmesh`, `rlmeshd`, `docker-credential-rlmesh` and `python -m rlmesh` exec it. The CLI then runs as the signed binary rather than as the Python interpreter. Its code identity is that signature's designated requirement (identifier plus team), which stays the same across upgrades.
 
 `docker-credential-rlmesh` and `rlmeshd` are the same binary under another name: `rlmesh` dispatches on `argv[0]`.
 
-This step needs only the three certificate secrets (`APPLE_DEVELOPER_ID_P12`, `APPLE_DEVELOPER_ID_P12_PASSWORD`, `APPLE_TEAM_ID`). Notarization is optional here and runs when all three `APPLE_NOTARY_*` secrets are set: Gatekeeper consults notarization only for quarantined files, pip and uv do not quarantine what they install, and a bare Mach-O cannot carry a stapled ticket. A partial set of notary secrets fails the tag.
+Signing needs these repository secrets:
 
-With `RLMESH_ALLOW_UNSIGNED_MACOS=true` and no certificate secrets, the wheels carry no binary and behave as before.
+| Secret                            | Contents                                                             |
+| --------------------------------- | -------------------------------------------------------------------- |
+| `APPLE_DEVELOPER_ID_P12`          | The base64-encoded Developer ID Application `.p12`.                  |
+| `APPLE_DEVELOPER_ID_P12_PASSWORD` | Its import password.                                                 |
+| `APPLE_TEAM_ID`                   | The team ID in the `Developer ID Application: … (TEAM_ID)` identity. |
 
-### macOS signing and notarization
+The CLI is signed, not notarized. Gatekeeper checks notarization only for quarantined files, pip and uv do not quarantine what they install, and a bare Mach-O cannot carry a stapled ticket.
 
-The retained native macOS steps belong to the tag-only `wheels-macos` job. It builds
-`rlmesh-capi` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, combines both
-the dylib and static archive with `lipo`, and changes the dylib ID only if it
-differs from `@rpath/librlmesh_capi.dylib`, before signing. `release:cxx:package --target macos`
-requires Darwin and these prepared universal libraries; it preserves signed bytes.
-The CMake and pkg-config metadata support the packaged headers and libraries.
+On a tag, a missing certificate secret fails signing. The repository variable `RLMESH_ALLOW_UNSIGNED_MACOS=true` lets the tag through anyway. The workflow then warns, ad-hoc signs and ships macOS wheels with no binary. Published versions are immutable, so remove the variable before the next release.
 
-Configure these secrets for the tag build. Prefer a protected GitHub `release`
-environment with required reviewers and deployment tag rules for Apple credentials.
-If using environment secrets, assign the existing `wheels-macos` job to that
-environment before removing repository secrets; currently it reads repository
-secrets. This keeps the protection change explicit and avoids unexpectedly gating
-all macOS wheel builds during this fix round:
-
-- `APPLE_DEVELOPER_ID_P12`: base64-encoded Developer ID Application `.p12`.
-- `APPLE_DEVELOPER_ID_P12_PASSWORD`: its import password.
-- `APPLE_TEAM_ID`: the team ID in the `Developer ID Application: … (TEAM_ID)` identity.
-- `APPLE_NOTARY_KEY`: App Store Connect `.p8` contents.
-- `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID`: the corresponding API identifiers.
-
-The runner exclusively creates mode-0600 key files, imports into a temporary
-keychain, and uses `codesign --options runtime --timestamp`. Signing has a 5-minute
-step budget; notarization has a separate 17-minute step budget, including a
-`notarytool submit --wait --timeout 15m` limit and retrieval of `notarytool log`
-for non-Accepted responses. The universal build has a 40-minute timeout. An
-`always()` step deletes the keychain and credential files after either phase.
-Apple's `security` CLI takes the import/keychain passwords in argv. That is
-accepted only on these ephemeral, isolated release runners: never enable tracing,
-echo credentials, or reuse this flow on a shared persistent host.
-
-The user approved this release policy on 2026-10-20. On `refs/tags/v*`, any
-missing Apple secret **fails** signing by default. The
-explicit repository variable `RLMESH_ALLOW_UNSIGNED_MACOS=true` permits an
-exception: the workflow warns, ad-hoc signs with `codesign --force --sign -`,
-verifies that signature, and skips notarization. It produces **no Developer ID or
-notarization assurance**, and published versions are immutable; remove the
-exception before the next release. Non-tag local script probes may also use the
-ad-hoc branch. Complete credentials always select Developer ID signing.
-
-The separate `macos-notarization` workflow artifact holds `notarization.json`
-and any failure log. It deliberately does not match `capi-*`: each C artifact
-uploads only direct children of `target/capi-pkg`, preserving the flat extraction
-layout final NuGet/UPM assembly needs. A cheap macOS smoke extracts the C tarball,
-loads its dylib with Python ctypes and checks `rlmesh_abi_version`, then compiles
-and runs a tiny C consumer using its pkg-config metadata and an executable rpath.
-
-Verify the extracted release on macOS:
-
-```sh
-lipo -archs lib/librlmesh_capi.dylib
-lipo -archs lib/librlmesh_capi.a
-otool -D lib/librlmesh_capi.dylib
-codesign --verify --strict --verbose=2 lib/librlmesh_capi.dylib
-codesign -d --verbose=4 lib/librlmesh_capi.dylib
-xcrun notarytool info SUBMISSION_ID --key /secure/AuthKey.p8 --key-id KEY_ID --issuer ISSUER_ID
-xcrun notarytool log SUBMISSION_ID --key /secure/AuthKey.p8 --key-id KEY_ID --issuer ISSUER_ID
-```
-
-Check the expected team/authority and Accepted status. A loose dylib cannot have
-a stapled notarization ticket; do not use `stapler validate` as its acceptance
-test. The submitted zip and all distributions contain the same signed dylib.
-Unity/IL2CPP execution remains a separate engine integration gate; NativeAOT is
-only a supplement.
+The script writes the key file with mode 0600, imports it into a temporary keychain and signs with `codesign --options runtime --timestamp`. A final `always()` step deletes the keychain and the key file. Apple's `security` CLI takes the keychain passwords in argv, which is acceptable only on the ephemeral release runners. Never enable shell tracing, echo a credential, or run this flow on a shared host.
 
 ## Post-publish smoke
 
@@ -252,11 +184,11 @@ python -m venv /tmp/rlmesh-smoke
 
 The published user documentation is at [rlmesh.dev/docs](https://rlmesh.dev/docs/). Generate the Python API reference from the release tag with `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>` so it describes the released package.
 
-The Rust, C, and C++ API references are early access and come from the same extractor: `uv run rlmesh-api-surface docs-api-surface --language rust|c|cpp --output-dir <dir>`. Rust documents the `rlmesh` facade crate from rustdoc JSON (it runs `cargo rustdoc` itself); C and C++ parse `rlmesh.h` and `rlmesh.hpp` with libclang, one page per `---- section ----` divider. Each snapshot carries the `access` label and summary from `[api_surface.<language>]` in `rlmesh.toml`, and the extractor warns about every undocumented item.
+The Rust, C, and C++ API references are early access and come from the same extractor: `uv run rlmesh-api-surface docs-api-surface --language rust|c|cpp --output-dir <dir>`. Rust documents the `rlmesh` facade crate from rustdoc JSON, running `cargo rustdoc` itself. C and C++ parse `rlmesh.h` and `rlmesh.hpp` with libclang, one page per `---- section ----` divider. Each snapshot carries the `access` label and summary from `[api.<language>]` in `registry.toml`, and the extractor warns about every undocumented item.
 
-The C++ reference uses C++20. Header extraction discovers system include paths through `CC` or `CXX` (defaulting to `cc` or `c++`); select a compiler whose standard-library headers the pinned libclang can parse.
+The C++ reference uses C++20. Header extraction finds the system include paths through `CC` or `CXX`, which default to `cc` and `c++`. Pick a compiler whose standard-library headers the pinned libclang can parse.
 
 ## Recovery
 
 - A bad crates.io or PyPI publish cannot be deleted, only yanked. Yank it and ship a fixed patch release.
-- If the seal gate blocks the release, the edition metadata does not match the version: rerun `mise run bump X.Y.Z` and review `rlmesh.toml`, or keep the release a pre-release.
+- If the seal gate blocks the release, the edition metadata does not match the version. Rerun `mise run bump X.Y.Z` and review `registry.toml`, or keep the release a pre-release.

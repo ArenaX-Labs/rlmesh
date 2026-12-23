@@ -1,9 +1,7 @@
 //! A one-lane vector env served as a scalar env.
 
-use rlmesh_spaces::SpaceSpec as WireSpec;
-
-use super::batch::{batch1, first_item, info0, lane0};
-use super::sync_wire::autoreset_mode;
+use super::batch::{batch1, info0, lane_frame, lane0};
+use super::sync_wire::{UNKNOWN_ENV_ID, autoreset_mode, observation_misfit};
 use super::{Env, VectorEnv, VectorSeed};
 use crate::spaces::Space;
 use crate::{Error, InfoDict, Metadata, Result, Value};
@@ -37,13 +35,13 @@ impl SingleLaneEnv {
         })
     }
 
-    fn observation_wire(&self) -> &WireSpec {
-        self.observation_space.spec().wire()
+    fn observation(&self, batch: Value) -> Result<Value> {
+        let space = self.observation_space.spec().wire();
+        lane0(space, batch).map_err(|err| {
+            let id = self.env.id().filter(|id| !id.is_empty());
+            observation_misfit(id.as_deref().unwrap_or(UNKNOWN_ENV_ID), space, &err)
+        })
     }
-}
-
-fn lane_error(err: Error) -> Error {
-    Error::environment(err.to_string())
 }
 
 impl Env for SingleLaneEnv {
@@ -61,16 +59,15 @@ impl Env for SingleLaneEnv {
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
         let (observation, info) = self.env.reset(seed.map(VectorSeed::One), options)?;
-        Ok((
-            lane0(self.observation_wire(), observation).map_err(lane_error)?,
-            info0(&info),
-        ))
+        Ok((self.observation(observation)?, info0(&info)))
     }
 
     fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
         let space = self.action_space.spec().wire();
         let actions = match action {
-            Some(action) => batch1(space, action).map_err(lane_error)?,
+            Some(action) => {
+                batch1(space, action).map_err(|err| Error::environment(err.to_string()))?
+            }
             None => match &space.spec {
                 Some(rlmesh_spaces::types::SpaceKind::Dict(dict)) if dict.keys.is_empty() => {
                     Value::Dict(Metadata::new())
@@ -94,7 +91,7 @@ impl Env for SingleLaneEnv {
         first("terminated values", terminated.len())?;
         first("truncated values", truncated.len())?;
         Ok((
-            lane0(self.observation_wire(), observation).map_err(lane_error)?,
+            self.observation(observation)?,
             rewards[0],
             terminated[0],
             truncated[0],
@@ -104,7 +101,7 @@ impl Env for SingleLaneEnv {
 
     fn render(&mut self) -> Result<Option<Value>> {
         match self.env.render()? {
-            Some(frames) => first_item(frames).map(Some).map_err(lane_error),
+            Some(frames) => lane_frame(frames, 0, 1).map(Some),
             None => Ok(None),
         }
     }

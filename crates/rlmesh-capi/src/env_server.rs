@@ -8,7 +8,7 @@ use crate::contract::RLMeshEnvContract;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVectorEnv};
 use crate::ffi;
 use crate::value::handle::write_out;
-use rlmesh::{EnvServer, EnvServerOptions, ServeOptions};
+use rlmesh::{EnvServer, EnvServerOptions, Protection, ServeOptions};
 use std::ffi::c_char;
 use std::sync::{
     Arc,
@@ -21,9 +21,29 @@ pub(crate) use crate::adapters::RLMeshEnvTags;
 #[derive(Clone, Copy)]
 pub struct RLMeshServeOptions {
     pub struct_size: usize,
-    pub has_close_timeout_seconds: bool,
-    pub _reserved: [u8; 7],
     pub close_timeout_seconds: f64,
+    pub suites: *const *const c_char,
+    pub suites_len: usize,
+    pub protection: i32,
+    pub has_close_timeout_seconds: bool,
+    pub has_protection: bool,
+    pub post_quantum_integrity: bool,
+    pub _reserved: [u8; 1],
+}
+fn protection(value: i32) -> Option<Protection> {
+    match value {
+        1 => Some(Protection::Integrity),
+        2 => Some(Protection::Encrypted),
+        _ => None,
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn rlmesh_protection_str(value: i32) -> *const c_char {
+    match protection(value) {
+        Some(Protection::Integrity) => c"integrity".as_ptr(),
+        Some(Protection::Encrypted) => c"encrypted".as_ptr(),
+        None => std::ptr::null(),
+    }
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -50,19 +70,20 @@ pub(crate) unsafe fn serve_options(
     let Some(o) = unsafe { sizing::read(ptr, "RLMeshServeOptions") }? else {
         return Ok(None);
     };
-    let duration = |has, v, name| {
-        if has {
-            ffi::duration(v, name).map(Some)
-        } else {
-            Ok(None)
-        }
-    };
+    if o._reserved != [0; 1] {
+        return Err(CapiError::type_error("reserved serve bytes must be zero"));
+    }
     Ok(Some(ServeOptions {
-        close_timeout: duration(
-            o.has_close_timeout_seconds,
-            o.close_timeout_seconds,
-            "close_timeout_seconds",
-        )?,
+        close_timeout: ffi::given(o.has_close_timeout_seconds, o.close_timeout_seconds)
+            .map(|seconds| ffi::duration(seconds, "close_timeout_seconds"))
+            .transpose()?,
+        protection: ffi::given(o.has_protection, o.protection)
+            .map(|value| {
+                protection(value).ok_or_else(|| CapiError::invalid_arg("invalid protection"))
+            })
+            .transpose()?,
+        suites: unsafe { ffi::suites(o.suites, o.suites_len) }?,
+        post_quantum_integrity: o.post_quantum_integrity,
     }))
 }
 unsafe fn options(
@@ -102,7 +123,9 @@ unsafe fn options(
         host,
     ))
 }
-pub struct RLMeshEnvServer {
+/// A call holds the server while it runs, so freeing the handle in a callback of that call is safe.
+pub struct RLMeshEnvServer(Arc<Served>);
+pub(crate) struct Served {
     server: EnvServer,
     contract: RLMeshEnvContract,
     stopped: Arc<AtomicBool>,
@@ -114,10 +137,15 @@ pub struct RLMeshEnvServer {
 }
 impl RLMeshEnvServer {
     pub(crate) fn facade(&self) -> &EnvServer {
+        &self.0.server
+    }
+}
+impl Served {
+    pub(crate) fn server(&self) -> &EnvServer {
         &self.server
     }
 }
-impl Drop for RLMeshEnvServer {
+impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.server.shutdown();
         self.stopped.store(true, Ordering::Release);
@@ -130,8 +158,10 @@ impl Drop for RLMeshEnvServer {
         rlmesh::binding::env_server_join_abandoned(&self.server);
     }
 }
-unsafe fn require<'a>(ptr: *const RLMeshEnvServer) -> Result<&'a RLMeshEnvServer, CapiError> {
-    unsafe { ptr.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null server"))
+pub(crate) unsafe fn require(ptr: *const RLMeshEnvServer) -> Result<Arc<Served>, CapiError> {
+    unsafe { ptr.as_ref() }
+        .map(|server| Arc::clone(&server.0))
+        .ok_or_else(|| CapiError::invalid_arg("null server"))
 }
 fn output(
     server: EnvServer,
@@ -149,7 +179,7 @@ fn output(
         /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
         write_out(
             out,
-            Box::into_raw(Box::new(RLMeshEnvServer {
+            Box::into_raw(Box::new(RLMeshEnvServer(Arc::new(Served {
                 server,
                 contract,
                 stopped,
@@ -158,7 +188,7 @@ fn output(
                 _claims: claims,
                 close_env_on_shutdown,
                 _factory_drain: None,
-            })),
+            })))),
         )
     }
 }
@@ -182,7 +212,7 @@ pub(crate) fn factory_output(
     unsafe {
         write_out(
             out,
-            Box::into_raw(Box::new(RLMeshEnvServer {
+            Box::into_raw(Box::new(RLMeshEnvServer(Arc::new(Served {
                 server,
                 contract,
                 stopped: Arc::new(AtomicBool::new(false)),
@@ -191,7 +221,7 @@ pub(crate) fn factory_output(
                 _claims: Vec::new(),
                 close_env_on_shutdown: true,
                 _factory_drain: Some(drain),
-            })),
+            })))),
         )
     }
 }
@@ -373,8 +403,18 @@ pub unsafe extern "C" fn rlmesh_env_server_wait(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_server_free(server: *mut RLMeshEnvServer) {
     guard_value((), || {
-        if !server.is_null() {
-            drop(unsafe { Box::from_raw(server) });
+        if server.is_null() {
+            return;
+        }
+        let RLMeshEnvServer(served) = *unsafe { Box::from_raw(server) };
+        if rlmesh::binding::env_server_in_callback(&served.server) {
+            // The callback is what a release waits for, so another thread waits for it.
+            let _ = std::thread::Builder::new()
+                .name("rlmesh-server-free".to_string())
+                .spawn(move || {
+                    let _ = served.server.shutdown();
+                    drop(served);
+                });
         }
     });
 }

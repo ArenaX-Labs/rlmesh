@@ -65,72 +65,89 @@ fn type_never_leaks_into_a_capture_map() {
 
 #[test]
 fn malformed_of_known_kind_still_hard_errors_in_every_mode() {
-    assert!(
-        serde_json::from_str::<EnvTags>(
+    fn env(json: &str) -> Result<(), String> {
+        serde_json::from_str::<EnvTags>(json)
+            .map(drop)
+            .map_err(|err| err.to_string())
+    }
+    fn model(json: &str) -> Result<(), String> {
+        serde_json::from_str::<ModelSpec>(json)
+            .map(drop)
+            .map_err(|err| err.to_string())
+    }
+    type Parse = fn(&str) -> Result<(), String>;
+    let rows: [(&str, Parse, &str, Option<&str>); 6] = [
+        (
+            "reversed state range",
+            env,
             r#"{"observation":{"s":{"type":"state","role":"r","range":[1.0,0.0]}},
                 "action":{"components":[]}}"#,
-        )
-        .is_err(),
-        "reversed range must hard-error"
-    );
-    assert!(
-        serde_json::from_str::<EnvTags>(
+            None,
+        ),
+        (
+            "zero-dim split field",
+            env,
             r#"{"observation":{"s":{"type":"split","fields":[{"role":"r","dim":0}]}},
                 "action":{"components":[]}}"#,
-        )
-        .is_err(),
-        "zero-dim split field must hard-error"
-    );
-    assert!(
-        serde_json::from_str::<EnvTags>(
+            None,
+        ),
+        (
+            "non-string type",
+            env,
             r#"{"observation":{"type":7},"action":{"components":[]}}"#,
-        )
-        .is_err(),
-        "non-string type must hard-error"
-    );
+            None,
+        ),
+        (
+            "reversed split field range",
+            env,
+            r#"{"observation": {"s": {"type": "split",
+                "fields": [{"role": "r", "dim": 1, "range": [1.0, 0.0]}]}},
+                "action": {"components": []}}"#,
+            Some("min <= max"),
+        ),
+        (
+            "reversed split field range beside a frame",
+            env,
+            r#"{"observation": {"s": {"type": "split",
+                "fields": [{"role": "r", "dim": 1, "range": [1.0, 0.0], "frame": "world"}]}},
+                "action": {"components": []}}"#,
+            Some("min <= max"),
+        ),
+        (
+            "reversed model component range",
+            model,
+            r#"{"input": {"type": "state",
+                "components": [{"role": "r", "range": [1.0, 0.0], "frame": "world"}]},
+                "output": {"components": []}}"#,
+            Some("min <= max"),
+        ),
+    ];
+    for (case, parse, json, expected) in rows {
+        let err = parse(json).expect_err(case);
+        if let Some(expected) = expected {
+            assert!(err.contains(expected), "{case}: {err}");
+        }
+    }
 }
 
 #[test]
 fn inner_leaves_carry_an_unknown_field_through_a_hop() {
     let env = normalize_env(
         r#"{"observation": {"s": {"type": "split",
-                "fields": [{"role": "r", "dim": 7, "frame": "world"}]}},
+                "fields": [{"role": "r", "dim": 7, "x-note": "world"}]}},
             "action": {"components": []}}"#,
     );
-    assert!(env.contains(r#""frame":"world""#), "got: {env}");
+    assert!(env.contains(r#""x-note":"world""#), "got: {env}");
     assert_eq!(normalize_env(&env), env, "normalize is not idempotent");
 
     let model = normalize_model(
-        r#"{"input": {"type": "state", "components": [{"role": "r", "frame": "world"}]},
+        r#"{"input": {"type": "state", "components": [{"role": "r", "x-note": "world"}]},
             "output": {"components": []}}"#,
     );
-    assert!(model.contains(r#""frame":"world""#), "got: {model}");
+    assert!(model.contains(r#""x-note":"world""#), "got: {model}");
     assert_eq!(
         normalize_model(&model),
         model,
         "normalize is not idempotent"
     );
-}
-
-#[test]
-fn reversed_range_still_hard_errors() {
-    for json in [
-        r#"{"observation": {"s": {"type": "split",
-                "fields": [{"role": "r", "dim": 1, "range": [1.0, 0.0]}]}},
-            "action": {"components": []}}"#,
-        r#"{"observation": {"s": {"type": "split",
-                "fields": [{"role": "r", "dim": 1, "range": [1.0, 0.0], "frame": "world"}]}},
-            "action": {"components": []}}"#,
-    ] {
-        let err = serde_json::from_str::<EnvTags>(json).unwrap_err();
-        assert!(err.to_string().contains("min <= max"), "got: {err}");
-    }
-
-    let err = serde_json::from_str::<ModelSpec>(
-        r#"{"input": {"type": "state",
-                "components": [{"role": "r", "range": [1.0, 0.0], "frame": "world"}]},
-            "output": {"components": []}}"#,
-    )
-    .unwrap_err();
-    assert!(err.to_string().contains("min <= max"), "got: {err}");
 }

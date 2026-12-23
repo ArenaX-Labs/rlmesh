@@ -31,6 +31,8 @@ static const char kMap[] =
     "\"limits\":{\"pos\":[[-0.6,0.6],[-0.4,0.4]]}}}";
 #define PARTS 2
 #define RLMESH_POLL_BOUND_US 20000
+/* How long the heap is read for in each cycle: several commands and heartbeats. */
+#define SETTLE_US 300000
 
 static uint64_t now_us(void) {
   struct timespec t;
@@ -421,6 +423,8 @@ int main(int argc, char** argv) {
             "usage: soak_robot <host:port#secret.hostkey> <cycles> <cut|hold|race|load> [max]\n");
     return 2;
   }
+  /* stdio allocates its buffer at the first line: before anything is measured. */
+  printf("soak: %s\n", argv[3]);
   int cycles = atoi(argv[2]);
   bool hold = strcmp(argv[3], "hold") == 0;
   long max_growth = argc > 4 ? atol(argv[4]) : 2048;
@@ -450,7 +454,7 @@ int main(int argc, char** argv) {
     printf(rc == 0 ? "ok\n" : "FAIL\n");
     return rc;
   }
-  rlmesh_device_robot_config_t config = {address, NULL, NULL, 0, "eyes", kMap, 50, fill_random};
+  rlmesh_device_robot_config_t config = {address, "eyes", kMap, 50, fill_random};
   rlmesh_device_robot_t* robot = NULL;
   if (rlmesh_device_robot_new(&config, &robot) != RLMESH_DEVICE_OK) {
     fprintf(stderr, "rlmesh_device_robot_new failed\n");
@@ -469,6 +473,7 @@ int main(int argc, char** argv) {
   uint64_t start = now_us(), next_sample = 0;
   size_t* held = calloc((size_t)cycles + 1, sizeof *held);
   int cycle = 0, ok = 1;
+  bool driven = false;
   uint64_t accepted_mark = 0, broke_at = now_us(), cycle_start = now_us();
   uint64_t settle_until = 0;
   size_t least = SIZE_MAX;
@@ -574,8 +579,8 @@ int main(int argc, char** argv) {
       static uint64_t next_trace;
       if (getenv("SOAK_TRACE") != NULL && now >= next_trace) {
         next_trace = now + 500000;
-        rlmesh_zenoh_view_stats_t v;
-        rlmesh_zenoh_view_stats(&z, &v);
+        rlmesh_zenoh_stats_t v;
+        rlmesh_zenoh_stats(&z, &v);
         printf(
             "  t %5.1f echoes %llu accepted %llu superseded %u failed %u unsent %u live %zu "
             "relayed %ld\n",
@@ -659,13 +664,13 @@ int main(int argc, char** argv) {
       }
       rlmesh_device_datagram_stats_t dgram = {0};
       rlmesh_device_robot_datagram_stats(robot, &dgram);
-      rlmesh_zenoh_view_stats_t views;
-      rlmesh_zenoh_view_stats(&z, &views);
+      rlmesh_zenoh_stats_t stats;
+      rlmesh_zenoh_stats(&z, &stats);
       printf(
           "held loop: %ld ms a second; %llu chunks over the datagram path, %llu taken 64 ms "
           "or more late, %llu refused expired, %u replaced by a newer one waiting\n",
           hold_loop_ms, (unsigned long long)dgram.received, (unsigned long long)late,
-          (unsigned long long)expired, views.dgram_superseded);
+          (unsigned long long)expired, stats.dgram_superseded);
       ok_load = ok_load && dgram.active && dgram.received > (uint64_t)cycles * 20u && late == 0 &&
                 expired == 0;
     }
@@ -688,11 +693,16 @@ int main(int argc, char** argv) {
       broke_at = now;
       accepted_mark = status.chunks_accepted;
     }
+    if (status.phase != 4) driven = false;
     if (status.phase == 4 && now >= next_sample) {
+      driven = true;
       for (int i = 0; i < PARTS; ++i) {
         rlmesh_device_tick_t tick;
-        if (rlmesh_device_robot_tick(robot, (uint8_t)parts[i], now, &tick) == 1 &&
-            tick.has_action && tick.value_len == sizeof position[i]) {
+        bool ticked = rlmesh_device_robot_tick(robot, (uint8_t)parts[i], now, &tick) == 1;
+        if (!ticked || (tick.mode != RLMESH_DEVICE_DRIVING && tick.mode != RLMESH_DEVICE_HOLD)) {
+          driven = false;
+        }
+        if (ticked && tick.has_action && tick.value_len == sizeof position[i]) {
           memcpy(position[i], tick.value, sizeof position[i]);
         }
         rlmesh_device_robot_publish(robot, (uint8_t)parts[i], now, (const uint8_t*)position[i],
@@ -710,22 +720,27 @@ int main(int argc, char** argv) {
     }
     if (status.phase == 4 && settle_until == 0 && hold_until == 0 && now >= broke_at + 1000000 &&
         status.chunks_accepted >= accepted_mark + 25) {
-      settle_until = now + 1000000;
+      settle_until = now + SETTLE_US;
+      cycle_start = now;
       least = SIZE_MAX;
     }
-    if (settle_until != 0) {
+    /* A part without a lease holds no key and no commands: 2 to 3 KB less than a driven one. */
+    if (settle_until != 0 && !driven) {
+      settle_until = now + SETTLE_US;
+      least = SIZE_MAX;
+    } else if (settle_until != 0) {
       size_t live = heap_live();
       if (live < least) least = live;
       if (now >= settle_until) {
         held[cycle] = least;
-        rlmesh_zenoh_view_stats_t views;
-        rlmesh_zenoh_view_stats(&z, &views);
+        rlmesh_zenoh_stats_t stats;
+        rlmesh_zenoh_stats(&z, &stats);
         uint32_t tasks = port_tasks_held();
         printf(
             "cycle %3d  %6.1f s  attaches %3u  heap held %8zu  (%+6ld)  transport failures %u  "
             "tasks %u\n",
             cycle, (double)(now - start) / 1e6, rlmesh_device_robot_attaches(robot), least,
-            cycle > 0 ? (long)least - (long)held[cycle - 1] : 0L, views.failed, tasks);
+            cycle > 0 ? (long)least - (long)held[cycle - 1] : 0L, stats.failed, tasks);
         if (tasks > MAX_TASKS) ok = 0;
         fflush(stdout);
         settle_until = 0;
@@ -743,7 +758,8 @@ int main(int argc, char** argv) {
       }
     }
     if (now - cycle_start > cycle_limit) {
-      printf("cycle %d: no re-attach taking commands within %u s (phase %u, fault %u)\n", cycle,
+      printf("cycle %d: no %s within %u s (phase %u, fault %u)\n", cycle,
+             settle_until != 0 ? "moment with every part driven" : "re-attach taking commands",
              (unsigned)(cycle_limit / 1000000u), status.phase, status.fault);
       ok = 0;
       break;

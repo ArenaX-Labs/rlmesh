@@ -309,7 +309,7 @@ pub fn robot_tags(
         "observation": serde_json::to_value(ObsNode::Dict(observation)).ok()?,
         "action": {"components": components},
     });
-    match serde_json::from_value(tags) {
+    match rlmesh_adapters::v1::parse_value(tags) {
         Ok(tags) => Some(tags),
         Err(err) => {
             tracing::warn!(%err, "the robot's parts give no consistent tags; it publishes none");
@@ -582,7 +582,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(robot.dtype, DType::F64);
-        let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
+        let tags = crate::lockstep::map::contract_tags(&robot.contract)
+            .unwrap()
+            .unwrap()
+            .0;
         let roles: Vec<(Option<&str>, u32, Option<&str>)> = tags
             .action
             .components
@@ -645,7 +648,10 @@ mod tests {
             ]
         );
         assert_eq!((v.dtype, floats(v)), (DType::F64, vec![7.0, 8.0]));
-        let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
+        let tags = crate::lockstep::map::contract_tags(&robot.contract)
+            .unwrap()
+            .unwrap()
+            .0;
         let components: Vec<_> = tags
             .action
             .components
@@ -666,7 +672,10 @@ mod tests {
     fn an_action_names_its_body_part_only_to_tell_two_parts_apart() {
         let parts = |robot: &str| -> Vec<Option<String>> {
             let robot = contract(robot).unwrap();
-            let tags = crate::lockstep::map::contract_tags(&robot.contract).unwrap();
+            let tags = crate::lockstep::map::contract_tags(&robot.contract)
+                .unwrap()
+                .unwrap()
+                .0;
             tags.action
                 .components
                 .iter()

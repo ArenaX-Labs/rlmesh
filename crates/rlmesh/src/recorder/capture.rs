@@ -1,7 +1,9 @@
 //! Best-effort live capture shared by both run drivers.
 use super::{EpisodeRecord, MediaRef, RecorderCaptureOptions, State, lock, os};
-use crate::env::factory::{py_repr, py_str};
-use crate::{EpisodeResult, Error, Result, RunContext, RunHooks, RunResult, StepEvent, Value};
+use crate::value::repr::{py_repr, py_str};
+use crate::{
+    EpisodeResult, Error, Flow, Result, RunContext, RunHooks, RunResult, StepEvent, Value,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -50,6 +52,8 @@ pub(super) struct Capture {
     captured: BTreeSet<String>,
     video_path: Option<String>,
     tap: Option<super::ArtifactTap>,
+    /// A failed `render()` of the running episode was warned about.
+    render_warned: bool,
 }
 impl Capture {
     pub(super) fn new(
@@ -73,6 +77,7 @@ impl Capture {
             disabled: BTreeSet::new(),
             captured: BTreeSet::new(),
             video_path: None,
+            render_warned: false,
             options,
         }
     }
@@ -93,18 +98,40 @@ impl Capture {
         }
         self.cameras = Some(cameras);
     }
-    fn read(&self, event: &StepEvent, camera: &str) -> Option<crate::view::Frame> {
+    fn read(&mut self, event: &StepEvent, camera: &str) -> Option<crate::view::Frame> {
         if Some(camera) == self.render_camera.as_deref() {
             if self.explicit
                 && let Some(frame) = crate::view::read_frame(&event.read, camera)
             {
                 return Some(frame);
             }
-            let ctx = self.context.as_ref()?;
+            let ctx = Arc::clone(self.context.as_ref()?);
             let mut sources = ctx.frame_sources().ok()?;
-            return crate::view::frame(&sources.render.as_mut()?.call().ok()?);
+            let rendered = sources.render.as_mut()?.call();
+            drop(sources);
+            let frame = match rendered {
+                Ok(frame) => frame,
+                Err(err) => {
+                    self.missed_render(event, &err);
+                    return None;
+                }
+            };
+            return crate::view::frame(&frame);
         }
         crate::view::read_frame(&event.read, camera)
+    }
+    /// Warns, once per episode, that the env's `render()` failed on `event`'s step, which
+    /// records no frame for it.
+    fn missed_render(&mut self, event: &StepEvent, err: &Error) {
+        if std::mem::replace(&mut self.render_warned, true) {
+            return;
+        }
+        warn(format!(
+            "recorder: the environment failed to render lane 0 at tick {} of episode {}: {err}. \
+             The recording goes on without that frame and does not warn again for this episode.",
+            event.step + 1,
+            event.episode
+        ));
     }
     fn write_frame(&mut self, camera: &str, frame: crate::view::Frame) -> Result<()> {
         if !self.writers.contains_key(camera) {
@@ -225,7 +252,7 @@ impl RunHooks for Capture {
     fn artifacts(&mut self) -> Option<super::ArtifactTap> {
         self.tap.clone()
     }
-    fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<()> {
+    fn on_episode_start(&mut self, _episode: i64, _seed: Option<i64>) -> Result<Flow> {
         if (self.cameras.as_ref().is_none_or(|c| !c.is_empty()))
             && let Some(ctx) = &self.context
             && ctx.num_envs()? > 1
@@ -236,9 +263,10 @@ impl RunHooks for Capture {
         }
         self.writers.clear();
         self.video_path = None;
-        Ok(())
+        self.render_warned = false;
+        Ok(Flow::Continue)
     }
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    fn on_step(&mut self, event: &StepEvent) -> Result<Flow> {
         self.sources();
         for key in &self.options.video_info_keys {
             if let Some(Value::Text(path)) = event.info.get(key)
@@ -281,7 +309,7 @@ impl RunHooks for Capture {
                 ));
             }
         }
-        Ok(())
+        Ok(Flow::Continue)
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
         let index = lock(&self.state).workloads[self.index].episodes.len() as i64;
@@ -342,7 +370,13 @@ impl RunHooks for Capture {
                 lock(&self.state).adopt(windows, rel);
             }
         }
-        lock(&self.state).telemetry[self.index].extend(result.telemetry.iter().cloned());
+        let mut state = lock(&self.state);
+        state.telemetry[self.index].extend(result.telemetry.iter().cloned());
+        let workload = &mut state.workloads[self.index];
+        if workload.stop_reason.is_none() {
+            workload.stop_reason.clone_from(&result.stop_reason);
+        }
+        drop(state);
         let missing: Vec<_> = self
             .cameras
             .as_ref()

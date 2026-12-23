@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use rlmesh_session_core::spec::rotation::{self, Matrix};
+use rlmesh_protocol::spec::rotation::{self, Matrix};
 
 use crate::spec::RotationEncoding;
 
@@ -75,7 +75,7 @@ impl RotationLiteral {
                 [value[0], value[2], value[4]],
                 [value[1], value[3], value[5]],
             ),
-            other => rotation::to_matrix(value, crate::lower::rotation(other)),
+            other => rotation::to_matrix(value, other.into()),
         }
     }
 }
@@ -136,6 +136,31 @@ mod tests {
             json,
             r#"{"encoding":"rot6d","value":[0.0,-1.0,0.0,1.0,0.0,0.0]}"#
         );
+    }
+
+    #[test]
+    fn a_rot6d_literal_denotes_the_rotation_its_two_columns_span() {
+        use rlmesh_protocol::spec::rotation::{Rotation, to_matrix};
+        let want = to_matrix(&[0.2, -0.4, 0.3, 0.8], Rotation::QuatXyzw);
+        let column = |col: usize| [want[0][col], want[1][col], want[2][col]];
+        let (c0, c1) = (column(0), column(1));
+        for (encoding, value) in [
+            ("rot6d", [c0[0], c0[1], c0[2], c1[0], c1[1], c1[2]]),
+            ("rot6d_rowmajor", [c0[0], c1[0], c0[1], c1[1], c0[2], c1[2]]),
+        ] {
+            let literal: RotationLiteral =
+                serde_json::from_value(serde_json::json!({"encoding": encoding, "value": value}))
+                    .expect(encoding);
+            let got = literal.matrix();
+            for (row, want_row) in want.iter().enumerate() {
+                for (col, want_entry) in want_row.iter().enumerate() {
+                    assert!(
+                        (got[row][col] - want_entry).abs() < 1e-12,
+                        "{encoding}: {got:?} vs {want:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

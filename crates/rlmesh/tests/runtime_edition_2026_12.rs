@@ -4,13 +4,14 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rlmesh::binding::runtime::{RuntimeError, RuntimeReport, RuntimeSessionSpec};
-use rlmesh_proto::core::v1::AutoresetMode;
-use rlmesh_proto::spaces::v1::{MetaMap, meta_value};
-use rlmesh_proto::{Edition, EditionDefaults};
+use rlmesh::binding::{Edition, EditionDefaults};
+use rlmesh_spaces::{AutoresetMode, EnvContract, MetaMap, MetaValue};
 use serde_json::{Value, json};
 
 #[path = "runtime_common/mod.rs"]
 mod common;
+#[path = "common/golden.rs"]
+mod golden;
 
 use common::*;
 
@@ -27,21 +28,11 @@ fn assert_frozen(name: &str, record: &Value) {
         "{}\n",
         serde_json::to_string_pretty(record).expect("the scenario record serializes")
     );
-    let path = fixture_path(name);
-    if std::env::var("RLMESH_UPDATE_FIXTURES").as_deref() == Ok("1") {
-        let parent = path.parent().expect("fixture path has a parent");
-        std::fs::create_dir_all(parent).expect("the fixture directory is writable");
-        std::fs::write(&path, &got).expect("the fixture is writable");
-        return;
-    }
-    let want = std::fs::read_to_string(&path)
-        .unwrap_or_else(|err| panic!("{name}: cannot read fixture {}: {err}", path.display()));
-    assert_eq!(
-        got,
-        want,
-        "{name}: workflow edition 2026.12 behavior changed (this is a sealed-edition break, not a \
-         golden to update); the fix is a new edition, never an edit of {}",
-        path.display()
+    golden::assert_golden(
+        &fixture_path(name),
+        &got,
+        "workflow edition 2026.12 behavior changed: a sealed-edition break, not a golden to \
+         update; the fix is a new edition, never an edit of this fixture",
     );
 }
 
@@ -143,12 +134,12 @@ fn ledger(model: &TestModel) -> Value {
     Value::Array(rows)
 }
 
-fn meta_text(value: &rlmesh_proto::spaces::v1::MetaValue) -> Value {
-    match value.kind.as_ref() {
-        Some(meta_value::Kind::Text(text)) => json!(text),
-        Some(meta_value::Kind::Integer(number)) => json!(number),
-        Some(meta_value::Kind::Number(number)) => json!(number),
-        Some(meta_value::Kind::Bool(flag)) => json!(flag),
+fn meta_text(value: &MetaValue) -> Value {
+    match value {
+        MetaValue::String(text) => json!(text),
+        MetaValue::Int(number) => json!(number),
+        MetaValue::Float(number) => json!(number),
+        MetaValue::Bool(flag) => json!(flag),
         _ => json!("<non-scalar>"),
     }
 }
@@ -158,7 +149,6 @@ fn meta_record(meta: &Option<MetaMap>) -> Value {
         return Value::Null;
     };
     let mut entries: Vec<(&String, Value)> = meta
-        .entries
         .iter()
         .map(|(key, value)| (key, meta_text(value)))
         .collect();
@@ -175,16 +165,8 @@ fn meta_records(metas: &[Option<MetaMap>]) -> Value {
     Value::Array(metas.iter().map(meta_record).collect())
 }
 
-fn option_records(options: &[Option<rlmesh_spaces::MetaMap>]) -> Value {
-    let wire: Vec<Option<MetaMap>> = options
-        .iter()
-        .map(|options| {
-            options
-                .as_ref()
-                .map(rlmesh::binding::data::meta_map_to_proto)
-        })
-        .collect();
-    meta_records(&wire)
+fn option_records(options: &[Option<MetaMap>]) -> Value {
+    meta_records(options)
 }
 
 fn observations(hooks: &RecordingHooks, ids: &mut Ids) -> Value {
@@ -199,7 +181,7 @@ fn observations(hooks: &RecordingHooks, ids: &mut Ids) -> Value {
             json!({
                 "episodes": ids.labels(&observation.episode_ids),
                 "observation": observation.observation,
-                "raw_observation": observation.observation,
+                "raw_observation": observation.raw_observation,
                 "infos": meta_record(&observation.infos),
             })
         })
@@ -231,7 +213,7 @@ async fn refusal_prefix(spec: RuntimeSessionSpec) -> Value {
 }
 
 fn unknown_edition_refusal_prefix(edition: &str) -> Value {
-    let unknown = rlmesh_proto::Edition::parse(edition)
+    let unknown = rlmesh::binding::Edition::parse(edition)
         .expect_err("the runtime refuses an edition this build does not know");
     json!(
         unknown
@@ -250,22 +232,49 @@ fn every_edition_defaults_field_is_pinned_by_a_scenario() {
         driver_owned_reset_modes,
         success_info_keys,
         conformance_warning_info_key,
-    } = *rlmesh_proto::defaults(Edition::E2026_12);
+    } = *rlmesh::binding::edition_defaults(Edition::E2026_12);
 
     assert_eq!(default_max_episode_steps, 100_000);
     assert_eq!(trial_index_option_key, "trial_index");
-    assert_eq!(
-        driver_owned_reset_modes,
-        [AutoresetMode::Disabled, AutoresetMode::Unspecified]
-    );
+    assert_eq!(driver_owned_reset_modes, [AutoresetMode::Disabled]);
     assert_eq!(success_info_keys, ["is_success", "success", "task_success"]);
     assert_eq!(conformance_warning_info_key, "rlmesh.conformance.warning");
 }
 
 #[tokio::test]
+async fn observation_rows_keep_the_raw_observation_a_transform_replaced() {
+    let marker = 9;
+    let hooks = Arc::new(RecordingHooks {
+        observation_marker: Some(marker),
+        ..Default::default()
+    });
+    new_driver(
+        one_episode_spec(),
+        TestEnv::default(),
+        TestModel::default(),
+        hooks.clone(),
+    )
+    .run()
+    .await
+    .expect("the transformed route completes");
+
+    let rows = observations(&hooks, &mut Ids::default());
+    let rows = rows.as_array().expect("observation rows are a list");
+    assert!(!rows.is_empty());
+    for row in rows {
+        let raw = row["raw_observation"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a transformed row records its raw observation: {row}"));
+        let mut transformed = vec![json!(marker)];
+        transformed.extend(raw.iter().cloned());
+        assert_eq!(row["observation"], Value::Array(transformed), "{row}");
+    }
+}
+
+#[tokio::test]
 async fn scenario_01_disabled_single_env_episode() {
     let env = TestEnv {
-        final_info: Some(meta_map("is_success", meta_value::Kind::Bool(true))),
+        final_info: Some(meta_map("is_success", MetaValue::Bool(true))),
         ..Default::default()
     };
     let model = TestModel::default();
@@ -458,7 +467,7 @@ async fn scenario_06_chunk_replay() {
     .expect("the chunked route completes");
 
     let stale_model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()
     };
@@ -475,10 +484,12 @@ async fn scenario_06_chunk_replay() {
         stale_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_prefetch(1)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+    )
     .run()
     .await
-    .expect("the prefetching route completes");
+    .expect("the delayed route completes");
     let first_plans: Vec<u8> = ledger_per_episode(&stale_model)
         .iter()
         .filter_map(|(_, entries)| entries.first().map(|(_, own)| own.1))
@@ -505,10 +516,6 @@ async fn scenario_06_chunk_replay() {
             "episodes_in_ledger": first_plans.len(),
             "first_plan_observation_per_episode": first_plans,
         },
-        "prefetching_whole_batch_tripwire": {
-            "two_lanes": chunked_run_logs(vec![2, 3]).await.matches("chunk replay is whole-batch").count(),
-            "one_lane": chunked_run_logs(vec![2]).await.matches("chunk replay is whole-batch").count(),
-        },
         "lockstep_per_lane_replay": {
             "predict_rows": lanes_model.rows.lock().expect("row recorder poisoned").clone(),
             "played_per_lane": (0..2).map(|lane| lanes_env.lane_played(lane)).collect::<Vec<_>>(),
@@ -520,9 +527,11 @@ async fn scenario_06_chunk_replay() {
 #[tokio::test]
 async fn scenario_07_observation_history() {
     let mut leads = Vec::new();
+    // The frozen record keys each run by `prefetch_lead`: a lead of n is an inference delay of n + 1.
     for lead in 0u32..3 {
+        let delay = if lead == 0 { 0 } else { lead + 1 };
         let model = TestModel {
-            replay_frames: 3,
+            replay_frames: 3 + delay as usize,
             wants_history: true,
             ..Default::default()
         };
@@ -535,7 +544,7 @@ async fn scenario_07_observation_history() {
             model.clone(),
             Arc::new(RecordingHooks::default()),
         )
-        .with_prefetch(lead)
+        .with_schedule(rlmesh::binding::runtime::ChunkSchedule::new(4, delay, 1, None).unwrap())
         .run()
         .await
         .expect("the history route completes");
@@ -550,7 +559,7 @@ async fn scenario_07_observation_history() {
     }
 
     let across_model = TestModel {
-        replay_frames: 2,
+        replay_frames: 4,
         wants_history: true,
         predict_delay: Some(Duration::from_millis(20)),
         ..Default::default()
@@ -568,10 +577,12 @@ async fn scenario_07_observation_history() {
         across_model.clone(),
         Arc::new(RecordingHooks::default()),
     )
-    .with_prefetch(1)
+    .with_schedule(
+        rlmesh::binding::runtime::ChunkSchedule::new(3, 2, 1, None).expect("a valid schedule"),
+    )
     .run()
     .await
-    .expect("the route prefetching across a reset completes");
+    .expect("the delayed route across a reset completes");
     let per_episode = ledger_per_episode(&across_model);
     let contiguous_once = per_episode.iter().all(|(_, entries)| {
         let steps = delivered_steps(entries);
@@ -799,29 +810,21 @@ async fn scenario_09_episode_id_and_trial_authority() {
 #[tokio::test]
 async fn scenario_10_refusal_set() {
     let same_step = RuntimeSessionSpec {
-        env_contract: rlmesh_proto::core::v1::EnvContract {
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::SameStep as i32,
-            ..one_episode_spec().env_contract
-        },
-        ..one_episode_spec()
-    };
-    let unknown_autoreset = RuntimeSessionSpec {
-        env_contract: rlmesh_proto::core::v1::EnvContract {
-            autoreset_mode: 99,
+        env_contract: EnvContract {
+            autoreset_mode: AutoresetMode::SameStep,
             ..one_episode_spec().env_contract
         },
         ..one_episode_spec()
     };
     let lockstep_vector = RuntimeSessionSpec {
-        env_contract: rlmesh_proto::core::v1::EnvContract {
-            autoreset_mode: rlmesh_proto::core::v1::AutoresetMode::Disabled as i32,
+        env_contract: EnvContract {
+            autoreset_mode: AutoresetMode::Disabled,
             ..vector_spec(2, 2).env_contract
         },
         ..vector_spec(2, 2)
     };
     let record = json!({
         "same_step_autoreset": refusal_prefix(same_step).await,
-        "unknown_autoreset_mode": refusal_prefix(unknown_autoreset).await,
         "lockstep_vector_without_next_step": refusal_prefix(lockstep_vector).await,
         "unknown_edition": unknown_edition_refusal_prefix("2020.01"),
     });

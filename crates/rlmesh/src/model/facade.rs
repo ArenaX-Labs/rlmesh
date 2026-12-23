@@ -25,8 +25,9 @@ pub(crate) use queue::Shared;
 pub(crate) use serve::run_local;
 
 use calls::Resolved;
-use erased::{Erased, check_native_chunk};
-use serve::serve_blocking;
+use erased::Erased;
+pub(crate) use erased::check_native_chunk;
+pub(super) use serve::serve_blocking;
 
 const SERVE_GRACE: Duration = Duration::from_secs(5);
 
@@ -40,7 +41,9 @@ pub struct ModelOptions {
     pub on_episode_end: Option<Box<dyn FnMut(&str) -> Result<()> + Send>>,
     /// Replaces [`Policy::close`].
     pub on_close: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
-    /// Allow `module:callable` custom-input entrypoints in the spec.
+    /// Allow custom-input entrypoints in the spec that this process has not registered. A name
+    /// registered with [`register_entrypoint`](crate::ext::register_entrypoint) runs either
+    /// way.
     pub trust_entrypoints: bool,
 }
 
@@ -61,8 +64,8 @@ pub struct ModelServeOptions {
     /// The participant the model joins the session at `address` as: `serve("lab:7447",
     /// name: "policy")` is reached at `lab:7447/policy`.
     pub name: Option<String>,
-    /// The transport lifecycle policy; `None` drain and close timeouts take
-    /// a 5 s cap.
+    /// The lifecycle policy. A `None` close timeout is 30 s, and the same value
+    /// bounds joining the session.
     pub options: Option<ServeOptions>,
     /// Cancelling it stops the server (drain, close), and `serve` fails with
     /// the cancellation class.
@@ -88,6 +91,7 @@ pub struct Model {
 
 struct Handle {
     shared: Arc<Shared>,
+    drop_grace: Duration,
 }
 
 impl Drop for Handle {
@@ -105,7 +109,7 @@ impl Drop for Handle {
                 let _ = done.send(());
             });
         if wait {
-            let _ = finished.recv_timeout(SERVE_GRACE);
+            let _ = finished.recv_timeout(self.drop_grace);
         }
     }
 }
@@ -166,6 +170,7 @@ pub(crate) fn construct(
     let allow_fusion = policy.allow_fusion();
     let reset_options = policy.has_reset_options();
     let execution_horizon = policy.execution_horizon();
+    let preprocessor = calls::Preprocessor(policy.preprocessor());
     if let Some(horizon) = execution_horizon {
         crate::run::check_horizon(horizon, native_chunk)?;
     }
@@ -175,27 +180,43 @@ pub(crate) fn construct(
         on_close,
         trust_entrypoints,
     } = options;
+    let spec = spec.or(decl.spec);
+    if let Some(SpecArg::ModelSpec(spec)) = &spec {
+        crate::adapters::warn_unknown_words(spec)?;
+    }
     let resolved = Resolved {
         corners: decl.corners,
         context: decl.context,
         static_native_chunk: decl.native_chunk,
         native_chunk,
         allow_fusion,
-        spec: spec.or(decl.spec),
+        spec,
         workflow_edition: decl.workflow_edition,
         type_name: decl.type_name,
         load_keys: decl.load_keys,
         trust_entrypoints,
         reset_options,
         execution_horizon,
+        preprocessor,
     };
     let shared = Shared::start(policy, resolved, on_episode_end, on_close)?;
     Ok(Model {
-        handle: Arc::new(Handle { shared }),
+        handle: Arc::new(Handle {
+            shared,
+            drop_grace: SERVE_GRACE,
+        }),
     })
 }
 
 impl Model {
+    #[cfg(test)]
+    pub(crate) fn with_drop_grace(mut self, grace: Duration) -> Self {
+        Arc::get_mut(&mut self.handle)
+            .expect("the only handle to a new model")
+            .drop_grace = grace;
+        self
+    }
+
     /// Build a model from `source`, loading it now with an empty config. A
     /// closure is a policy too (`Model::new(|obs| Ok(..),
     /// ModelOptions::default())`).
@@ -281,7 +302,7 @@ impl Model {
     pub(crate) fn serve_host(
         &self,
         address: &str,
-        options: ModelServeOptions,
+        mut options: ModelServeOptions,
         foreground: bool,
     ) -> Result<()> {
         if crate::env::server::in_async_context() {
@@ -290,7 +311,8 @@ impl Model {
             ));
         }
         self.shared().check_not_reentrant("serve()")?;
-        serve_blocking(self.shared(), address, options, foreground, None)
+        let cancels = crate::ext::subscribe_all(options.cancel.take())?;
+        serve_blocking(self.shared(), address, options, foreground, cancels)
     }
 
     /// The async twin of [`serve`](Model::serve): installs no signal handlers. Dropping the
@@ -299,32 +321,22 @@ impl Model {
     pub fn serve_async(
         &self,
         address: &str,
-        options: ModelServeOptions,
+        mut options: ModelServeOptions,
     ) -> impl std::future::Future<Output = Result<()>> + Send + 'static {
         let shared = Arc::clone(self.shared());
         let address = address.to_string();
         async move {
             shared.check_not_reentrant("serve_async()")?;
-            if options
-                .cancel
-                .as_ref()
-                .is_some_and(crate::ext::CancelToken::take)
-            {
-                return Err(Error::Cancelled);
-            }
             let dropped = crate::ext::CancelToken::new();
-            let guard = DropCancels(Some(dropped.clone()));
+            let cancels = crate::ext::subscribe_all(
+                options.cancel.take().into_iter().chain([dropped.clone()]),
+            )?;
+            let guard = DropCancels(Some(dropped));
             let (tx, rx) = tokio::sync::oneshot::channel();
             std::thread::Builder::new()
                 .name("rlmesh-model-server".to_string())
                 .spawn(move || {
-                    let _ = tx.send(serve_blocking(
-                        &shared,
-                        &address,
-                        options,
-                        false,
-                        Some(dropped),
-                    ));
+                    let _ = tx.send(serve_blocking(&shared, &address, options, false, cancels));
                 })
                 .map_err(|err| {
                     Error::Internal(format!("failed to spawn the server thread: {err}"))
@@ -357,61 +369,37 @@ impl Drop for DropCancels {
 }
 
 pub(crate) struct CancelWatcher {
-    stop: Arc<AtomicBool>,
     fired: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    _on_fire: Arc<crate::ext::OnFire>,
 }
 
 impl CancelWatcher {
     pub(crate) fn start(
-        tokens: Vec<crate::ext::CancelToken>,
+        cancels: Vec<crate::ext::CancelSubscription>,
         trigger: ShutdownTrigger,
     ) -> CancelWatcher {
-        let tokens: Vec<_> = tokens
-            .iter()
-            .map(crate::ext::CancelToken::subscribe)
-            .collect();
-        let stop = Arc::new(AtomicBool::new(false));
         let fired = Arc::new(AtomicBool::new(false));
-        let (stop_flag, fired_flag) = (Arc::clone(&stop), Arc::clone(&fired));
-        let thread = if tokens.is_empty() {
-            None
-        } else {
-            std::thread::Builder::new()
-                .name("rlmesh-cancel".to_string())
-                .spawn(move || {
-                    while !stop_flag.load(Ordering::SeqCst) {
-                        if tokens.iter().any(crate::ext::CancelSubscription::fired) {
-                            fired_flag.store(true, Ordering::SeqCst);
-                            trigger.trigger("cancelled");
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                })
-                .ok()
-        };
+        let cancels = Arc::new(cancels);
+        let on_fire: Arc<crate::ext::OnFire> = Arc::new({
+            let (cancels, fired) = (Arc::clone(&cancels), Arc::clone(&fired));
+            move || {
+                if cancels.iter().any(crate::ext::CancelSubscription::fired) {
+                    fired.store(true, Ordering::SeqCst);
+                    trigger.trigger("cancelled");
+                }
+            }
+        });
+        for cancel in cancels.iter() {
+            cancel.on_fire(&on_fire);
+        }
+        on_fire();
         CancelWatcher {
-            stop,
             fired,
-            thread,
+            _on_fire: on_fire,
         }
     }
 
-    pub(crate) fn stop(mut self) -> bool {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub(crate) fn stop(self) -> bool {
         self.fired.load(Ordering::SeqCst)
-    }
-}
-
-impl Drop for CancelWatcher {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }

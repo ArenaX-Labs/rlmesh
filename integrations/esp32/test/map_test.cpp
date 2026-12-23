@@ -45,18 +45,35 @@ int main() {
     return 1;
   }
 
+  rlmesh::detail::MapWriter defaults;
+  rlmesh::detail::write(defaults, "lid", rlmesh::Gripper{.hz = 20});
+  rlmesh::detail::write(
+      defaults, "wheel",
+      rlmesh::Joints<1>{.names = {"axle"}, .hz = 50, .command = Command::Velocity});
+  String safe = defaults.json();
+  if (!defaults.ok() || strstr(safe.c_str(), "\"position\",\"safe\":\"hold\"") == nullptr ||
+      strstr(safe.c_str(), "\"velocity\",\"safe\":\"stop\"") == nullptr) {
+    fprintf(stderr, "defaults: %s\n", safe.c_str());
+    return 1;
+  }
+
   struct {
     const char* what;
     bool ok;
   } cases[] = {
-      {"a gripper without a safe behaviour",
-       valid(rlmesh::Gripper{.hz = 20, .safe = std::nullopt})},
-      {"commanded joints without a safe behaviour",
+      {"a velocity that holds",
        valid(rlmesh::Joints<1>{
-           .names = {"a"}, .hz = 50, .command = Command::Velocity, .safe = std::nullopt})},
+           .names = {"a"}, .hz = 50, .command = Command::Velocity, .safe = Safe::Hold})},
       {"a commanded custom part without a safe behaviour",
        valid(rlmesh::Custom<float>{
            .kind = "k", .field = "f", .hz = 10, .command = "set", .safe = std::nullopt})},
+      {"a custom velocity that holds",
+       valid(rlmesh::Custom<float>{
+           .kind = "k", .field = "f", .hz = 10, .command = "velocity", .safe = Safe::Hold})},
+      {"a start outside its limits",
+       valid(rlmesh::Joints<1>{
+           .names = {"a"}, .hz = 50, .command = Command::Position, .limits = {{0.5, 1}}})},
+      {"a gripper that starts outside its range", valid(rlmesh::Gripper{.hz = 20, .start = 90})},
       {"a missing joint name",
        valid(rlmesh::Joints<2>{.names = {"a"}, .hz = 50, .safe = Safe::Hold})},
       {"a missing custom kind",

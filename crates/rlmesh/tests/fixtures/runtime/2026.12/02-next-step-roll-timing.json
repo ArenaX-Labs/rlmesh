@@ -565,9 +565,7 @@
         "observation": [
           0
         ],
-        "raw_observation": [
-          0
-        ]
+        "raw_observation": null
       },
       {
         "episodes": [
@@ -578,9 +576,7 @@
         "observation": [
           0
         ],
-        "raw_observation": [
-          0
-        ]
+        "raw_observation": null
       },
       {
         "episodes": [
@@ -596,9 +592,7 @@
         "observation": [
           0
         ],
-        "raw_observation": [
-          0
-        ]
+        "raw_observation": null
       }
     ],
     "step_infos": [

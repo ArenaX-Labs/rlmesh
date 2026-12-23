@@ -1,4 +1,9 @@
 //! What every language binding shares (Python's extension, the Node addon):
+//! the embedded host, joining as a robot, binding a controller, recording,
+//! closing them, a robot's published fields, a due command's fields, a
+//! controller's run-time options, the loop timer, link health and the names
+//! errors and statuses carry. A binding only converts values to and from its
+//! language.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,16 +15,11 @@ use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with
 use crate::controller::{Controller, ControllerConfig, ControllerError};
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
-#[cfg(feature = "fleet")]
-use crate::lobby::{Leave, Lobby, LobbyClient, find_home, leave, run_address, wait_for_join};
-#[cfg(feature = "fleet")]
-use crate::participant::Participant;
+use crate::participant::{LIVE_WAIT, NameRefusals, OwnSeats};
 use crate::spec::apply::Tensor;
 use crate::spec::bind::Dir;
 use crate::spec::controller::Allow;
 use crate::spec::{BindError, ControllerSpec, RunOptions};
-#[cfg(feature = "fleet")]
-use crate::wire::{AuthorityView, MemberStage, ParticipantId, RunStage, RunState};
 use crate::wire::{CtlStatus, DType, PriorityClass, ReasonCode, Role};
 
 /// How a binding reports a [`SessionError`].
@@ -71,18 +71,6 @@ fn snake(camel: &str, upper: bool) -> String {
 /// A refusal's status as bindings name it (`LEASE_BUSY`).
 pub fn status_name(status: CtlStatus) -> String {
     snake(&format!("{status:?}"), true)
-}
-
-#[cfg(feature = "fleet")]
-/// A run's stage as bindings name it (`rejoining`).
-pub fn run_stage_name(stage: RunStage) -> String {
-    snake(&format!("{stage:?}"), false)
-}
-
-#[cfg(feature = "fleet")]
-/// A run member's stage as bindings name it (`declared`).
-pub fn member_stage_name(stage: MemberStage) -> String {
-    snake(&format!("{stage:?}"), false)
 }
 
 /// An edge rejection's reason as bindings name it (`too_old`).
@@ -243,16 +231,6 @@ impl EmbeddedHost {
         })
     }
 
-    /// A session another process hosts, joined at `address` (a run's,
-    /// from the lobby): closing it stops nothing.
-    #[cfg(feature = "fleet")]
-    pub fn joined(address: SessionAddress) -> Self {
-        Self {
-            address,
-            placed: tokio::sync::Mutex::new(None),
-        }
-    }
-
     /// What participants join.
     pub fn address(&self) -> &SessionAddress {
         &self.address
@@ -285,6 +263,16 @@ pub async fn connect_robot(
     robot_json: &str,
     timeout: Duration,
 ) -> Result<Robot, EdgeError> {
+    join_robot(address, name, robot_json, timeout, None).await
+}
+
+async fn join_robot(
+    address: &SessionAddress,
+    name: &str,
+    robot_json: &str,
+    timeout: Duration,
+    own: Option<OwnSeats>,
+) -> Result<Robot, EdgeError> {
     let latch = address
         .credential()
         .ok()
@@ -295,7 +283,10 @@ pub async fn connect_robot(
             vec![Role::Embodiment],
             PriorityClass::Scripted,
             timeout,
-            |config| config.latch = latch,
+            |config| {
+                config.latch = latch;
+                config.own = own;
+            },
         )
         .await?;
     Robot::declare(participant, robot_json, EdgeConfig::default()).await
@@ -307,10 +298,40 @@ pub type RobotSlot = Arc<std::sync::Mutex<Option<Arc<Robot>>>>;
 
 const REJOIN_ATTACH: Duration = Duration::from_secs(5);
 const PRESENCE_CHECK: Duration = Duration::from_millis(250);
+/// A host unheard for this long is gone. One that restarted between two checks shows no other
+/// sign, since nothing it sends verifies any more.
+const HOST_SILENT: Duration = Duration::from_secs(5);
 
-fn dropped(robot: &Robot) -> Option<bool> {
+/// How long a host has been silent, counted only while this process ran: one that was frozen
+/// heard nothing either, and wakes to look again before it judges.
+#[derive(Default)]
+struct Silence {
+    heard_ns: i64,
+    checked_ns: i64,
+    silent: Duration,
+}
+
+impl Silence {
+    /// One check, every [`PRESENCE_CHECK`]: whether the host, last heard at `heard_ns`, is gone.
+    fn gone(&mut self, now_ns: i64, heard_ns: i64) -> bool {
+        let since = now_ns.saturating_sub(self.checked_ns);
+        let since = Duration::from_nanos(u64::try_from(since).unwrap_or(0));
+        self.checked_ns = now_ns;
+        if self.heard_ns == heard_ns {
+            self.silent += since.min(PRESENCE_CHECK * 2);
+        } else {
+            self.heard_ns = heard_ns;
+            self.silent = Duration::ZERO;
+        }
+        self.silent >= HOST_SILENT
+    }
+}
+
+fn dropped(robot: &Robot, silence: &mut Silence) -> Option<bool> {
     let participant = robot.participant();
-    if participant.host_lost().is_some() {
+    let now_ns = participant.clock().now_ns();
+    let silent = silence.gone(now_ns, participant.host_heard_ns());
+    if silent || participant.host_lost().is_some() {
         return Some(true);
     }
     let mine = participant.generation();
@@ -329,83 +350,100 @@ fn dropped(robot: &Robot) -> Option<bool> {
 
 /// Keeps the robot in `slot` joined to the session at `address`: when the host
 /// drops it or goes away and comes back, it joins again as `name`, declares
-/// `robot_json` and is swapped into `slot`, so the binding's next call uses it.
-/// Runs until the slot empties or another process takes the name over.
+/// `robot_json` and is swapped into `slot`, so the binding's next call uses it. A
+/// command group the old robot drove answers its first `due` on the new one with
+/// its safe behaviour ([`Robot::follow`]). Runs until the slot empties or another
+/// process takes the name over, seen in the session or when this one joins again: the
+/// robot in the slot then gives up, and its next calls say so ([`Robot::give_up`]).
 pub fn keep_joined(
     slot: RobotSlot,
     address: SessionAddress,
     name: String,
     robot_json: String,
 ) -> tokio::task::JoinHandle<()> {
-    let current = move |slot: &RobotSlot| {
-        slot.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    };
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(PRESENCE_CHECK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut silence = Silence::default();
         loop {
             tick.tick().await;
             let Some(robot) = current(&slot) else {
                 return;
             };
-            match dropped(&robot) {
+            match dropped(&robot, &mut silence) {
                 Some(false) => continue,
-                None => {
-                    tracing::warn!(robot = %name, "another process took this robot's name over");
-                    return;
-                }
+                None => return taken_over(&robot, &name),
                 Some(true) => {}
             }
             tracing::warn!(robot = %name, "the host dropped this robot: joining again");
-            robot.participant().withdraw();
+            robot.participant().free_name(LIVE_WAIT).await;
             drop(robot);
-            loop {
-                if current(&slot).is_none() {
-                    return;
-                }
-                match connect_robot(&address, &name, &robot_json, REJOIN_ATTACH).await {
-                    Ok(robot) => {
-                        let mut held = slot
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if held.is_none() {
-                            return;
-                        }
-                        *held = Some(Arc::new(robot));
-                        tracing::info!(robot = %name, "joined again");
-                        break;
-                    }
-                    Err(err) => {
-                        tracing::debug!(robot = %name, %err, "rejoin failed; trying again");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                }
+            if !rejoin(&slot, &address, &name, &robot_json).await {
+                return;
             }
         }
     })
 }
 
-#[cfg(feature = "fleet")]
-const RUN_ATTACH: Duration = Duration::from_secs(10);
+fn current(slot: &RobotSlot) -> Option<Arc<Robot>> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
 
-#[cfg(feature = "fleet")]
-/// Waits in the lobby of the home daemon `home` names (`None`: this
-/// machine's) as robot `name` until a run assigns it, then joins the run and
-/// declares `robot_json`: the robot, and its run's session. A refused join is
-/// reported to the daemon by the next wait, which goes on waiting; `timeout`
-/// (`None`: none) bounds it all.
-///
-/// # Errors
-/// What waiting, attaching or declaring failed with, a refusal aside.
-pub async fn robot_from_lobby(
-    home: Option<&str>,
-    name: &str,
-    robot_json: &str,
-    timeout: Option<Duration>,
-) -> Result<(Robot, SessionAddress), EdgeError> {
-    robot_from_lobby_at(&find_home(home).await?, name, robot_json, timeout).await
+fn taken_over(robot: &Robot, name: &str) {
+    tracing::warn!(robot = %name, "another process took this robot's name over");
+    robot.give_up();
+}
+
+/// Joins again until it has, and swaps the new robot into `slot`: `false` when the slot emptied
+/// or another process has the name.
+async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_json: &str) -> bool {
+    let own = OwnSeats::default();
+    if let Some(robot) = current(slot) {
+        own.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(robot.participant().seat());
+    }
+    let mut refusals = NameRefusals::default();
+    loop {
+        if current(slot).is_none() {
+            return false;
+        }
+        let joined = join_robot(address, name, robot_json, REJOIN_ATTACH, Some(own.clone())).await;
+        match joined {
+            Ok(robot) => {
+                let mut held = slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(before) = held.as_ref() else {
+                    return false;
+                };
+                robot.follow(before);
+                *held = Some(Arc::new(robot));
+                tracing::info!(robot = %name, "joined again");
+                return true;
+            }
+            Err(EdgeError::Session(SessionError::TakenOver(_))) => {
+                if let Some(robot) = current(slot) {
+                    taken_over(&robot, name);
+                }
+                return false;
+            }
+            Err(err) => {
+                if matches!(&err, EdgeError::Session(err) if refusals.say(err)) {
+                    tracing::warn!(
+                        "robot {name} is still refused at {}, as if another robot had its name; \
+                         it keeps trying: {err}",
+                        address.base
+                    );
+                } else {
+                    tracing::debug!(robot = %name, %err, "rejoin failed; trying again");
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
 }
 
 fn process_latch(home: [u8; 32], name: &str) -> Arc<crate::participant::LocalLatch> {
@@ -419,234 +457,6 @@ fn process_latch(home: [u8; 32], name: &str) -> Arc<crate::participant::LocalLat
         .entry((home, name.to_string()))
         .or_default()
         .clone()
-}
-
-#[cfg(feature = "fleet")]
-/// [`robot_from_lobby`] at the lobby `lobby_address`. Every run's robot
-/// shares this process's latch for the name: a stop not cleared locally
-/// starts the next run in ESTOP.
-///
-/// # Errors
-/// As [`robot_from_lobby`].
-pub async fn robot_from_lobby_at(
-    lobby_address: &SessionAddress,
-    name: &str,
-    robot_json: &str,
-    timeout: Option<Duration>,
-) -> Result<(Robot, SessionAddress), EdgeError> {
-    let home = *lobby_address.credential()?.host_static();
-    let latch = process_latch(home, name);
-    let mut lobby = Lobby::new(ParticipantId::new(name).map_err(SessionError::from)?);
-    let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-    loop {
-        let left = deadline.map(|d| d.saturating_duration_since(tokio::time::Instant::now()));
-        let (join, address) = wait_for_join(lobby_address, &mut lobby, name, left).await?;
-        let joined = address
-            .join_with(
-                name,
-                vec![Role::Embodiment],
-                PriorityClass::Scripted,
-                RUN_ATTACH,
-                |config| config.latch = Some(latch.clone()),
-            )
-            .await;
-        let robot = match joined {
-            Ok(participant) => Robot::declare(participant, robot_json, EdgeConfig::default()).await,
-            Err(err) => Err(err.into()),
-        };
-        match robot {
-            Ok(robot) => return Ok((robot, address)),
-            Err(EdgeError::Session(SessionError::Rejected(refusal))) => {
-                lobby.failed(&join.run, refusal);
-            }
-            Err(err) => return Err(err),
-        }
-    }
-}
-
-#[cfg(feature = "fleet")]
-/// Why `participant`, a robot in a scene's run, should leave it: the run is closing,
-/// the host lost it (it waits in the lobby
-/// again, where its run re-sends its join), or another process took its
-/// name over (it stops). `None` while it is in the run, or outside a scene.
-pub fn leaving(participant: &Participant) -> Option<Leave> {
-    let mine = participant.generation()?;
-    if participant.host_lost().is_some() {
-        return Some(Leave::Lost);
-    }
-    participant.authority_view().with(|view| {
-        let view = view?;
-        view.scene.as_ref()?;
-        let current = view
-            .participant(participant.id())
-            .filter(|p| p.present)
-            .map(|p| p.generation);
-        leave(AuthorityView::closing(view), current, mine)
-    })
-}
-
-#[cfg(feature = "fleet")]
-/// A [`Leave`] as bindings name it: the closing reason (`scene_ended`),
-/// `robot_lost` or `superseded`.
-pub fn leave_name(leave: &Leave) -> String {
-    match leave {
-        Leave::Closing(reason) => reason_name(reason.code),
-        Leave::Lost => reason_name(ReasonCode::RobotLost),
-        Leave::Superseded => "superseded".into(),
-    }
-}
-
-#[cfg(feature = "fleet")]
-const RUN_STAGES: [RunStage; 11] = [
-    RunStage::Checking,
-    RunStage::Hosting,
-    RunStage::Assigning,
-    RunStage::Declaring,
-    RunStage::Binding,
-    RunStage::Arming,
-    RunStage::Running,
-    RunStage::Ending,
-    RunStage::Ended,
-    RunStage::Failed,
-    RunStage::Rejoining,
-];
-
-#[cfg(feature = "fleet")]
-/// The run stage `name` names (`running`).
-///
-/// # Errors
-/// An unknown name, listing the known ones.
-pub fn run_stage(name: &str) -> Result<RunStage, String> {
-    RUN_STAGES
-        .into_iter()
-        .find(|s| run_stage_name(*s) == name)
-        .ok_or_else(|| {
-            let names: Vec<String> = RUN_STAGES.into_iter().map(run_stage_name).collect();
-            format!("run stage {name:?}: one of {}", names.join(", "))
-        })
-}
-
-#[cfg(feature = "fleet")]
-/// A scene run this process started from the home daemon's lobby
-/// (`run_scene`, `runScene`).
-pub struct SceneRun {
-    client: LobbyClient,
-    run: String,
-}
-
-#[cfg(feature = "fleet")]
-impl SceneRun {
-    /// Runs `scene_toml` at the home daemon `home` names (`None`: this
-    /// machine's), waiting up to `timeout` for it (`manual_arm`: wait for
-    /// [`Self::arm`]). A refused scene is [`SessionError::Rejected`].
-    ///
-    /// # Errors
-    /// The refusal, or what reaching the daemon failed with.
-    pub async fn start(
-        home: Option<&str>,
-        scene_toml: &str,
-        manual_arm: bool,
-        timeout: Duration,
-    ) -> Result<Self, SessionError> {
-        let client = LobbyClient::connect(&find_home(home).await?, timeout).await?;
-        match client.run_scene(scene_toml, manual_arm).await {
-            Ok(state) => Ok(Self {
-                client,
-                run: state.run,
-            }),
-            Err(err) => {
-                let _ = client.close().await;
-                Err(err)
-            }
-        }
-    }
-
-    /// The run's id.
-    pub fn run(&self) -> &str {
-        &self.run
-    }
-
-    /// The run's state now.
-    ///
-    /// # Errors
-    /// What the call failed with.
-    pub async fn status(&self) -> Result<RunState, SessionError> {
-        self.client.status(&self.run, 0, None).await
-    }
-
-    /// Where the run's members join (its own controllers among them), once
-    /// its host is up. On a satellite the text carries no device key: this
-    /// process joins with the one it keeps for the run.
-    ///
-    /// # Errors
-    /// What the call failed with.
-    pub async fn address(&self) -> Result<Option<String>, SessionError> {
-        let state = self.status().await?;
-        Ok(run_address(self.client.lobby(), &state)?.map(|a| a.invite()))
-    }
-
-    /// Follows the run until it is at `stage` (see
-    /// [`LobbyClient::wait_until`]).
-    ///
-    /// # Errors
-    /// The run ending first, the timeout, or what a call failed with.
-    pub async fn wait_until(
-        &self,
-        stage: RunStage,
-        timeout: Duration,
-    ) -> Result<RunState, SessionError> {
-        self.client.wait_until(&self.run, stage, timeout).await
-    }
-
-    /// Arms the run (`manual`, or after a rejoin).
-    ///
-    /// # Errors
-    /// The arm's refusal, or what the call failed with.
-    pub async fn arm(&self) -> Result<RunState, SessionError> {
-        self.client.arm(&self.run).await
-    }
-
-    /// Re-arms `robot` in the run: see [`LobbyClient::rearm`].
-    ///
-    /// # Errors
-    /// The re-arm's refusal, or what the call failed with.
-    pub async fn rearm(&self, robot: &ParticipantId) -> Result<RunState, SessionError> {
-        self.client.rearm(&self.run, robot).await
-    }
-
-    /// Stops the run and waits up to `timeout` for it to end.
-    ///
-    /// # Errors
-    /// What the calls failed with.
-    pub async fn stop(&self, timeout: Duration) -> Result<RunState, SessionError> {
-        let state = self.client.stop(&self.run).await?;
-        if matches!(state.stage, RunStage::Ended | RunStage::Failed) {
-            return Ok(state);
-        }
-        match self
-            .client
-            .wait_until(&self.run, RunStage::Ended, timeout)
-            .await
-        {
-            Err(SessionError::Rejected(_)) => self.status().await,
-            other => other,
-        }
-    }
-
-    /// Stops the run unless it ended, and leaves the lobby.
-    ///
-    /// # Errors
-    /// What leaving failed with.
-    pub async fn close(self, timeout: Duration) -> Result<(), SessionError> {
-        let over = self
-            .status()
-            .await
-            .is_ok_and(|s| matches!(s.stage, RunStage::Ended | RunStage::Failed));
-        if !over {
-            let _ = self.stop(timeout).await;
-        }
-        self.client.close().await
-    }
 }
 
 /// Publishes one sample from its fields' bytes, in declaration order: a
@@ -713,8 +523,46 @@ pub fn due_based_on(robot: &Robot, due: &Due) -> Vec<(String, u64, u64)> {
         .collect()
 }
 
-/// Detaches a robot no other call holds; one still shared is dropped (its
-/// presence withdrawn) when the last call returns.
+/// What a closed robot still owes its control loop: each command group a command drove answers
+/// one more `due` with its safe behaviour, and then the robot is closed to it.
+#[derive(Debug, Default)]
+pub struct Parting(std::sync::Mutex<Vec<(Vec<String>, Due)>>);
+
+impl Parting {
+    /// Empties `slot` and keeps what its robot owes: whoever finds the slot empty finds it here.
+    pub fn close(&self, slot: &RobotSlot) -> Option<Arc<Robot>> {
+        let mut held = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let robot = held.take()?;
+        self.owed().extend(robot.retire());
+        Some(robot)
+    }
+
+    /// The parts whose safe behaviour is still owed ([`Robot::standing`] of a closed robot).
+    pub fn standing(&self) -> Vec<String> {
+        let owed = self.owed();
+        owed.iter().map(|(_, due)| due.path.clone()).collect()
+    }
+
+    /// The safe behaviour `path`'s group still owes, once.
+    pub fn due(&self, path: &str) -> Option<Due> {
+        let mut owed = self.owed();
+        let at = owed
+            .iter()
+            .position(|(members, _)| members.iter().any(|m| m == path))?;
+        Some(owed.swap_remove(at).1)
+    }
+
+    fn owed(&self) -> std::sync::MutexGuard<'_, Vec<(Vec<String>, Due)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Detaches a robot no other call holds, and its name is free when this returns;
+/// one still shared is dropped (its presence withdrawn) when the last call returns.
 pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
     match Arc::try_unwrap(robot) {
         Ok(robot) => robot.detach().await,
@@ -999,6 +847,119 @@ pub async fn finish_recorder(
 mod tests {
     use super::*;
 
+    const CHECK_NS: i64 = PRESENCE_CHECK.as_nanos() as i64;
+
+    /// Whether the host is given up, and when, over a minute of checks of one last heard at
+    /// `heard(now)`.
+    fn given_up(silence: &mut Silence, from: i64, heard: impl Fn(i64) -> i64) -> Option<i64> {
+        (0..240)
+            .map(|i| from + i * CHECK_NS)
+            .find(|now| silence.gone(*now, heard(*now)))
+    }
+
+    #[test]
+    fn an_idle_host_is_never_given_up_and_a_silent_one_is_after_five_seconds() {
+        let config = crate::HostConfig::new(
+            crate::wire::TenantId::new("t").expect("tenant"),
+            crate::wire::SessionId::named("s"),
+        );
+        let period = i64::try_from(config.republish.as_nanos()).expect("ns");
+        assert!(config.republish * 4 < HOST_SILENT);
+        let idle = |now: i64| now - now % period;
+        assert_eq!(given_up(&mut Silence::default(), CHECK_NS, idle), None);
+
+        let quiet_from = 10_000_000_000;
+        let gone = given_up(&mut Silence::default(), CHECK_NS, |now| {
+            idle(now.min(quiet_from))
+        });
+        let after = gone.expect("given up") - quiet_from;
+        assert!(
+            (5_000_000_000..5_500_000_000).contains(&after),
+            "{after} ns"
+        );
+    }
+
+    #[test]
+    fn a_process_frozen_for_an_hour_looks_for_its_host_before_it_judges() {
+        let hour = 3_600_000_000_000;
+        let (froze, woke) = (10 * CHECK_NS, 10 * CHECK_NS + hour);
+        let mut silence = Silence::default();
+        assert!(!silence.gone(froze, froze));
+        let back = |now: i64| {
+            if now < woke + 2 * CHECK_NS {
+                froze
+            } else {
+                now
+            }
+        };
+        assert_eq!(given_up(&mut silence, woke, back), None);
+
+        let mut silence = Silence::default();
+        assert!(!silence.gone(froze, froze));
+        let gone = given_up(&mut silence, woke, |_| froze).expect("given up");
+        assert!((4_000_000_000..5_500_000_000).contains(&(gone - woke)));
+        let joined_again = gone + CHECK_NS;
+        let heard = |now: i64| now - now % 500_000_000;
+        assert_eq!(given_up(&mut silence, joined_again, heard), None, "settled");
+    }
+
+    const WAIT: Duration = Duration::from_secs(20);
+    const CART: &str = r#"{"wheel": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
+        "command": "velocity", "safe": "brake"}}"#;
+
+    /// A session, and the robot `cart` in it.
+    async fn cart() -> (crate::SessionHost, SessionAddress, Arc<Robot>) {
+        let (transport, base) =
+            crate::transport::open_local_listener("127.0.0.1".parse().expect("ip"))
+                .await
+                .expect("transport");
+        let mut address = SessionAddress::new(base, "cart").expect("address");
+        let mut config = crate::HostConfig::new(address.tenant.clone(), address.session);
+        config.health_log = None;
+        address.key = Some(crate::address::AddressKey::of(&config.identity));
+        let host = crate::SessionHost::start(transport, config)
+            .await
+            .expect("host");
+        let robot = connect_robot(&address, "cart", CART, WAIT)
+            .await
+            .expect("the first cart");
+        (host, address, Arc::new(robot))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_robot_that_joins_again_and_finds_another_under_its_name_is_told() {
+        let (_host, address, mine) = cart().await;
+        mine.participant().free_name(WAIT).await;
+        let _taker = connect_robot(&address, "cart", CART, WAIT)
+            .await
+            .expect("the name was free");
+        let slot: RobotSlot = Arc::new(std::sync::Mutex::new(Some(mine.clone())));
+        let again = tokio::time::timeout(WAIT, rejoin(&slot, &address, "cart", CART)).await;
+        assert!(!again.expect("it stops trying"));
+        let publish = mine.publish("wheel", 0, &[&0.0_f32.to_le_bytes()]);
+        for told in [publish.map(|_| ()), mine.due("wheel").map(|_| ())] {
+            let err = told.expect_err("the program is told");
+            assert!(
+                matches!(&err, SessionError::TakenOver(n) if n == "cart"),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_robot_refused_by_its_own_last_presence_waits_until_it_is_gone() {
+        let (_host, address, ghost) = cart().await;
+        let own = OwnSeats::default();
+        own.lock().expect("own").extend(ghost.participant().seat());
+        let join = || join_robot(&address, "cart", CART, WAIT, Some(own.clone()));
+        let err = join().await.err().expect("refused").to_string();
+        assert!(err.contains("already in this session"), "{err}");
+        ghost.participant().free_name(WAIT).await;
+        let robot = join().await.expect("the name is free");
+        let seat = robot.participant().seat().expect("attached");
+        assert_eq!(own.lock().expect("own").last(), Some(&seat));
+    }
+
     #[test]
     fn names_are_the_bindings_spelling() {
         assert_eq!(status_name(CtlStatus::LeaseBusy), "LEASE_BUSY");
@@ -1014,6 +975,58 @@ mod tests {
         assert_eq!(rate.next(5_000_000), (10_000_000, 0));
         let (next, late) = rate.next(55_000_000);
         assert_eq!((next, late, rate.missed()), (50_000_000, 5_000_000, 3));
+    }
+
+    #[test]
+    fn bind_options_become_run_options_and_an_unknown_conversion_is_refused() {
+        let positional = ["q".to_string()];
+        let allow = ["resize".to_string()];
+        let options = |allow: &[String]| {
+            BindOptions {
+                name: "c",
+                robot: Some("arm"),
+                under: Some("left"),
+                at: vec![("q".into(), "j/pos".into())],
+                positional: &positional,
+                allow,
+                captures: vec![("side".into(), "left".into())],
+            }
+            .run_options()
+        };
+        let expected = RunOptions::named("c")
+            .robot("arm")
+            .and_then(|o| o.under("left"))
+            .and_then(|o| o.at("q", "j/pos"))
+            .map(|o| o.positional("q").allow(Allow::Resize))
+            .and_then(|o| o.capture("side", "left"));
+        assert_eq!(options(&allow), expected);
+        assert_eq!(
+            options(&["blur".to_string()]),
+            Err("allow: unknown conversion \"blur\"".to_string())
+        );
+    }
+
+    #[test]
+    fn a_refusal_lists_each_problem_by_direction_and_entry() {
+        let spec = ControllerSpec::parse(
+            r#"{"hz": 10, "inputs": {"q": {"kind": "joints", "at": "nowhere"}},
+                "actions": {"arm": {"kind": "joints", "at": "nowhere", "chunk": 1}}}"#,
+        )
+        .expect("spec");
+        let parts = crate::spec::normalise(
+            &crate::wire::ParticipantId::new("a").expect("id"),
+            crate::wire::version::SPEC_VERSION,
+            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
+        )
+        .expect("parts");
+        let options = RunOptions::named("c").robot("a").expect("robot");
+        let err = crate::spec::bind(&spec, &parts, &options).expect_err("refused");
+        let entries: Vec<(&str, String)> = bind_problems(&err)
+            .into_iter()
+            .map(|(_, dir, entry)| (dir, entry))
+            .collect();
+        assert_eq!(entries, [("input", "q".into()), ("action", "arm".into())]);
+        assert!(bind_problems(&BindError::Options("no".into())).is_empty());
     }
 }
 

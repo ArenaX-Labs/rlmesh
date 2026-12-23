@@ -1,14 +1,14 @@
 //! `rlmesh doctor` and `rlmesh bench`: run an image on this machine and probe
-//! it with `rlmesh::binding::doctor`, the served-peer checks.
+//! it with `rlmesh_doctor`, the served-peer checks.
 
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use rlmesh::binding::doctor::{
-    self, BenchOptions, CheckStatus, EnvProbeOptions, ModelProbeOptions, PROBE_REPORT, ProbeCheck,
-    ProbeReport, ProbeSubject,
+use rlmesh_doctor::{
+    self as doctor, BenchOptions, CheckStatus, EnvProbeOptions, ModelProbeOptions, PROBE_REPORT,
+    ProbeCheck, ProbeReport, ProbeSubject,
 };
 
 use crate::check::docker_inspect;
@@ -17,7 +17,12 @@ use crate::container::{Container, RunExtras};
 use crate::image_check::{self, DESCRIBE_LABEL, ImageConfig, Kind};
 use crate::render::Style;
 
-pub(crate) fn doctor(args: &DoctorArgs, stdout: &mut impl Write, style: Style) -> Result<i32> {
+pub(crate) fn doctor(
+    args: &DoctorArgs,
+    broken_settings: Option<anyhow::Error>,
+    stdout: &mut impl Write,
+    style: Style,
+) -> Result<i32> {
     let config = docker_inspect(&args.image.image)?;
     let describe = describe_label(&config);
     let kind = args.kind.unwrap_or_else(|| image_kind(&config));
@@ -31,6 +36,9 @@ pub(crate) fn doctor(args: &DoctorArgs, stdout: &mut impl Write, style: Style) -
         ProbeKind::Model => probe_model(image, describe),
     })?;
     report.checks.insert(0, image_config_check(&config));
+    report
+        .checks
+        .extend(broken_settings.as_ref().map(settings_check));
     if kind == ProbeKind::Env {
         report.env.repo = image.image.clone();
     }
@@ -279,6 +287,15 @@ fn image_config_check(config: &ImageConfig) -> ProbeCheck {
         .metric("warnings", report.warnings.len() as f64)
 }
 
+/// A warning, as it says nothing about the image.
+fn settings_check(error: &anyhow::Error) -> ProbeCheck {
+    ProbeCheck::new(
+        "settings",
+        CheckStatus::Warn,
+        format!("{error}: every command that uses the platform refuses to run"),
+    )
+}
+
 fn failed(report: &ProbeReport) -> bool {
     report
         .checks
@@ -374,6 +391,19 @@ mod tests {
         )
         .unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_broken_variable_is_a_finding_that_fails_no_image() {
+        let mut report = adapter_less_report();
+        let error = anyhow::anyhow!("RLMESH_API_KEY is not valid Unicode");
+        report.checks.push(settings_check(&error));
+        let text = rendered(&report);
+        assert!(
+            text.contains("settings") && text.contains("RLMESH_API_KEY is not valid Unicode"),
+            "{text}"
+        );
+        assert!(!failed(&report));
     }
 
     #[test]

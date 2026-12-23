@@ -106,7 +106,7 @@ ERROR_BASES = {
     "OSError": "std::runtime_error",
     "ConnectionError": "OSError",
     "TimeoutError": "OSError",
-    "KeyboardInterrupt": "",
+    "KeyboardInterrupt": "std::exception",
 }
 TOLERANT = {
     "RLMeshResample",
@@ -211,7 +211,7 @@ def native_name(name: str, language: str) -> str:
 
 
 def collect(root: Path, json_dir: Path | None = None) -> dict[str, dict[str, Item]]:
-    policy = tomllib.loads((root / "rlmesh.toml").read_text())["api_surface"]
+    policy = tomllib.loads((root / "registry.toml").read_text())["api"]
     policy["rust"] = {
         **policy["rust"],
         "document_hidden": True,
@@ -252,6 +252,10 @@ def collect(root: Path, json_dir: Path | None = None) -> dict[str, dict[str, Ite
                     policy[language].get("namespace"),
                     "",
                     None,
+                    tuple(
+                        str(root / directory)
+                        for directory in policy[language].get("include_dirs", ())
+                    ),
                 )
                 tu = _parse(root / config.header, config)
                 header_metadata(
@@ -289,6 +293,9 @@ def protocol_metadata(
             depth += (text[end] == "(") - (text[end] == ")")
             end += 1
         calls[match[1]] = max(calls.get(match[1], 0), len(split(text[start : end - 1])))
+    if receiver == "P":
+        # A policy's members are called through a pack, so any arity may match.
+        calls |= dict.fromkeys(re.findall(r"decltype\(p\.(\w+)\(a\.\.\.\)\)", text), 99)
     item.protocols = []
     item.protocol_params = {}
     for method, arity in calls.items():
@@ -335,7 +342,8 @@ def error_bases(root: Path, items: dict[str, Item]) -> None:
     evaluator. Runtime exceptions, including the C forwarding implementation,
     are additionally exercised by the Errors fixture family.
     """
-    source = (root / "crates/rlmesh/src/error.rs").read_text()
+    manifest = tomllib.loads((root / "registry.toml").read_text())
+    source = (root / manifest["api"]["rust"]["error_source"]).read_text()
     body = source.split("pub fn base(self)", 1)[1].split("/// Class inheritance", 1)[0]
     found = {}
     for names, base in re.findall(
@@ -772,6 +780,13 @@ def check(
                 if target is None:
                     if name in mapping.get("bridges", []) and "R-24" in rules:
                         continue
+                    if name in mapping.get("gaps", {}):
+                        if mapping["gaps"][name] not in gaps:
+                            fail(
+                                1,
+                                f"{path}.{language}.gaps.{name}: requires a gap from the spec table",
+                            )
+                        continue
                     if decisions.intersection(mapping.get("refused", {}).get(name, [])):
                         continue
                     fail(1, f"{path}.{language}: parameter {name} has no mapping")
@@ -868,7 +883,7 @@ def check(
                         continue
                     if name in mapping.get("injected", {}) and mapping["injected"][
                         name
-                    ] in ("MDL-3", "MDL-4"):
+                    ] in ("MDL-3", "MDL-4", "RUN-39"):
                         continue
                     fail(
                         2,
@@ -879,6 +894,7 @@ def check(
                 and native
                 and not protocol
                 and not mapping.get("collection")
+                and mapping.get("renamed") not in decisions
             ):
                 name = path.partition(":")[2].rsplit(".", 1)[-1]
                 tail = native.rsplit("::", 1)[-1]
@@ -917,13 +933,18 @@ def check(
                         and (
                             target.startswith("rlmesh::binding::")
                             or target.startswith("rlmesh::serve_options::BatchOptions")
-                            or target.startswith("rlmesh::managed::")
                             or target.startswith("rlmesh::realtime::")
+                            or target.startswith("rlmesh::clock::EnvTransport")
+                            or target.startswith("rlmesh::clock::TransportKind")
+                            or target.startswith("rlmesh::clock::PerTickReason")
                             or target
                             in {
                                 "rlmesh::BatchOptions",
                                 "rlmesh::Error::Attached",
                                 "rlmesh::RunHooks::artifacts",
+                                "rlmesh::RunHooks::transforms_actions",
+                                "rlmesh::RunHooks::observes",
+                                "rlmesh::RunHooks::take_flow",
                                 "rlmesh::RunHooks::transform_action",
                                 "rlmesh::RunHooks::transform_observation",
                                 "rlmesh::recorder::RecorderCaptureOptions::record",
@@ -975,9 +996,9 @@ def check(
         if (
             path not in OUTPUT_ENUMS
             and path != "RLMeshStatus"
-            and (len(zero) != 1 or not zero[0].endswith("_INVALID"))
+            and (len(zero) != 1 or not zero[0].endswith(("_INVALID", "_UNSET")))
         ):
-            fail(6, f"{path}: input enum has no INVALID = 0")
+            fail(6, f"{path}: input enum has no INVALID or UNSET = 0")
         if path == "RLMeshStatus" and item.values.get("RLMESH_OK") != 0:
             fail(6, "RLMeshStatus: RLMESH_OK must be zero")
         if path not in TOLERANT and any(n.endswith("_OTHER") for n in item.values):
@@ -1128,6 +1149,8 @@ def check_defaults(
                 owner, _, name = target.partition("#")
                 if default is None or owner not in surfaces[language]:
                     continue
+                if param in mapping.get("default_skip", {}):
+                    continue
                 item = surfaces[language].get(owner + "::" + name)
                 if (
                     item is None
@@ -1227,11 +1250,7 @@ def main() -> int:
             )
             + "\n"
         )
-    snapshot = json.loads(
-        (
-            args.root / "python/rlmesh/tests/api_surface/snapshots/api_surface.json"
-        ).read_text()
-    )
+    snapshot = json.loads((args.root / "python/surface/api_surface.json").read_text())
     manifest = tomllib.loads(
         (args.root / "docs/specs/language-parity/manifest.toml").read_text()
     )

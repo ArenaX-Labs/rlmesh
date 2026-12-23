@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-#MISE description="Sans-IO guard: rlmesh-session-core, rlmesh-tether and rlmesh-device build for wasm32-unknown-unknown and, without std, for a bare-metal target, with no clock reads, threads, sleeps or IO dependencies"
+#MISE description="Sans-IO guard: the crates of [checks.sansio] in registry.toml build for wasm32-unknown-unknown and, without std, for a bare-metal target, with no clock reads, threads, sleeps or IO dependencies"
 #MISE dir="{{ config_root }}"
 
 set -euo pipefail
 
-crates=(rlmesh-session-core rlmesh-tether rlmesh-device)
+read -r -a crates <<<"$(python tools/registry.py get checks.sansio.crates)"
 bare=riscv32imac-unknown-none-elf
 toolchain="$(mise current rust)"
 for target in wasm32-unknown-unknown "$bare"; do
@@ -31,11 +31,6 @@ for crate in "${crates[@]}"; do
     echo "forbidden dependencies in $crate: $(echo "$found" | tr '\n' ' ')" >&2
     exit 1
   fi
-done
-for fenced in rlmesh-session-core:fleet rlmesh-tether:board; do
-  crate="${fenced%%:*}" feature="${fenced#*:}"
-  echo "==> $crate --features $feature builds without std for $bare"
-  cargo clippy -q -p "$crate" --no-default-features --features "$feature" --target "$bare" -- -D warnings -D clippy::disallowed_methods
 done
 echo "==> rlmesh-device links as a static library for $bare"
 cargo build -q -p rlmesh-device --no-default-features --target "$bare"

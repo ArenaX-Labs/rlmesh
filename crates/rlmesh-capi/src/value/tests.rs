@@ -33,10 +33,10 @@ fn int(n: i64) -> *mut RLMeshValue {
 }
 
 #[test]
-fn abi5_header_kinds_and_removed_symbols() {
+fn header_kinds_and_removed_symbols() {
     let header = include_str!("../../include/rlmesh.h");
-    assert!(header.contains("#define RLMESH_ABI_VERSION 6\n"));
-    assert_eq!(crate::abi::rlmesh_abi_version(), 6);
+    assert!(header.contains("#define RLMESH_ABI_VERSION 7\n"));
+    assert_eq!(crate::abi::rlmesh_abi_version(), 7);
     for name in [
         "ABI_VERSION_MAJOR",
         "ABI_VERSION_MINOR",
@@ -138,7 +138,7 @@ fn text_bytes_and_keys_preserve_nuls_and_empty_presence() {
     let values = [v.cast_const(), bytes.cast_const()];
     let mut dict = null_mut();
     assert_eq!(
-        unsafe { rlmesh_value_dict(keys.as_ptr(), values.as_ptr(), 2, &mut dict) },
+        unsafe { rlmesh_value_dict(keys.as_ptr(), values.as_ptr().cast(), 2, &mut dict) },
         S::Ok
     );
     assert_eq!(rlmesh_value_dict_key_at(dict, 0, &mut view), S::Ok);
@@ -152,12 +152,6 @@ fn text_bytes_and_keys_preserve_nuls_and_empty_presence() {
         S::Ok
     );
     assert_eq!(rlmesh_value_kind(child), RLMeshValueKind::Bytes);
-    let mut present = false;
-    assert_eq!(
-        unsafe { rlmesh_value_dict_contains_key(dict, text(""), &mut present) },
-        S::Ok
-    );
-    assert!(present);
     let invalid = RLMeshStr {
         data: b"\xff".as_ptr().cast(),
         len: 1,
@@ -182,7 +176,7 @@ fn composites_share_children_and_duplicate_dict_keys_replace_in_place() {
     let keys = [text("z"), text("a"), text("z")];
     let mut dict = null_mut();
     assert_eq!(
-        unsafe { rlmesh_value_dict(keys.as_ptr(), values.as_ptr(), 3, &mut dict) },
+        unsafe { rlmesh_value_dict(keys.as_ptr(), values.as_ptr().cast(), 3, &mut dict) },
         S::Ok
     );
     let mut len = 0;
@@ -202,11 +196,11 @@ fn composites_share_children_and_duplicate_dict_keys_replace_in_place() {
     let mut tuple = null_mut();
     let mut list = null_mut();
     assert_eq!(
-        unsafe { rlmesh_value_tuple(values.as_ptr(), 3, &mut tuple) },
+        unsafe { rlmesh_value_tuple(values.as_ptr().cast(), 3, &mut tuple) },
         S::Ok
     );
     assert_eq!(
-        unsafe { rlmesh_value_list(values.as_ptr(), 3, &mut list) },
+        unsafe { rlmesh_value_list(values.as_ptr().cast(), 3, &mut list) },
         S::Ok
     );
     assert!(!rlmesh_value_equals(tuple, list));
@@ -239,7 +233,7 @@ fn failed_composites_keep_every_input_owned_and_outputs_untouched() {
     let values = [value.cast_const(), null()];
     let mut out = value;
     assert_eq!(
-        unsafe { rlmesh_value_tuple(values.as_ptr(), 2, &mut out) },
+        unsafe { rlmesh_value_tuple(values.as_ptr().cast(), 2, &mut out) },
         S::InvalidArgument
     );
     assert_eq!(out, value);
@@ -247,7 +241,7 @@ fn failed_composites_keep_every_input_owned_and_outputs_untouched() {
         unsafe {
             rlmesh_value_dict(
                 [text("x"), text("y")].as_ptr(),
-                values.as_ptr(),
+                values.as_ptr().cast(),
                 2,
                 &mut out,
             )

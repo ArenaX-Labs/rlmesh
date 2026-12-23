@@ -4,12 +4,13 @@
 use std::collections::HashSet;
 use std::io::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use rlmesh_session::wire::timing::ns;
 use rlmesh_session::wire::{EndpointTiming, ModelGroup, ModelOutcome};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::time::Instant;
 use tracing::warn;
 
 use super::{ModelService, fault};
@@ -275,3 +276,6 @@ impl Batching {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

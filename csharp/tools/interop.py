@@ -6,9 +6,9 @@ import pathlib
 import subprocess
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-CSHARP = ROOT / "csharp"
-OUTPUT = CSHARP / "src/RLMesh/Interop/Native.g.cs"
+from test import C_INCLUDE, CSHARP, ROOT
+
+OUTPUT = CSHARP / "src/Interop/Native.g.cs"
 
 
 def main():
@@ -35,7 +35,7 @@ def main():
                 "ClangSharpPInvokeGenerator",
                 "--",
                 "-f",
-                str(ROOT / "crates/rlmesh-capi/include/rlmesh.h"),
+                str(C_INCLUDE / "rlmesh.h"),
                 "-o",
                 str(generated),
                 "-x",
@@ -90,9 +90,7 @@ def main():
         content = generated.read_bytes()
         if args.check:
             if not OUTPUT.exists() or OUTPUT.read_bytes() != content:
-                raise SystemExit(
-                    "C# interop is stale; run mise run csharp:interop:generate"
-                )
+                raise SystemExit("C# interop is stale; run mise run generate:csharp")
         else:
             OUTPUT.write_bytes(content)
 

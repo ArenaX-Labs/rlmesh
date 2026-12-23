@@ -74,6 +74,27 @@ pub(crate) fn validate_multibinary_at(spec: &SpaceSpec, path: &str) -> Result<()
     Ok(())
 }
 
+/// The bits of a MultiBinary value from its elements in C order.
+///
+/// # Errors
+///
+/// An element other than 0 or 1, naming its position and value.
+pub fn multi_binary_bits(elements: impl IntoIterator<Item = i64>) -> Result<Vec<bool>, SpaceError> {
+    elements
+        .into_iter()
+        .enumerate()
+        .map(|(i, element)| match element {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => err_space!(
+                "$",
+                "MultiBinary",
+                format!("element {i} is {other}; an element is 0 or 1")
+            ),
+        })
+        .collect()
+}
+
 pub(crate) fn contains_multibinary(
     space: &SpaceSpec,
     value: &SpaceValue,
@@ -119,6 +140,23 @@ pub(crate) fn contains_multibinary(
 mod tests {
     use crate::spaces::fundamental::MultiBinaryBuilder;
     use crate::spaces::{SpaceValue, contains};
+
+    #[test]
+    fn test_multi_binary_bits_refuse_an_element_other_than_zero_or_one() {
+        assert_eq!(
+            super::multi_binary_bits([0, 1, 1]).unwrap(),
+            vec![false, true, true]
+        );
+        for bad in [2, -1, 255] {
+            let error = super::multi_binary_bits([1, 0, bad])
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("$: [MultiBinary] element 2 is {bad}; an element is 0 or 1")
+            );
+        }
+    }
 
     #[test]
     fn test_multibinary_contains() {

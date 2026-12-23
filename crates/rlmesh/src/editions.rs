@@ -11,10 +11,181 @@
 
 use crate::{Error, Result};
 
+/// The newest workflow edition this build knows: the one to declare in new source,
+/// a bare `YYYY.MM`, the same on every build of a release line. A participant that
+/// declares nothing runs at [`Edition::undeclared`], not this.
+pub const CURRENT_WORKFLOW_EDITION: &str = "2026.12";
+
+/// A workflow edition this build knows: one row of behavioural defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Edition {
+    /// The `2026.12` edition.
+    E2026_12,
+}
+
+impl Edition {
+    /// Every edition this build knows, oldest first. Their names are
+    /// `rlmesh_protocol::wire::version::WORKFLOW_EDITIONS`.
+    pub const ALL: &'static [Edition] = &[Edition::E2026_12];
+
+    /// The edition's `YYYY.MM` name.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Edition::E2026_12 => "2026.12",
+        }
+    }
+
+    /// The newest edition this build knows ([`CURRENT_WORKFLOW_EDITION`]): the one to
+    /// declare in new source.
+    pub fn current() -> Edition {
+        Edition::parse(CURRENT_WORKFLOW_EDITION).expect("CURRENT_WORKFLOW_EDITION names an arm")
+    }
+
+    /// The edition a participant that declares none runs at: the oldest this build
+    /// knows, so adding an edition never moves an undeclared participant.
+    pub fn undeclared() -> Edition {
+        let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
+        Edition::parse(undeclared_in(&names)).expect("undeclared_in picks a known name")
+    }
+
+    /// What a participant that declares no edition is told, when declaring one would
+    /// change its defaults: `None` while the oldest and current editions are the same.
+    pub fn undeclared_notice() -> Option<String> {
+        let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
+        undeclared_notice_in(&names)
+    }
+
+    /// Resolve an edition name to the edition it names.
+    ///
+    /// # Errors
+    /// [`UnknownEdition`] when this build does not know the name, typically an
+    /// edition from a newer release.
+    pub fn parse(edition: &str) -> std::result::Result<Edition, UnknownEdition> {
+        let name = edition.trim();
+        Edition::ALL
+            .iter()
+            .copied()
+            .find(|edition| edition.name() == name)
+            .ok_or_else(|| UnknownEdition(name.to_string()))
+    }
+}
+
+/// The edition an undeclared participant runs at among `known`, oldest first.
+pub fn undeclared_in<'a>(known: &[&'a str]) -> &'a str {
+    known
+        .first()
+        .copied()
+        .expect("a build knows at least one edition")
+}
+
+/// The notice for an undeclared participant among `known`, oldest first.
+pub fn undeclared_notice_in(known: &[&str]) -> Option<String> {
+    let (oldest, newest) = (undeclared_in(known), *known.last()?);
+    (oldest != newest).then(|| {
+        format!(
+            "no workflow edition declared; using {oldest}, the oldest this build knows; \
+             declare edition = \"{newest}\" for the current one"
+        )
+    })
+}
+
+impl std::fmt::Display for Edition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// An edition name this build does not know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownEdition(String);
+
+impl UnknownEdition {
+    /// The rejected name, trimmed.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for UnknownEdition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let known = Edition::ALL
+            .iter()
+            .map(Edition::name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(
+            f,
+            "workflow edition {:?} is unknown to this rlmesh build, which knows {known}; ",
+            self.0
+        )?;
+        match renamed_edition_hint(&self.0) {
+            Some(hint) => f.write_str(hint),
+            None => write!(
+                f,
+                "upgrade the rlmesh runtime to a release that knows {:?}, or rebuild the image \
+                 on a release whose edition this runtime knows",
+                self.0
+            ),
+        }
+    }
+}
+
+impl std::error::Error for UnknownEdition {}
+
+/// What to declare instead of an edition name a release once used and replaced.
+pub fn renamed_edition_hint(name: &str) -> Option<&'static str> {
+    (name.trim() == "2026.10").then_some(
+        "2026.10 was the provisional name of 2026.12, which replaces it: declare 2026.12",
+    )
+}
+
+/// The defaults one [`Edition`] promises: the values a participant would
+/// otherwise hardcode, so changing one is a new edition rather than an edit to
+/// a code path an older edition depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditionDefaults {
+    /// Per-episode step bound applied when the session sets no explicit
+    /// `max_episode_steps` and the runtime owns resets, so a broken termination
+    /// condition surfaces as a truncation instead of hanging the run.
+    pub default_max_episode_steps: i64,
+
+    /// The single reserved `ResetRequest.options` key this edition defines.
+    pub trial_index_option_key: &'static str,
+
+    /// The autoreset modes under which the RUNTIME owns lane restarts (it issues
+    /// the `Reset`s), as opposed to the env rolling its own lanes.
+    pub driver_owned_reset_modes: &'static [rlmesh_spaces::AutoresetMode],
+
+    /// The `final_info` keys this edition reads an episode's task outcome from,
+    /// in priority order: the first key holding a bool, integer, or number
+    /// decides, a numeric value coercing by truthiness (`1`/`1.0` → true); a key
+    /// holding any other kind is skipped.
+    pub success_info_keys: &'static [&'static str],
+
+    /// The reserved info-map key a served env reports value-conformance
+    /// warnings under.
+    pub conformance_warning_info_key: &'static str,
+}
+
+static DEFAULTS_2026_12: EditionDefaults = EditionDefaults {
+    default_max_episode_steps: 100_000,
+    trial_index_option_key: "trial_index",
+    driver_owned_reset_modes: &[rlmesh_spaces::AutoresetMode::Disabled],
+    success_info_keys: &["is_success", "success", "task_success"],
+    conformance_warning_info_key: "rlmesh.conformance.warning",
+};
+
+/// The defaults row of `edition`.
+pub const fn defaults(edition: Edition) -> &'static EditionDefaults {
+    match edition {
+        Edition::E2026_12 => &DEFAULTS_2026_12,
+    }
+}
+
 /// The newest `YYYY.MM` workflow edition this build knows: the value to paste into a
 /// declaration. A participant that declares none runs at the oldest instead.
 pub fn current_workflow_edition() -> &'static str {
-    rlmesh_proto::CURRENT_WORKFLOW_EDITION
+    CURRENT_WORKFLOW_EDITION
 }
 
 /// Refuse an edition this build does not know, naming the editions it knows
@@ -23,7 +194,7 @@ pub fn current_workflow_edition() -> &'static str {
 /// # Errors
 /// [`Error::InvalidArgument`] for an edition this build does not know.
 pub fn validate_workflow_edition(edition: &str) -> Result<String> {
-    rlmesh_proto::Edition::parse(edition)
+    Edition::parse(edition)
         .map(|edition| edition.name().to_string())
         .map_err(|unknown| Error::invalid_argument(unknown.to_string()))
 }
@@ -59,11 +230,11 @@ pub fn resolve_workflow_edition(declared: Option<&str>) -> Result<String> {
     match declared.filter(|value| !value.trim().is_empty()) {
         Some(declared) => validate_workflow_edition(declared),
         None => {
-            if let Some(notice) = rlmesh_proto::Edition::undeclared_notice() {
+            if let Some(notice) = Edition::undeclared_notice() {
                 static NOTICED: std::sync::Once = std::sync::Once::new();
                 NOTICED.call_once(|| tracing::warn!("{notice}"));
             }
-            Ok(rlmesh_proto::Edition::undeclared().name().to_string())
+            Ok(Edition::undeclared().name().to_string())
         }
     }
 }
@@ -83,7 +254,7 @@ pub struct DriverDefaults {
     pub driver_resets: Option<bool>,
     /// The `info` keys an episode's outcome is read from, in priority order.
     pub success_info_keys: Vec<String>,
-    reset_modes: &'static [rlmesh_proto::core::v1::AutoresetMode],
+    reset_modes: &'static [rlmesh_spaces::AutoresetMode],
 }
 
 impl DriverDefaults {
@@ -91,8 +262,8 @@ impl DriverDefaults {
     /// publishes. A driver never builds defaults from an edition name; it reads what the
     /// env published, else [`DriverDefaults::unpublished`].
     #[doc(hidden)]
-    pub fn of(edition: rlmesh_proto::Edition) -> Self {
-        let row = rlmesh_proto::defaults(edition);
+    pub fn of(edition: Edition) -> Self {
+        let row = defaults(edition);
         Self {
             default_max_episode_steps: row.default_max_episode_steps,
             trial_index_option_key: row.trial_index_option_key.to_string(),
@@ -110,7 +281,7 @@ impl DriverDefaults {
     /// before envs published their driver defaults. They are written out here, not read
     /// from an edition, so they never move when editions are added.
     pub fn unpublished() -> Self {
-        use rlmesh_proto::core::v1::AutoresetMode;
+        use rlmesh_spaces::AutoresetMode;
         Self {
             default_max_episode_steps: 100_000,
             trial_index_option_key: "trial_index".to_string(),
@@ -118,22 +289,19 @@ impl DriverDefaults {
             success_info_keys: ["is_success", "success", "task_success"]
                 .map(str::to_string)
                 .to_vec(),
-            reset_modes: &[AutoresetMode::Disabled, AutoresetMode::Unspecified],
+            reset_modes: &[AutoresetMode::Disabled],
         }
     }
 
     /// What an env at `edition` whose autoreset mode is `mode` publishes.
-    pub fn published(
-        edition: rlmesh_proto::Edition,
-        mode: rlmesh_proto::core::v1::AutoresetMode,
-    ) -> Self {
+    pub fn published(edition: Edition, mode: rlmesh_spaces::AutoresetMode) -> Self {
         let mut defaults = Self::of(edition);
         defaults.driver_resets = Some(defaults.driver_resets(mode));
         defaults
     }
 
     /// Whether the driver issues the resets of an env whose autoreset mode is `mode`.
-    pub fn driver_resets(&self, mode: rlmesh_proto::core::v1::AutoresetMode) -> bool {
+    pub fn driver_resets(&self, mode: rlmesh_spaces::AutoresetMode) -> bool {
         self.driver_resets
             .unwrap_or_else(|| self.reset_modes.contains(&mode))
     }
@@ -203,8 +371,7 @@ pub fn described_driver_defaults(
     edition: &str,
     mode: rlmesh_spaces::AutoresetMode,
 ) -> Option<serde_json::Value> {
-    let edition = rlmesh_proto::Edition::parse(edition).ok()?;
-    let mode = rlmesh_proto::core::v1::AutoresetMode::try_from(mode as i32).ok()?;
+    let edition = Edition::parse(edition).ok()?;
     DriverDefaults::published(edition, mode).to_json()
 }
 
@@ -213,8 +380,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_editions_are_the_ones_the_protocol_crate_names() {
+        let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
+        assert_eq!(names, rlmesh_protocol::wire::version::WORKFLOW_EDITIONS);
+        assert_eq!(names.last(), Some(&CURRENT_WORKFLOW_EDITION));
+    }
+
+    #[test]
+    fn an_undeclared_participant_runs_at_the_oldest_edition_the_build_knows() {
+        assert_eq!(undeclared_in(&["2026.12"]), "2026.12");
+        assert_eq!(undeclared_in(&["2026.12", "2027.06"]), "2026.12");
+        assert_eq!(Edition::undeclared(), Edition::ALL[0]);
+        assert_eq!(undeclared_notice_in(&["2026.12"]), None);
+        let notice = undeclared_notice_in(&["2026.12", "2027.06"]).expect("a notice");
+        assert!(
+            notice.contains("using 2026.12") && notice.contains("edition = \"2027.06\""),
+            "{notice}"
+        );
+    }
+
+    #[test]
+    fn the_provisional_name_points_at_the_edition_that_replaced_it() {
+        let message = Edition::parse("2026.10").expect_err("unknown").to_string();
+        assert!(
+            message.ends_with(
+                "; 2026.10 was the provisional name of 2026.12, which replaces it: declare 2026.12"
+            ),
+            "{message}"
+        );
+        assert!(
+            !Edition::parse("2099.01")
+                .expect_err("unknown")
+                .to_string()
+                .contains("provisional")
+        );
+    }
+
+    #[test]
+    fn every_edition_has_a_row_and_parses_by_its_name() {
+        for edition in Edition::ALL {
+            let row = defaults(*edition);
+            assert!(!row.trial_index_option_key.is_empty());
+            assert!(!row.conformance_warning_info_key.is_empty());
+            assert_eq!(Edition::parse(edition.name()), Ok(*edition));
+            assert_eq!(edition.to_string(), edition.name());
+        }
+        assert_eq!(Edition::ALL.last(), Some(&Edition::current()));
+        assert!(
+            Edition::ALL
+                .windows(2)
+                .all(|pair| pair[0].name() < pair[1].name()),
+            "Edition::ALL must ascend: the undeclared edition is its first"
+        );
+        assert_eq!(
+            Edition::parse(&format!("  {CURRENT_WORKFLOW_EDITION}  ")),
+            Ok(Edition::current())
+        );
+    }
+
+    #[test]
+    fn an_unknown_edition_is_refused_with_the_known_ones_and_the_remedy() {
+        for name in [
+            "2099.01",
+            "",
+            "2026.10-0.2.0-alpha.1",
+            "2026.10-dev.1a2b3c4d5e6f",
+        ] {
+            let error = Edition::parse(name).expect_err("not a known edition");
+            assert_eq!(error.name(), name);
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("{name:?}"))
+                    && message.contains(CURRENT_WORKFLOW_EDITION)
+                    && message.contains("upgrade the rlmesh runtime")
+                    && message.contains("rebuild the image"),
+                "{message}"
+            );
+            let error = validate_workflow_edition(name).expect_err("not a known edition");
+            assert_eq!(error.class(), crate::ErrorClass::ValueError, "{name:?}");
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
+    #[test]
     fn the_declaration_else_the_oldest_known_edition() {
-        let oldest = rlmesh_proto::Edition::ALL[0].name();
+        let oldest = Edition::ALL[0].name();
         for declared in [None, Some("  ")] {
             assert_eq!(resolve_workflow_edition(declared).unwrap(), oldest);
         }
@@ -230,7 +480,7 @@ mod tests {
 
     #[test]
     fn the_unpublished_fallback_is_fixed_values_that_never_follow_an_edition() {
-        use rlmesh_proto::core::v1::AutoresetMode;
+        use rlmesh_spaces::AutoresetMode;
         let fallback = DriverDefaults::unpublished();
         assert_eq!(fallback.default_max_episode_steps, 100_000);
         assert_eq!(fallback.trial_index_option_key, "trial_index");
@@ -240,24 +490,22 @@ mod tests {
             ["is_success", "success", "task_success"]
         );
         assert!(fallback.driver_resets(AutoresetMode::Disabled));
-        assert!(fallback.driver_resets(AutoresetMode::Unspecified));
         assert!(!fallback.driver_resets(AutoresetMode::NextStep));
     }
 
     #[test]
     fn every_edition_sends_the_trial_ordinal_under_the_key_the_runtime_hardcodes() {
-        for edition in rlmesh_proto::Edition::ALL {
+        for edition in Edition::ALL {
             assert_eq!(
-                rlmesh_proto::defaults(*edition).trial_index_option_key,
+                defaults(*edition).trial_index_option_key,
                 crate::run::runtime::TRIAL_INDEX_OPTION,
                 "{edition} changes the trial-index key: env/wire.rs (lane fan-out of grouped \
-                 resets), run/plan.rs and doctor/env.rs still send TRIAL_INDEX_OPTION, so read \
+                 resets), the CLI's eval plan and rlmesh-doctor still send TRIAL_INDEX_OPTION, so read \
                  the published key there too"
             );
             assert_eq!(
-                rlmesh_proto::defaults(*edition).conformance_warning_info_key,
-                rlmesh_proto::defaults(rlmesh_proto::Edition::current())
-                    .conformance_warning_info_key,
+                defaults(*edition).conformance_warning_info_key,
+                defaults(Edition::current()).conformance_warning_info_key,
                 "{edition} changes the conformance-warning key: env/wire.rs \
                  (inject_conformance_warnings) and the Python server's py_environment.rs \
                  (inject_conformance_warnings) still write the current edition's key, so \
@@ -289,16 +537,6 @@ mod tests {
         assert!(
             err.to_string().contains("edition = \"2026.12\"")
                 && err.to_string().contains("workflow_edition = \"2027.06\""),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn an_unknown_edition_is_a_value_error() {
-        let err = validate_workflow_edition("2099.01").unwrap_err();
-        assert_eq!(err.class(), crate::ErrorClass::ValueError);
-        assert!(
-            err.to_string().contains("upgrade the rlmesh runtime"),
             "{err}"
         );
     }

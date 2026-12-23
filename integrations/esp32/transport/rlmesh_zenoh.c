@@ -1,7 +1,6 @@
 #include "rlmesh_zenoh.h"
 
 #include <errno.h>
-#include <math.h>
 #include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,14 +10,6 @@
 #include <unistd.h>
 
 size_t rlmesh_zenoh_size(void) { return sizeof(rlmesh_zenoh_t); }
-
-void zp_rlmesh_tasks(uint32_t* started, uint32_t* ended);
-
-uint32_t rlmesh_zenoh_tasks(void) {
-  uint32_t started = 0, ended = 0;
-  zp_rlmesh_tasks(&started, &ended);
-  return started - ended;
-}
 
 void rlmesh_zenoh_send_counts(rlmesh_zenoh_t* z, uint32_t* replaced, uint32_t* dropped) {
   z_mutex_lock(z_loan_mut(z->lock));
@@ -34,7 +25,7 @@ uint32_t rlmesh_zenoh_failures(rlmesh_zenoh_t* z) {
   return failed;
 }
 
-enum { EV_SAMPLE = 1, EV_REPLY = 2, EV_DONE = 3, EV_CHECKED = 4, EV_DATAGRAM = 5 };
+enum { EV_SAMPLE = 1, EV_REPLY = 2, EV_DONE = 3, EV_DATAGRAM = 4 };
 
 typedef struct rlmesh_zenoh_event {
   struct rlmesh_zenoh_event* next;
@@ -44,48 +35,16 @@ typedef struct rlmesh_zenoh_event {
   bool chunk;
   uint16_t route;
   uint32_t seq;
-  rlmesh_device_checked_t* checked;
   uint64_t arrived_us;
   size_t key_len;
   size_t len;
   uint8_t data[];
 } event_t;
 
-typedef struct rlmesh_zenoh_view {
-  uint64_t arrived_us;
-  size_t key_len;
-  size_t len;
-  uint8_t data[];
-} view_t;
-
 typedef struct {
   rlmesh_zenoh_t* z;
   uint32_t id;
 } query_t;
-
-#define RLMESH_ZENOH_BEACON_US 102400u
-
-static void phase_add(rlmesh_zenoh_phase_t* p, uint64_t at_us) {
-  float angle = (float)(at_us % RLMESH_ZENOH_BEACON_US) * (6.2831853f / RLMESH_ZENOH_BEACON_US);
-  p->c += cosf(angle);
-  p->s += sinf(angle);
-  p->n++;
-}
-
-static float phase_take(rlmesh_zenoh_phase_t* p, uint32_t* n) {
-  *n = p->n;
-  float lock = p->n > 0 ? sqrtf(p->c * p->c + p->s * p->s) / (float)p->n : 0.0f;
-  memset(p, 0, sizeof *p);
-  return lock;
-}
-
-void rlmesh_zenoh_beacon_lock(rlmesh_zenoh_t* z, float* sends, uint32_t* sent, float* receives,
-                              uint32_t* received) {
-  z_mutex_lock(z_loan_mut(z->lock));
-  *sends = phase_take(&z->sends, sent);
-  *receives = phase_take(&z->receives, received);
-  z_mutex_unlock(z_loan_mut(z->lock));
-}
 
 static void count_failed(rlmesh_zenoh_t* z) {
   z_mutex_lock(z_loan_mut(z->lock));
@@ -94,7 +53,7 @@ static void count_failed(rlmesh_zenoh_t* z) {
 }
 
 static bool latest_wins(uint8_t sub) {
-  return sub == 1 || sub == 2 || sub >= RLMESH_DEVICE_SUB_COMMANDS;
+  return sub == RLMESH_DEVICE_SUB_VIEW || sub == 2 || sub >= RLMESH_DEVICE_SUB_COMMANDS;
 }
 
 static event_t* unlink_sample(rlmesh_zenoh_t* z, uint8_t sub) {
@@ -139,15 +98,13 @@ static void push(rlmesh_zenoh_t* z, uint8_t kind, uint8_t sub, uint32_t query_id
     e->kind = kind;
     e->sub = sub;
     e->query_id = query_id;
-    e->checked = NULL;
     e->arrived_us = z->now_us();
     e->key_len = key_len;
     e->len = len;
     if (key_len > 0) memcpy(e->data, key_data, key_len);
     if (len > 0) memcpy(e->data + key_len, data, len);
 #ifdef RLMESH_ZENOH_TRACE_CHUNK
-    if (kind == EV_SAMPLE && sub >= RLMESH_DEVICE_SUB_COMMANDS &&
-        sub != RLMESH_DEVICE_SUB_VIEW_SEALED) {
+    if (kind == EV_SAMPLE && sub >= RLMESH_DEVICE_SUB_COMMANDS) {
       RLMESH_ZENOH_TRACE_CHUNK(e->data + key_len, len, e->arrived_us);
     }
 #endif
@@ -157,7 +114,7 @@ static void push(rlmesh_zenoh_t* z, uint8_t kind, uint8_t sub, uint32_t query_id
   event_t* superseded = NULL;
   if (e != NULL && kind == EV_SAMPLE) {
     if (latest_wins(sub)) superseded = unlink_sample(z, sub);
-    if (superseded != NULL) z->views.superseded++;
+    if (superseded != NULL) z->stats.superseded++;
     if (z->queued + size > RLMESH_ZENOH_QUEUE_BYTES) {
       free(e);
       e = NULL;
@@ -168,7 +125,6 @@ static void push(rlmesh_zenoh_t* z, uint8_t kind, uint8_t sub, uint32_t query_id
   } else {
     if (kind == EV_SAMPLE) {
       z->queued += size;
-      phase_add(&z->receives, e->arrived_us);
     }
     if (z->tail == NULL) {
       z->head = z->tail = e;
@@ -225,18 +181,17 @@ static void push_datagram(rlmesh_zenoh_t* z, const uint8_t* data, size_t len) {
       z->tail = e;
     }
     e->next = NULL;
-    z->views.dgram_superseded++;
+    z->stats.dgram_superseded++;
     z_mutex_unlock(z_loan_mut(z->lock));
     free(superseded);
     return;
   }
-  if (superseded != NULL) z->views.dgram_superseded++;
+  if (superseded != NULL) z->stats.dgram_superseded++;
   if (e == NULL) {
-    z->views.dgram_dropped++;
+    z->stats.dgram_dropped++;
   } else {
-    z->views.dgram_received++;
+    z->stats.dgram_received++;
     z->queued += size;
-    phase_add(&z->receives, e->arrived_us);
     if (z->tail == NULL) {
       z->head = z->tail = e;
       if (z->wake != NULL) z->wake(z->wake_arg);
@@ -249,113 +204,11 @@ static void push_datagram(rlmesh_zenoh_t* z, const uint8_t* data, size_t len) {
   free(superseded);
 }
 
-static void push_checked(rlmesh_zenoh_t* z, uint8_t sub, rlmesh_device_checked_t* checked,
-                         uint64_t arrived_us, size_t len) {
-  size_t size = sizeof(event_t) + len;
-  z_mutex_lock(z_loan_mut(z->lock));
-  bool room = z->queued + size <= RLMESH_ZENOH_QUEUE_BYTES;
-  z_mutex_unlock(z_loan_mut(z->lock));
-  event_t* e = room ? (event_t*)malloc(sizeof(event_t)) : NULL;
-  if (e == NULL) {
-    rlmesh_device_checked_free(checked);
-    count_failed(z);
-    return;
-  }
-  memset(e, 0, sizeof *e);
-  e->kind = EV_CHECKED;
-  e->sub = sub;
-  e->checked = checked;
-  e->arrived_us = arrived_us;
-  z_mutex_lock(z_loan_mut(z->lock));
-  z->queued += size;
-  if (z->tail == NULL) {
-    z->head = z->tail = e;
-    if (z->wake != NULL) z->wake(z->wake_arg);
-  } else {
-    z->tail->next = e;
-    z->tail = e;
-  }
-  z_mutex_unlock(z_loan_mut(z->lock));
-}
-
-static void offer_view(rlmesh_zenoh_t* z, const z_loaned_sample_t* sample) {
-  z_owned_slice_t slice;
-  if (z_bytes_to_slice(z_sample_payload(sample), &slice) != Z_OK) return;
-  z_view_string_t key;
-  z_keyexpr_as_view_string(z_sample_keyexpr(sample), &key);
-  size_t key_len = z_string_len(z_loan(key));
-  size_t len = z_slice_len(z_loan(slice));
-  view_t* v = (view_t*)malloc(sizeof(view_t) + key_len + len);
-  if (v == NULL) {
-    z_drop(z_move(slice));
-    count_failed(z);
-    return;
-  }
-  v->arrived_us = z->now_us();
-  v->key_len = key_len;
-  v->len = len;
-  memcpy(v->data, z_string_data(z_loan(key)), key_len);
-  memcpy(v->data + key_len, z_slice_data(z_loan(slice)), len);
-  z_drop(z_move(slice));
-  z_mutex_lock(z_loan_mut(z->lock));
-  view_t* replaced = z->view;
-  z->view = v;
-  z->views.offered++;
-  if (replaced != NULL) z->views.replaced++;
-  z_condvar_signal(z_loan_mut(z->verify_wake));
-  z_mutex_unlock(z_loan_mut(z->lock));
-  free(replaced);
-}
-
 static void on_sample(z_loaned_sample_t* sample, void* ctx) {
   rlmesh_zenoh_sub_t* s = (rlmesh_zenoh_sub_t*)ctx;
   if (s->dropped) return;
-  if (s->sub == RLMESH_DEVICE_SUB_VIEW) {
-    z_mutex_lock(z_loan_mut(s->z->lock));
-    bool skip = s->z->skip_signed;
-    if (skip) s->z->views.skipped++;
-    z_mutex_unlock(z_loan_mut(s->z->lock));
-    if (!skip) offer_view(s->z, sample);
-    return;
-  }
   push(s->z, EV_SAMPLE, s->sub, 0, z_sample_keyexpr(sample), z_sample_payload(sample));
 }
-
-static void* verify_task(void* arg) {
-  rlmesh_zenoh_t* z = (rlmesh_zenoh_t*)arg;
-  rlmesh_device_checker_t* checker = NULL;
-  z_mutex_lock(z_loan_mut(z->lock));
-  for (;;) {
-    while (!z->stopping && z->view == NULL) {
-      z_condvar_wait(z_loan_mut(z->verify_wake), z_loan_mut(z->lock));
-    }
-    if (z->stopping) break;
-    if (z->next_checker != NULL) {
-      rlmesh_device_checker_free(checker);
-      checker = z->next_checker;
-      z->next_checker = NULL;
-    }
-    view_t* v = z->view;
-    z->view = NULL;
-    z_mutex_unlock(z_loan_mut(z->lock));
-    rlmesh_device_checked_t* checked =
-        checker == NULL ? NULL
-                        : rlmesh_device_checker_check(checker, (const char*)v->data, v->key_len,
-                                                      v->data + v->key_len, v->len);
-    uint64_t arrived_us = v->arrived_us;
-    size_t len = v->key_len + v->len;
-    free(v);
-    if (checked != NULL) push_checked(z, RLMESH_DEVICE_SUB_VIEW, checked, arrived_us, len);
-    z_sleep_ms(1);
-    z_mutex_lock(z_loan_mut(z->lock));
-    if (checked == NULL) z->views.refused++;
-  }
-  z_mutex_unlock(z_loan_mut(z->lock));
-  rlmesh_device_checker_free(checker);
-  return NULL;
-}
-
-__attribute__((noipa)) size_t rlmesh_zenoh_verify_stack(void) { return RLMESH_ZENOH_VERIFY_STACK; }
 
 void rlmesh_zenoh_on_input(rlmesh_zenoh_t* z, void (*wake)(void*), void* arg) {
   z_mutex_lock(z_loan_mut(z->lock));
@@ -366,9 +219,9 @@ void rlmesh_zenoh_on_input(rlmesh_zenoh_t* z, void (*wake)(void*), void* arg) {
   if (pending && wake != NULL) wake(arg);
 }
 
-void rlmesh_zenoh_view_stats(rlmesh_zenoh_t* z, rlmesh_zenoh_view_stats_t* out) {
+void rlmesh_zenoh_stats(rlmesh_zenoh_t* z, rlmesh_zenoh_stats_t* out) {
   z_mutex_lock(z_loan_mut(z->lock));
-  *out = z->views;
+  *out = z->stats;
   out->tx_dropped = z->txq.dropped;
   out->tx_replaced = z->txq.replaced;
   out->failed = z->failed;
@@ -538,8 +391,7 @@ static int send_one(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* t, bool express)
   return z_put(z_loan(z->sessions[t->class_]), z_loan(ke), z_move(payload), &opts) == Z_OK ? 0 : -1;
 }
 
-static void send_all(rlmesh_zenoh_t* z, rlmesh_txq_item_t* list, const char* host, uint16_t port,
-                     rlmesh_zenoh_phase_t* sent) {
+static void send_all(rlmesh_zenoh_t* z, rlmesh_txq_item_t* list, const char* host, uint16_t port) {
   for (uint8_t c = 0; c < RLMESH_DEVICE_CLASSES; ++c) {
     size_t n = 0;
     for (rlmesh_txq_item_t* t = list; t != NULL; t = t->next) n += t->class_ == c;
@@ -552,18 +404,13 @@ static void send_all(rlmesh_zenoh_t* z, rlmesh_txq_item_t* list, const char* hos
     bool batch = n > 1 && zp_batch_start(s) == Z_OK;
     for (rlmesh_txq_item_t* t = list; t != NULL; t = t->next) {
       if (t->class_ != c) continue;
-      if (send_one(z, t, !batch) != 0) {
-        count_failed(z);
-      } else {
-        phase_add(sent, z->now_us());
-      }
+      if (send_one(z, t, !batch) != 0) count_failed(z);
     }
     if (batch) zp_batch_stop(s);
   }
 }
 
-static void send_datagrams(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* list,
-                           rlmesh_zenoh_phase_t* phases) {
+static void send_datagrams(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* list) {
   uint32_t sent = 0, unsent = 0;
   bool failed = false;
   z_mutex_lock(z_loan_mut(z->dgram_lock));
@@ -575,7 +422,6 @@ static void send_datagrams(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* list,
     }
     ssize_t n = send(z->dgram_fd, t->data + t->key_len, t->len, MSG_DONTWAIT);
     if (n >= 0 && (size_t)n == t->len) {
-      phase_add(phases, z->now_us());
       sent++;
       z->dgram_refused = 0;
       continue;
@@ -588,8 +434,8 @@ static void send_datagrams(rlmesh_zenoh_t* z, const rlmesh_txq_item_t* list,
   z_mutex_unlock(z_loan_mut(z->dgram_lock));
   if (sent == 0 && unsent == 0) return;
   z_mutex_lock(z_loan_mut(z->lock));
-  z->views.dgram_sent += sent;
-  z->views.dgram_unsent += unsent;
+  z->stats.dgram_sent += sent;
+  z->stats.dgram_unsent += unsent;
   if (failed) {
     z->dgram_failed = true;
     if (z->wake != NULL) z->wake(z->wake_arg);
@@ -643,7 +489,6 @@ static void* tx_task(void* arg) {
       z_condvar_wait(z_loan_mut(z->tx_wake), z_loan_mut(z->lock));
     }
     if (z->stopping) break;
-    rlmesh_zenoh_phase_t sent = {0.0f, 0.0f, 0};
     op_t* ops = z->ops;
     z->ops = z->ops_tail = NULL;
     rlmesh_txq_item_t* list = rlmesh_txq_take(&z->txq);
@@ -656,9 +501,9 @@ static void* tx_task(void* arg) {
         if (t->class_ != RLMESH_ZENOH_DATAGRAM_CLASS) count_failed(z);
       }
     } else {
-      send_all(z, list, host, port, &sent);
+      send_all(z, list, host, port);
     }
-    send_datagrams(z, list, &sent);
+    send_datagrams(z, list);
     while (list != NULL) {
       rlmesh_txq_item_t* next = list->next;
       free(list);
@@ -666,9 +511,6 @@ static void* tx_task(void* arg) {
     }
     z_mutex_lock(z_loan_mut(z->lock));
     rlmesh_txq_sent(&z->txq);
-    z->sends.c += sent.c;
-    z->sends.s += sent.s;
-    z->sends.n += sent.n;
   }
   z_mutex_unlock(z_loan_mut(z->lock));
   return NULL;
@@ -742,7 +584,7 @@ static void* rx_task(void* arg) {
     }
     if (n > RLMESH_DEVICE_DATAGRAM_MAX) {
       z_mutex_lock(z_loan_mut(z->lock));
-      z->views.dgram_dropped++;
+      z->stats.dgram_dropped++;
       z_mutex_unlock(z_loan_mut(z->lock));
     } else if (n > 0) {
 #ifdef RLMESH_ZENOH_TRACE_CHUNK
@@ -867,14 +709,12 @@ static void reconnect(rlmesh_zenoh_t* z) {
   memset(z->unreachable, 0, sizeof z->unreachable);
 }
 
-static void stop_tasks(rlmesh_zenoh_t* z, int tasks) {
+static void stop_tasks(rlmesh_zenoh_t* z) {
   z_mutex_lock(z_loan_mut(z->lock));
   z->stopping = true;
-  z_condvar_signal(z_loan_mut(z->verify_wake));
   z_condvar_signal(z_loan_mut(z->tx_wake));
   z_mutex_unlock(z_loan_mut(z->lock));
-  if (tasks > 0) z_task_join(z_move(z->verify_task));
-  if (tasks > 1) z_task_join(z_move(z->tx_task));
+  z_task_join(z_move(z->tx_task));
   if (z->rx_started) z_task_join(z_move(z->rx_task));
   z->rx_started = false;
   z->rx_ended = false;
@@ -884,7 +724,6 @@ static void stop_tasks(rlmesh_zenoh_t* z, int tasks) {
 
 static void drop_locks(rlmesh_zenoh_t* z) {
   z_drop(z_move(z->tx_wake));
-  z_drop(z_move(z->verify_wake));
   z_drop(z_move(z->dgram_lock));
   z_drop(z_move(z->lock));
 }
@@ -898,29 +737,19 @@ int rlmesh_zenoh_open(rlmesh_zenoh_t* z, rlmesh_device_robot_t* robot,
   z->now_us = now_us;
   z->dgram_fd = -1;
   if (z_mutex_init(&z->lock) != Z_OK) return -1;
-  if (z_mutex_init(&z->dgram_lock) != Z_OK || z_condvar_init(&z->verify_wake) != Z_OK ||
-      z_condvar_init(&z->tx_wake) != Z_OK) {
+  if (z_mutex_init(&z->dgram_lock) != Z_OK || z_condvar_init(&z->tx_wake) != Z_OK) {
     drop_locks(z);
     return -1;
   }
 #if defined(ZENOH_ARDUINO_ESP32)
-  z_task_attr_t verify_attrs = {.name = "rlmesh-verify",
-                                .priority = RLMESH_ZENOH_VERIFY_PRIORITY,
-                                .stack_depth = rlmesh_zenoh_verify_stack()};
-  z_task_attr_t tx_attrs = {.name = "rlmesh-tx",
-                            .priority = RLMESH_ZENOH_TX_PRIORITY,
-                            .stack_depth = rlmesh_zenoh_tx_stack()};
-  z_task_attr_t* verify_attr = &verify_attrs;
-  z_task_attr_t* tx_attr = &tx_attrs;
+  z_task_attr_t attrs = {.name = "rlmesh-tx",
+                         .priority = RLMESH_ZENOH_TX_PRIORITY,
+                         .stack_depth = rlmesh_zenoh_tx_stack()};
+  z_task_attr_t* attr = &attrs;
 #else
-  z_task_attr_t* verify_attr = NULL;
-  z_task_attr_t* tx_attr = NULL;
+  z_task_attr_t* attr = NULL;
 #endif
-  int tasks = 0;
-  if (z_task_init(&z->verify_task, verify_attr, verify_task, z) == Z_OK) tasks++;
-  if (tasks == 1 && z_task_init(&z->tx_task, tx_attr, tx_task, z) == Z_OK) tasks++;
-  if (tasks < 2) {
-    stop_tasks(z, tasks);
+  if (z_task_init(&z->tx_task, attr, tx_task, z) != Z_OK) {
     drop_locks(z);
     return -1;
   }
@@ -974,49 +803,18 @@ int rlmesh_zenoh_poll(rlmesh_zenoh_t* z) {
     if (gap > 50000) z->poll_gaps_long++;
   }
   z->polled_us = polled;
-  rlmesh_device_checker_t* checker = rlmesh_device_robot_take_checker(z->robot);
-  bool skip_signed = rlmesh_device_robot_wants_signed_views(z->robot) == 0;
   z_mutex_lock(z_loan_mut(z->lock));
-  z->skip_signed = skip_signed;
-  rlmesh_device_checker_t* unused = NULL;
-  if (checker != NULL) {
-    unused = z->next_checker;
-    z->next_checker = checker;
-  }
   event_t* e = z->head;
   z->head = z->tail = NULL;
   z->queued = 0;
   z_mutex_unlock(z_loan_mut(z->lock));
-  rlmesh_device_checker_free(unused);
   while (e != NULL) {
     uint64_t now = z->now_us();
     switch (e->kind) {
       case EV_SAMPLE:
         rlmesh_device_robot_sample(z->robot, e->sub, (const char*)e->data, e->key_len,
                                    e->data + e->key_len, e->len, now);
-        if (e->sub == RLMESH_DEVICE_SUB_VIEW_SEALED) {
-          uint64_t done = z->now_us();
-          uint64_t waited = done - e->arrived_us;
-          uint64_t took = done - now;
-          z_mutex_lock(z_loan_mut(z->lock));
-          z->views.sealed++;
-          z->views.sealed_wait_total_us += waited;
-          if (waited > z->views.sealed_wait_max_us) z->views.sealed_wait_max_us = waited;
-          z->views.sealed_open_total_us += took;
-          if (took > z->views.sealed_open_max_us) z->views.sealed_open_max_us = took;
-          z_mutex_unlock(z_loan_mut(z->lock));
-        }
         break;
-      case EV_CHECKED: {
-        rlmesh_device_robot_sample_checked(z->robot, e->sub, e->checked, now);
-        uint64_t waited = z->now_us() - e->arrived_us;
-        z_mutex_lock(z_loan_mut(z->lock));
-        z->views.taken++;
-        z->views.wait_total_us += waited;
-        if (waited > z->views.wait_max_us) z->views.wait_max_us = waited;
-        z_mutex_unlock(z_loan_mut(z->lock));
-        break;
-      }
       case EV_REPLY:
         rlmesh_device_robot_reply(z->robot, e->query_id, e->data, e->len, now);
         break;
@@ -1071,7 +869,7 @@ int rlmesh_zenoh_poll(rlmesh_zenoh_t* z) {
 }
 
 void rlmesh_zenoh_close(rlmesh_zenoh_t* z) {
-  stop_tasks(z, 2);
+  stop_tasks(z);
   undeclare(z);
   close_sessions(z);
   drop_unsent(z);
@@ -1081,13 +879,8 @@ void rlmesh_zenoh_close(rlmesh_zenoh_t* z) {
     op = next;
   }
   z->ops = z->ops_tail = NULL;
-  free(z->view);
-  z->view = NULL;
-  rlmesh_device_checker_free(z->next_checker);
-  z->next_checker = NULL;
   for (event_t* e = z->head; e != NULL;) {
     event_t* next = e->next;
-    rlmesh_device_checked_free(e->checked);
     free(e);
     e = next;
   }

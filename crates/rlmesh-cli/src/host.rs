@@ -14,12 +14,9 @@ use rlmesh_session::address::{
 use rlmesh_session::auth::HostIdentity;
 use rlmesh_session::auth::address::{base32, unbase32};
 use rlmesh_session::authority::SealPolicy;
-#[cfg(feature = "fleet")]
-use rlmesh_session::discovery;
 use rlmesh_session::pairing::PairService;
 use rlmesh_session::record::Rolling;
 use rlmesh_session::server::SessionServer;
-use rlmesh_session::transport::TransportTuning;
 #[cfg(unix)]
 use rlmesh_session::wire::PairInfo;
 use rlmesh_session::wire::{Role, TenantId};
@@ -28,8 +25,6 @@ use zeroize::Zeroizing;
 
 use crate::cli::HostArgs;
 use crate::devices::{DEVICES, Pin, Table};
-#[cfg(feature = "fleet")]
-use crate::lobby::Home;
 
 /// The host's own keys in the state directory.
 pub const HOST_KEY: &str = "host.key";
@@ -71,6 +66,19 @@ fn read_pair(path: &Path) -> Result<Option<Zeroizing<[[u8; 32]; 2]>>> {
     Ok(Some(Zeroizing::new(pair)))
 }
 
+/// The address key `local.key` holds (`{secret}.{host}` and any extensions), read with the one
+/// address parser: `None` when there is none, an error naming the file and why otherwise.
+fn read_local(path: &Path) -> Result<Option<AddressKey>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => Zeroizing::new(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| path.display().to_string()),
+    };
+    text.parse::<AddressKey>()
+        .map(Some)
+        .with_context(|| format!("{} is not an address key", path.display()))
+}
+
 /// The host identity in `dir`, made on first start (`host.key` and `local.key`,
 /// 0600).
 pub fn identity(dir: &Path) -> Result<HostIdentity> {
@@ -96,17 +104,15 @@ pub fn identity(dir: &Path) -> Result<HostIdentity> {
         }
     }
     let local_path = dir.join(LOCAL_KEY);
-    let mut local = match read_pair(&local_path)? {
-        Some(pair) => Zeroizing::new(pair[0]),
+    let held = read_local(&local_path)?;
+    let mut local = match &held {
+        Some(key) => Zeroizing::new(*key.local_secret()),
         None => Zeroizing::new(*fresh()?.local_secret()),
     };
     let identity = HostIdentity::from_secrets(&mut noise, &mut sign, &mut local);
     let key = AddressKey::of(&identity);
-    let held = std::fs::read_to_string(&local_path)
-        .ok()
-        .map(Zeroizing::new)
-        .and_then(|text| text.parse::<AddressKey>().ok());
-    if held.as_ref() != Some(&key) {
+    // Rewritten only when it names another credential, so extensions written there are kept.
+    if !held.as_ref().is_some_and(|held| held.same_credential(&key)) {
         let text = Zeroizing::new(key.to_string());
         write_private(&local_path, text.as_bytes())
             .with_context(|| local_path.display().to_string())?;
@@ -115,6 +121,7 @@ pub fn identity(dir: &Path) -> Result<HostIdentity> {
 }
 
 // TODO: one address per host; list every interface's when a robot is on
+// more than one network.
 pub fn advertised(base: SocketAddr) -> Vec<String> {
     if !base.ip().is_unspecified() {
         return vec![base.to_string()];
@@ -161,11 +168,7 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
         config.seal = SealPolicy::All;
     }
     config.health_log = None;
-    let tuning = TransportTuning {
-        notsent_lowat: args.tcp_notsent_lowat,
-        ..TransportTuning::default()
-    };
-    let (transport, base) = address::open_listener_with(base, None, tuning)
+    let (transport, base) = address::open_listener(base, None)
         .await
         .with_context(|| format!("could not listen on {base} (is a host already there?)"))?;
     let board_data = rlmesh_session::host::BoardData::from(args.board_data);
@@ -175,24 +178,13 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
     let recordings = recordings(args)?;
     let server = Arc::new(match &recordings {
         Some(dir) => {
-            SessionServer::start_recording(
-                transport.clone(),
-                config.clone(),
-                rolling(args, dir.clone()),
-            )
-            .await?
+            SessionServer::start_recording(transport.clone(), config, rolling(args, dir.clone()))
+                .await?
         }
-        None => SessionServer::start(transport.clone(), config.clone()).await?,
+        None => SessionServer::start(transport.clone(), config).await?,
     });
     server.limit_sessions(usize::try_from(args.max_sessions).unwrap_or(usize::MAX));
     let service = Arc::new(PairService::start(&transport, identity.clone()).await?);
-    #[cfg(feature = "fleet")]
-    let fleet = match args.lobby {
-        true => Some(Fleet::start(&server, &dir, config, base, stderr).await?),
-        false => None,
-    };
-    #[cfg(not(feature = "fleet"))]
-    drop(config);
     let (apply, mut applying) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(4);
     #[cfg(unix)]
     let local = crate::pair::serve_local(crate::pair::Local {
@@ -215,8 +207,8 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
         None => {
             writeln!(
                 stderr,
-                "no network route to pick an address from: boards can't be provisioned until \
-                 rlmesh host runs with --listen <LAN IP>:<port>"
+                "no network route to pick an address from: run rlmesh host with \
+                 --listen <LAN IP>:<port>"
             )?;
             String::new()
         }
@@ -258,14 +250,7 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
         {
             let _ = writeln!(stderr, "rlmesh host: robot pins not written: {err:#}");
         }
-        if let Some(table) = reload(&dir, &server, &mut applied, &mut refused, stderr).await {
-            #[cfg(feature = "fleet")]
-            if let Some(fleet) = &fleet {
-                fleet.home.devices_changed(&table);
-            }
-            #[cfg(not(feature = "fleet"))]
-            drop(table);
-        }
+        reload(&dir, &server, &mut applied, &mut refused, stderr).await;
         if let Some(done) = now {
             let _ = done.send(());
         }
@@ -274,10 +259,6 @@ pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Wr
     {
         local.abort();
         let _ = std::fs::remove_file(dir.join(crate::pair::SOCKET));
-    }
-    #[cfg(feature = "fleet")]
-    if let Some(fleet) = fleet {
-        fleet.stop();
     }
     server.shutdown().await;
     transport.close().await?;
@@ -322,17 +303,16 @@ async fn reload(
     applied: &mut (Table, i64),
     refused: &mut Option<String>,
     stderr: &mut impl Write,
-) -> Option<Table> {
+) {
     match Table::read(dir) {
         Ok(table) if table != applied.0 || crate::devices::today() != applied.1 => {
             let Ok((devices, pins)) = table.host() else {
-                return None;
+                return;
             };
             server.set_devices(devices, pins).await;
             let _ = writeln!(stderr, "rlmesh host: {DEVICES} applied");
-            *applied = (table.clone(), crate::devices::today());
+            *applied = (table, crate::devices::today());
             *refused = None;
-            return Some(table);
         }
         Ok(_) => *refused = None,
         Err(err) => {
@@ -341,51 +321,6 @@ async fn reload(
                 let _ = writeln!(stderr, "rlmesh host: {DEVICES} not applied: {err}");
             }
             *refused = Some(err);
-        }
-    }
-    None
-}
-
-#[cfg(feature = "fleet")]
-struct Fleet {
-    home: Arc<Home>,
-    satellite: Vec<tokio::task::JoinHandle<()>>,
-    advertised: Option<discovery::Advertisement>,
-}
-
-#[cfg(feature = "fleet")]
-impl Fleet {
-    async fn start(
-        server: &Arc<SessionServer>,
-        dir: &Path,
-        config: HostConfig,
-        base: SocketAddr,
-        stderr: &mut impl Write,
-    ) -> Result<Self> {
-        let identity = config.identity.clone();
-        let home = Home::start(server, dir.to_path_buf(), config, advertised(base)).await?;
-        let satellite = crate::satellite::Satellite::start(
-            server.clone(),
-            rlmesh_session::pairing::hosts_dir(),
-            &identity.host_id(),
-            advertised(base),
-        );
-        let advertised = discovery::advertise(&identity.host_id(), base)
-            .map_err(|err| {
-                let _ = writeln!(stderr, "rlmesh host: not advertised over mDNS: {err}");
-            })
-            .ok();
-        Ok(Self {
-            home,
-            satellite,
-            advertised,
-        })
-    }
-
-    fn stop(self) {
-        drop(self.advertised);
-        for task in self.satellite {
-            task.abort();
         }
     }
 }
@@ -404,7 +339,7 @@ async fn pin_first_embodiments(
                 && robot.has_role(Role::Embodiment)
                 && snapshot.parts.iter().any(|p| p.owner == robot.id)
                 && !table.robots.contains_key(name)
-                && table.may_pin(name, &robot.device)
+                && table.may_pin(&robot.device)
             {
                 new.push((name.to_string(), robot.device.clone()));
             }
@@ -416,11 +351,7 @@ async fn pin_first_embodiments(
     crate::devices::edit(dir, |table| {
         for (robot, device) in new {
             let _ = writeln!(stderr, "rlmesh host: pinned robot {robot} to {device}");
-            // TODO: a tethered robot's first embodiment pins its device
-            table.robots.entry(robot).or_insert(Pin {
-                device,
-                board_id: None,
-            });
+            table.robots.entry(robot).or_insert(Pin { device });
         }
         Ok(())
     })
@@ -440,4 +371,32 @@ pub(crate) async fn shutdown_signal() -> std::io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) async fn shutdown_signal() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_daemon_keeps_a_local_key_with_an_unknown_non_critical_extension_and_refuses_a_critical_one()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let first = identity(dir.path()).unwrap();
+        let path = dir.path().join(LOCAL_KEY);
+        let plain = std::fs::read_to_string(&path).unwrap();
+        let extended = format!("{}.naa", plain.trim());
+        std::fs::write(&path, &extended).unwrap();
+        let again = identity(dir.path()).unwrap();
+        assert_eq!(again.local_public(), first.local_public());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            extended,
+            "kept as written"
+        );
+
+        std::fs::write(&path, format!("{}.crl", plain.trim())).unwrap();
+        let err = format!("{:#}", identity(dir.path()).unwrap_err());
+        assert!(err.contains("\"rl\""), "{err}");
+        assert!(!err.contains(plain.trim()), "never the key");
+    }
 }

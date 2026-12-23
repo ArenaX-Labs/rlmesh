@@ -24,13 +24,6 @@ extern "C" {
  * the session waits for it. */
 #define RLMESH_ZENOH_RECV_TIMEOUT_MS "1000"
 
-/* The task that checks signatures: its stack (one check needs about 9 KB,
- * test/check_stack.py holds it to this) and FreeRTOS priority, the lowest above
- * the idle task's: a check takes longer than a control period and views come
- * several times a second, so it runs beside the radio, away from the loop. */
-#define RLMESH_ZENOH_VERIFY_STACK (12 * 1024)
-#define RLMESH_ZENOH_VERIFY_PRIORITY 1
-
 /* The network task: its stack (test/check_stack.py holds its deepest call,
  * opening a session, to it) and FreeRTOS priority, that of zenoh-pico's read
  * tasks. */
@@ -56,36 +49,17 @@ extern "C" {
 #define RLMESH_ZENOH_DGRAM_FAILURES 3
 
 struct rlmesh_zenoh_event;
-struct rlmesh_zenoh_view;
 struct rlmesh_zenoh_op;
 struct rlmesh_zenoh_t;
 
-/* Signed views since the transport opened: arrived, replaced by a newer one
- * before the signature task reached them, refused by it, and taken by the
- * robot, with the longest and total time from arrival to taken. */
-typedef struct rlmesh_zenoh_view_stats_t {
-  uint32_t offered;
-  uint32_t replaced;
-  uint32_t refused;
-  uint32_t taken;
-  /* Signed views dropped unchecked: the robot takes sealed ones. */
-  uint32_t skipped;
-  uint64_t wait_max_us;
-  uint64_t wait_total_us;
+/* What the transport did since it opened. */
+typedef struct rlmesh_zenoh_stats_t {
   /* Publications dropped from a full send queue (of them, samples a newer one on
    * the same key replaced before it went: tx_replaced), and those the network
    * task failed to send (or an action the transport failed to carry out). */
   uint32_t tx_dropped;
   uint32_t tx_replaced;
   uint32_t failed;
-  /* Sealed views handed to the robot: the longest and total time from arrival
-   * until the robot took it, and of that the robot's own (opening, decoding and
-   * applying it). */
-  uint32_t sealed;
-  uint64_t sealed_wait_max_us;
-  uint64_t sealed_wait_total_us;
-  uint64_t sealed_open_max_us;
-  uint64_t sealed_open_total_us;
   /* The datagram socket: datagrams it sent, those it dropped because the socket
    * was not open or could not take them now, those it received, and those it
    * dropped received (too long, or no queue room). */
@@ -99,15 +73,7 @@ typedef struct rlmesh_zenoh_view_stats_t {
   /* Samples replaced in the robot's queue by a newer one on the same subscription
    * before the robot took them (RLMESH_ZENOH_QUEUE_BYTES). */
   uint32_t superseded;
-} rlmesh_zenoh_view_stats_t;
-
-/* Times against the usual Wi-Fi beacon interval (102.4 ms): the sum of each
- * one's phase on that period, and how many. */
-typedef struct rlmesh_zenoh_phase_t {
-  float c;
-  float s;
-  uint32_t n;
-} rlmesh_zenoh_phase_t;
+} rlmesh_zenoh_stats_t;
 
 /* A subscription's callback context. */
 typedef struct rlmesh_zenoh_sub_t {
@@ -140,27 +106,15 @@ typedef struct rlmesh_zenoh_t {
   /* Actions the transport failed to carry out, and events dropped for want of
    * memory or queue room. */
   uint32_t failed;
-  /* The signature task, the view waiting for it (only the newest: a newer view
-   * replaces it), the verifier of a new link and whether to stop. */
-  z_owned_task_t verify_task;
-  z_owned_condvar_t verify_wake;
-  struct rlmesh_zenoh_view* view;
-  rlmesh_device_checker_t* next_checker;
+  /* The tasks end. */
   bool stopping;
-  rlmesh_zenoh_view_stats_t views;
-  /* When publications left the network task, and when messages arrived from the
-   * host (samples and datagrams), since rlmesh_zenoh_beacon_lock read them, under
-   * `lock`. */
-  rlmesh_zenoh_phase_t sends;
-  rlmesh_zenoh_phase_t receives;
+  rlmesh_zenoh_stats_t stats;
   /* The loop's calls to rlmesh_zenoh_poll: the last, and since
    * rlmesh_zenoh_poll_gaps read them the longest time between two and how many
    * were over 50 ms (the poll's own thread only). */
   uint64_t polled_us;
   uint64_t poll_gap_max_us;
   uint32_t poll_gaps_long;
-  /* The robot takes sealed views: signed ones need no check. */
-  bool skip_signed;
   /* Called (under `lock`) when an event is queued for the robot. */
   void (*wake)(void*);
   void* wake_arg;
@@ -203,31 +157,19 @@ int rlmesh_zenoh_poll(rlmesh_zenoh_t* z);
  * for the robot (and at once if something already waits). */
 void rlmesh_zenoh_on_input(rlmesh_zenoh_t* z, void (*wake)(void*), void* arg);
 
-/* What happened to the robot's signed views so far. */
-void rlmesh_zenoh_view_stats(rlmesh_zenoh_t* z, rlmesh_zenoh_view_stats_t* out);
+/* The counts so far. */
+void rlmesh_zenoh_stats(rlmesh_zenoh_t* z, rlmesh_zenoh_stats_t* out);
 
 /* Samples waiting to be sent that a newer one on the same key replaced, and
  * publications dropped from a full send queue, since the transport opened: on a
  * link slower than the robot publishes, a stream's rate drops here. */
 void rlmesh_zenoh_send_counts(rlmesh_zenoh_t* z, uint32_t* replaced, uint32_t* dropped);
 
-/* How closely this board's sends (as each left the network task) and the
- * messages it received lined up with a 102.4 ms period, the usual Wi-Fi beacon
- * interval, since the last call: 0 not at all, 1 every one at the same phase;
- * and how many of each. */
-void rlmesh_zenoh_beacon_lock(rlmesh_zenoh_t* z, float* sends, uint32_t* sent, float* receives,
-                              uint32_t* received);
-
 /* The longest time between two calls to rlmesh_zenoh_poll, in microseconds, and
  * how many were over 50 ms, since the last call (from the loop's thread). */
 void rlmesh_zenoh_poll_gaps(rlmesh_zenoh_t* z, uint32_t* longest_us, uint32_t* over_50ms);
 
-/* Tasks zenoh-pico started and has not ended (each holds its stack until it
- * has): the transport's own and one per open session. */
-uint32_t rlmesh_zenoh_tasks(void);
-
 /* The transport's tasks' stacks, for the firmware's stack check. */
-size_t rlmesh_zenoh_verify_stack(void);
 size_t rlmesh_zenoh_tx_stack(void);
 size_t rlmesh_zenoh_rx_stack(void);
 

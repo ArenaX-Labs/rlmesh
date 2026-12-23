@@ -1,21 +1,27 @@
-//! Signal handling for a foreground `serve()`.
+//! Signal handling for a foreground `serve()` and for a run.
 //!
-//! A foreground serve saves the SIGINT and SIGTERM dispositions on entry and restores them
-//! when it returns, by any path. Concurrent foreground serves share one reference-counted
-//! installation per signal: the first to enter installs, the last to return restores.
+//! A serve takes SIGINT and SIGTERM from any handler while it runs. A run takes SIGINT only
+//! where the program has no handler of its own, and a handler that a serve took goes back when
+//! the last serve ends, also while a run goes on. Concurrent serves and runs share one
+//! reference-counted installation per signal: the first to enter installs, and the last to
+//! return restores what was there, unless the program has installed a handler since.
 //!
 //! SIGINT stops every foreground server (it drains and closes its env, and `serve()` fails
-//! with the cancellation class); SIGTERM stops gracefully, waiting for the env or model call
-//! in progress. A second signal of either kind while the stop runs restores that signal's
-//! default disposition and re-raises it. On Windows nothing is installed.
+//! with the cancellation class) and cancels every run; SIGTERM stops a server gracefully,
+//! waiting for the env or model call in progress. One that comes too late to stop anything goes to
+//! what was there before. A second signal of either kind while the
+//! stop runs restores that signal's default disposition and re-raises it. While a program's
+//! robot loop holds the signals ([`hold`]), a serve leaves them to it, and SIGTERM and SIGHUP
+//! end nothing by default: the loop asks for them ([`taken`]) and ends the program itself. On
+//! Windows nothing is installed.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::lifecycle::ShutdownTrigger;
 
-/// One foreground serve's registration; dropping it unregisters and, for the
-/// last one of a signal, restores that signal's saved disposition.
+/// One foreground serve's or run's registration; dropping it unregisters and, for the last one
+/// of a signal, gives that signal back.
 pub struct SignalScope {
     #[cfg_attr(not(unix), allow(dead_code))]
     id: u64,
@@ -29,15 +35,50 @@ impl SignalScope {
     }
 }
 
+/// What a signal stops.
+#[cfg(unix)]
+enum Stop {
+    Serve(ShutdownTrigger),
+    Run(crate::ext::CancelToken),
+}
+
+#[cfg(unix)]
+impl Stop {
+    fn fire(&self, signal: &str) {
+        match self {
+            Stop::Serve(trigger) => {
+                trigger.trigger(signal);
+            }
+            Stop::Run(token) => token.cancel(),
+        }
+    }
+}
+
 pub(crate) fn enter(trigger: ShutdownTrigger) -> SignalScope {
     enter_with(trigger, true)
+}
+
+/// SIGINT cancels `token` while the scope lives. `None` when the program has its own handler.
+pub(crate) fn enter_run(token: crate::ext::CancelToken) -> Option<SignalScope> {
+    #[cfg(unix)]
+    {
+        let interrupted = Arc::new(AtomicBool::new(false));
+        unix::register(Stop::Run(token), Arc::clone(&interrupted), true, false)
+            .map(|id| SignalScope { id, interrupted })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = token;
+        None
+    }
 }
 
 pub(crate) fn enter_with(trigger: ShutdownTrigger, sigint: bool) -> SignalScope {
     let interrupted = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
     {
-        let id = unix::register(trigger, Arc::clone(&interrupted), sigint);
+        let id = unix::register(Stop::Serve(trigger), Arc::clone(&interrupted), sigint, true)
+            .expect("a serve takes the signals from any handler");
         SignalScope { id, interrupted }
     }
     #[cfg(not(unix))]
@@ -45,6 +86,55 @@ pub(crate) fn enter_with(trigger: ShutdownTrigger, sigint: bool) -> SignalScope 
         let _ = (trigger, sigint);
         SignalScope { id: 0, interrupted }
     }
+}
+
+/// While `held`, the signals are the program's own, whose robot loop must stop its motors before
+/// anything else: a serve gives them up, and takes them when the loop is over. The loop passes
+/// one on with [`stop_serves`].
+pub(crate) fn hold(held: bool) {
+    #[cfg(unix)]
+    unix::hold(held);
+    #[cfg(not(unix))]
+    let _ = held;
+}
+
+/// Stops every foreground server as `signal` (`sigint`, `sigterm`) would have.
+pub(crate) fn stop_serves(signal: &str) {
+    #[cfg(unix)]
+    unix::stop_serves(signal);
+    #[cfg(not(unix))]
+    let _ = signal;
+}
+
+/// The signal that came while a robot loop holds them and the program handles it not, once.
+pub(crate) fn taken() -> Option<std::ffi::c_int> {
+    #[cfg(unix)]
+    return unix::taken();
+    #[cfg(not(unix))]
+    None
+}
+
+/// Takes SIGINT for the robot loops too, from any handler: for a program whose main thread is
+/// over, which would end in the middle of a command.
+pub(crate) fn take_interrupt() {
+    #[cfg(unix)]
+    unix::take_interrupt();
+}
+
+/// Ends the process by `signal`'s default action.
+pub(crate) fn end_by(signal: std::ffi::c_int) {
+    #[cfg(unix)]
+    unix::raise_default(signal);
+    #[cfg(not(unix))]
+    std::process::exit(128 + signal);
+}
+
+/// Interrupts the system call the thread `ident` (a `pthread_t`) waits in.
+pub(crate) fn wake(ident: u64) {
+    #[cfg(unix)]
+    unix::wake(ident);
+    #[cfg(not(unix))]
+    let _ = ident;
 }
 
 pub(crate) fn end_by_interrupt() -> ! {
@@ -68,26 +158,129 @@ mod unix {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use crate::lifecycle::ShutdownTrigger;
+    use super::Stop;
 
     static SIGINTS: AtomicUsize = AtomicUsize::new(0);
     static SIGTERMS: AtomicUsize = AtomicUsize::new(0);
     static INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
     static TERMINATIONS: AtomicUsize = AtomicUsize::new(0);
+    static SIGHUPS: AtomicUsize = AtomicUsize::new(0);
+    static HANGUPS: AtomicUsize = AtomicUsize::new(0);
+    /// [`Registry::held`], for the handler.
+    static HELD: AtomicBool = AtomicBool::new(false);
 
     struct Server {
-        trigger: ShutdownTrigger,
+        stop: Stop,
         interrupted: Arc<AtomicBool>,
         sigint: bool,
+        sigterm: bool,
     }
 
-    #[derive(Default)]
+    /// One signal's handler while a registration needs it.
+    struct Taken {
+        signal: libc::c_int,
+        count: &'static AtomicUsize,
+        /// The count when the watcher last looked, or when it was taken.
+        acted: usize,
+        /// The signals since it was taken; from the second on, the handler gives up to the
+        /// default. It rests at one, for a program that puts our handler back later.
+        seen: &'static AtomicUsize,
+        saved: Option<libc::sigaction>,
+    }
+
+    impl Taken {
+        /// Whether it goes back to a handler of the program's.
+        fn is_programs(&self) -> bool {
+            self.saved.is_some_and(|s| s.sa_sigaction != libc::SIG_DFL)
+        }
+
+        fn take(&mut self, from_any: bool) -> bool {
+            if !from_any && self.is_programs() {
+                return false;
+            }
+            if self.saved.is_none() {
+                self.seen.store(0, Ordering::SeqCst);
+                self.arrived();
+            }
+            let previous = replace(self.signal, &action(ours()), |current| {
+                from_any || [libc::SIG_DFL, ours()].contains(&current)
+            });
+            match previous {
+                Some(previous) if previous.sa_sigaction != ours() => self.saved = Some(previous),
+                Some(_) => {
+                    self.saved.get_or_insert_with(|| action(libc::SIG_DFL));
+                }
+                None if self.saved.is_none() => self.seen.store(1, Ordering::SeqCst),
+                None => {}
+            }
+            previous.is_some()
+        }
+
+        /// Whether the signal came since the last look.
+        fn arrived(&mut self) -> bool {
+            let now = self.count.load(Ordering::SeqCst);
+            std::mem::replace(&mut self.acted, now) != now
+        }
+
+        /// The signal, when one came that nothing acted on: it is for the handler that is back.
+        fn give_back(&mut self) -> Option<libc::c_int> {
+            let saved = self.saved.take()?;
+            replace(self.signal, &saved, |current| current == ours());
+            self.seen.store(1, Ordering::SeqCst);
+            self.arrived().then_some(self.signal)
+        }
+    }
+
     struct Registry {
         next_id: u64,
         servers: HashMap<u64, Server>,
-        saved_int: Option<libc::sigaction>,
-        saved_term: Option<libc::sigaction>,
+        int: Taken,
+        term: Taken,
+        hup: Taken,
+        held: bool,
+        /// Whether SIGINT is the loops' too: see [`take_interrupt`].
+        held_int: bool,
         stop_watcher: Option<Arc<AtomicBool>>,
+    }
+
+    impl Default for Registry {
+        fn default() -> Self {
+            let taken = |signal, count, seen| Taken {
+                signal,
+                count,
+                acted: 0,
+                seen,
+                saved: None,
+            };
+            Self {
+                next_id: 0,
+                servers: HashMap::new(),
+                int: taken(libc::SIGINT, &SIGINTS, &INTERRUPTS),
+                term: taken(libc::SIGTERM, &SIGTERMS, &TERMINATIONS),
+                hup: taken(libc::SIGHUP, &SIGHUPS, &HANGUPS),
+                held: false,
+                held_int: false,
+                stop_watcher: None,
+            }
+        }
+    }
+
+    impl Registry {
+        /// Stops what the signals since the last look are for.
+        fn act(&mut self) {
+            if self.held {
+                return;
+            }
+            let (sigint, sigterm) = (self.int.arrived(), self.term.arrived());
+            for server in self.servers.values() {
+                if sigint && server.sigint {
+                    server.interrupted.store(true, Ordering::SeqCst);
+                    server.stop.fire("sigint");
+                } else if sigterm && server.sigterm {
+                    server.stop.fire("sigterm");
+                }
+            }
+        }
     }
 
     // SAFETY: `libc::sigaction` holds a handler address and a signal mask:
@@ -97,39 +290,63 @@ mod unix {
     static STATE: Mutex<Option<Registry>> = Mutex::new(None);
 
     extern "C" fn on_signal(signal: libc::c_int) {
-        if signal == libc::SIGINT {
-            SIGINTS.fetch_add(1, Ordering::SeqCst);
-            if INTERRUPTS.fetch_add(1, Ordering::SeqCst) >= 1 {
-                // SAFETY: async-signal-safe calls only (`signal`, `raise`).
-                unsafe {
-                    libc::signal(libc::SIGINT, libc::SIG_DFL);
-                    libc::raise(libc::SIGINT);
-                }
-            }
-        } else {
-            SIGTERMS.fetch_add(1, Ordering::SeqCst);
-            if TERMINATIONS.fetch_add(1, Ordering::SeqCst) >= 1 {
-                // SAFETY: async-signal-safe calls only (`signal`, `raise`).
-                unsafe {
-                    libc::signal(libc::SIGTERM, libc::SIG_DFL);
-                    libc::raise(libc::SIGTERM);
-                }
+        let (count, seen) = match signal {
+            libc::SIGINT => (&SIGINTS, &INTERRUPTS),
+            libc::SIGTERM => (&SIGTERMS, &TERMINATIONS),
+            _ => (&SIGHUPS, &HANGUPS),
+        };
+        count.fetch_add(1, Ordering::SeqCst);
+        if seen.fetch_add(1, Ordering::SeqCst) >= 1 && !HELD.load(Ordering::SeqCst) {
+            // SAFETY: async-signal-safe calls only (`signal`, `raise`).
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
             }
         }
     }
 
-    fn install(signal: libc::c_int) -> libc::sigaction {
-        // SAFETY: a zeroed sigaction is a valid value to fill; `sigaction`
-        // reads `action` and writes the previous disposition into `saved`.
+    fn ours() -> libc::sighandler_t {
+        on_signal as extern "C" fn(libc::c_int) as usize
+    }
+
+    fn action(handler: libc::sighandler_t) -> libc::sigaction {
+        // SAFETY: a zeroed sigaction is a valid value to fill.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+            action.sa_sigaction = handler;
             libc::sigemptyset(&mut action.sa_mask);
             action.sa_flags = libc::SA_RESTART;
-            let mut saved: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(signal, &action, &mut saved);
-            saved
+            action
         }
+    }
+
+    /// Reads `signal`'s disposition, and sets it to `new` unless that is null.
+    fn sigaction(signal: libc::c_int, new: *const libc::sigaction) -> libc::sigaction {
+        // SAFETY: `new` is null or a valid action, and `previous` is writable.
+        unsafe {
+            let mut previous: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, new, &mut previous);
+            previous
+        }
+    }
+
+    /// Puts `new` in place of a handler that `may_replace` accepts and returns the one it
+    /// replaced. The exchange itself says what was there, so a handler the program installs
+    /// meanwhile goes back.
+    fn replace(
+        signal: libc::c_int,
+        new: &libc::sigaction,
+        mut may_replace: impl FnMut(libc::sighandler_t) -> bool,
+    ) -> Option<libc::sigaction> {
+        if !may_replace(sigaction(signal, std::ptr::null()).sa_sigaction) {
+            return None;
+        }
+        let previous = sigaction(signal, new);
+        if !may_replace(previous.sa_sigaction) {
+            sigaction(signal, &previous);
+            return None;
+        }
+        Some(previous)
     }
 
     pub(super) fn raise_default(signal: libc::c_int) {
@@ -140,50 +357,43 @@ mod unix {
         }
     }
 
-    fn restore(signal: libc::c_int, saved: &libc::sigaction) {
-        // SAFETY: `saved` came from a successful `sigaction` call.
-        unsafe {
-            libc::sigaction(signal, saved, std::ptr::null_mut());
-        }
-    }
-
     pub(super) fn register(
-        trigger: ShutdownTrigger,
+        stop: Stop,
         interrupted: Arc<AtomicBool>,
         sigint: bool,
-    ) -> u64 {
+        sigterm: bool,
+    ) -> Option<u64> {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         let registry = state.get_or_insert_with(Registry::default);
+        let serve = matches!(stop, Stop::Serve(_));
+        if !(registry.held && serve) {
+            if sigint && !registry.int.take(serve) {
+                return None;
+            }
+            if sigterm {
+                registry.term.take(true);
+            }
+        }
         if registry.stop_watcher.is_none() {
             let stop = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&stop);
-            // Snapshot before installing either handler, not on the new thread.
-            let ints = SIGINTS.load(Ordering::SeqCst);
-            let terms = SIGTERMS.load(Ordering::SeqCst);
             let _ = std::thread::Builder::new()
                 .name("rlmesh-signals".to_string())
-                .spawn(move || watch(&flag, ints, terms));
+                .spawn(move || watch(&flag));
             registry.stop_watcher = Some(stop);
-        }
-        if registry.saved_term.is_none() {
-            TERMINATIONS.store(0, Ordering::SeqCst);
-            registry.saved_term = Some(install(libc::SIGTERM));
-        }
-        if sigint && registry.saved_int.is_none() {
-            INTERRUPTS.store(0, Ordering::SeqCst);
-            registry.saved_int = Some(install(libc::SIGINT));
         }
         registry.next_id += 1;
         let id = registry.next_id;
         registry.servers.insert(
             id,
             Server {
-                trigger,
+                stop,
                 interrupted,
                 sigint,
+                sigterm,
             },
         );
-        id
+        Some(id)
     }
 
     pub(super) fn unregister(id: u64) {
@@ -192,80 +402,122 @@ mod unix {
             return;
         };
         registry.servers.remove(&id);
-        if !registry.servers.values().any(|server| server.sigint)
-            && let Some(saved) = registry.saved_int.take()
-        {
-            restore(libc::SIGINT, &saved);
+        let mut left = registry.servers.values().filter(|server| server.sigint);
+        let needed = if registry.int.is_programs() {
+            left.any(|server| matches!(server.stop, Stop::Serve(_)))
+        } else {
+            left.next().is_some()
+        };
+        let mut late = [None; 3];
+        if !needed && !registry.held_int {
+            late[0] = registry.int.give_back();
         }
-        if registry.servers.is_empty() {
-            if let Some(saved) = registry.saved_term.take() {
-                restore(libc::SIGTERM, &saved);
+        if !registry.held && !registry.servers.values().any(|server| server.sigterm) {
+            late[1] = registry.term.give_back();
+        }
+        if registry.servers.is_empty()
+            && let Some(stop) = registry.stop_watcher.take()
+        {
+            stop.store(true, Ordering::SeqCst);
+        }
+        drop(state);
+        pass_on(late);
+    }
+
+    pub(super) fn hold(held: bool) {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        let registry = state.get_or_insert_with(Registry::default);
+        // One that came just before is still the serves'.
+        registry.act();
+        let late = [
+            registry.int.give_back(),
+            registry.term.give_back(),
+            registry.hup.give_back(),
+        ];
+        registry.held = held;
+        registry.held_int = false;
+        HELD.store(held, Ordering::SeqCst);
+        if held {
+            registry.term.take(false);
+            registry.hup.take(false);
+        } else {
+            let serves = |needs: fn(&Server) -> bool| {
+                let mut servers = registry.servers.values();
+                servers.any(|s| matches!(s.stop, Stop::Serve(_)) && needs(s))
+            };
+            let (int, term) = (serves(|s| s.sigint), serves(|s| s.sigterm));
+            if int {
+                registry.int.take(true);
             }
-            if let Some(stop) = registry.stop_watcher.take() {
-                stop.store(true, Ordering::SeqCst);
+            if term {
+                registry.term.take(true);
             }
+        }
+        drop(state);
+        pass_on(late);
+    }
+
+    pub(super) fn taken() -> Option<libc::c_int> {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        let registry = state.as_mut().filter(|registry| registry.held)?;
+        [&mut registry.term, &mut registry.hup, &mut registry.int]
+            .into_iter()
+            .find_map(|taken| (taken.saved.is_some() && taken.arrived()).then_some(taken.signal))
+    }
+
+    pub(super) fn take_interrupt() {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(registry) = state.as_mut().filter(|registry| registry.held) {
+            registry.held_int = registry.int.take(true);
+        }
+    }
+
+    pub(super) fn wake(ident: u64) {
+        extern "C" fn nothing(_: libc::c_int) {}
+        let mut interrupts = action(nothing as extern "C" fn(libc::c_int) as usize);
+        interrupts.sa_flags = 0;
+        replace(libc::SIGURG, &interrupts, |current| {
+            current == libc::SIG_DFL
+        });
+        // SAFETY: the caller names a thread that is alive.
+        unsafe { libc::pthread_kill(ident as libc::pthread_t, libc::SIGURG) };
+    }
+
+    pub(super) fn stop_serves(signal: &str) {
+        let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        for server in state.iter().flat_map(|registry| registry.servers.values()) {
+            if matches!(server.stop, Stop::Serve(_)) {
+                server
+                    .interrupted
+                    .fetch_or(signal == "sigint", Ordering::SeqCst);
+                server.stop.fire(signal);
+            }
+        }
+    }
+
+    /// Raises again what came too late for whoever had the signals.
+    fn pass_on(late: [Option<libc::c_int>; 3]) {
+        for signal in late.into_iter().flatten() {
+            // To the process: this thread may block the signal, and `raise` reaches no other.
+            // SAFETY: plain libc calls with a valid signal number.
+            unsafe { libc::kill(libc::getpid(), signal) };
+        }
+    }
+
+    fn watch(stop: &AtomicBool) {
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+            act();
+        }
+    }
+
+    fn act() {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(registry) = state.as_mut() {
+            registry.act();
         }
     }
 
     #[cfg(test)]
-    pub(super) fn signal_before_watch_regression() {
-        let trigger = ShutdownTrigger::new();
-        let mut registry = Registry::default();
-        registry.servers.insert(
-            1,
-            Server {
-                trigger: trigger.clone(),
-                interrupted: Arc::new(AtomicBool::new(false)),
-                sigint: false,
-            },
-        );
-        *STATE.lock().unwrap() = Some(registry);
-        SIGTERMS.store(1, Ordering::SeqCst);
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let watcher = std::thread::spawn(move || watch(&flag, 0, 0));
-        for _ in 0..100 {
-            if trigger.reason().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        stop.store(true, Ordering::SeqCst);
-        watcher.join().unwrap();
-        assert_eq!(trigger.reason().as_deref(), Some("sigterm"));
-        *STATE.lock().unwrap() = None;
-    }
-
-    fn watch(stop: &AtomicBool, mut ints: usize, mut terms: usize) {
-        while !stop.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(20));
-            let now_ints = SIGINTS.load(Ordering::SeqCst);
-            let now_terms = SIGTERMS.load(Ordering::SeqCst);
-            let sigint = now_ints != ints;
-            let sigterm = now_terms != terms;
-            (ints, terms) = (now_ints, now_terms);
-            if !sigint && !sigterm {
-                continue;
-            }
-            let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-            for server in state.iter().flat_map(|state| state.servers.values()) {
-                if sigint && server.sigint {
-                    server.interrupted.store(true, Ordering::SeqCst);
-                    server.trigger.trigger("sigint");
-                } else if sigterm {
-                    server.trigger.trigger("sigterm");
-                }
-            }
-        }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod regressions {
-    use super::*;
-
-    #[test]
-    fn a_signal_received_before_the_watcher_starts_is_delivered() {
-        unix::signal_before_watch_regression();
-    }
+    mod tests;
 }

@@ -13,13 +13,13 @@ pub(crate) struct Tagged {
 
 impl Tagged {
     pub(crate) fn new(env: Box<dyn Env + Send>, tags: EnvTags) -> Result<Tagged> {
-        tags.validate(&env.observation_space(), &env.action_space())?;
+        crate::adapters::validate(&tags, &env.observation_space(), &env.action_space())?;
         Self::unchecked(env, tags)
     }
 
     pub(crate) fn unchecked(env: Box<dyn Env + Send>, tags: EnvTags) -> Result<Tagged> {
         let mut metadata = env.metadata().unwrap_or_default();
-        tags.stamp(&mut metadata)?;
+        crate::adapters::stamp(&tags, &mut metadata)?;
         Ok(Tagged { env, metadata })
     }
 
@@ -47,6 +47,9 @@ impl Env for Tagged {
         action: Option<crate::Value>,
     ) -> Result<(crate::Value, f64, bool, bool, crate::InfoDict)> {
         self.env.step(action)
+    }
+    fn plan(&mut self, actions: &[crate::Value]) -> Result<()> {
+        self.env.plan(actions)
     }
     fn render(&mut self) -> Result<Option<crate::Value>> {
         self.env.render()
@@ -98,6 +101,11 @@ impl<E: Env + ?Sized> Env for Marked<Box<E>> {
     ) -> Result<(crate::Value, f64, bool, bool, crate::InfoDict)> {
         in_callback(self.id, || {
             self.env.as_mut().expect("marked env").step(action)
+        })
+    }
+    fn plan(&mut self, actions: &[crate::Value]) -> Result<()> {
+        in_callback(self.id, || {
+            self.env.as_mut().expect("marked env").plan(actions)
         })
     }
     fn render(&mut self) -> Result<Option<crate::Value>> {

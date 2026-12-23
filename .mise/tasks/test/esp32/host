@@ -16,6 +16,7 @@ mkdir -p "$out"
 host=
 trap '[ -n "$host" ] && kill "$host" 2>/dev/null || true' EXIT
 start_host() {
+  rm -f "$log"
   "$target_dir/debug/examples/test_host" "$@" >"$log" 2>&1 &
   host=$!
   for _ in $(seq 100); do
@@ -67,8 +68,24 @@ echo "==> the robot map a sketch's typed parts write"
 c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -Iintegrations/esp32/test/arduino -Iintegrations/esp32/src \
   integrations/esp32/test/map_test.cpp -o "$out/map_test"
 "$out/map_test"
-echo "==> the board's loop"
 cp crates/rlmesh-device/include/rlmesh_device.h integrations/esp32/src/
+echo "==> a sketch's robot with no host: its e-stop, across end() and begin()"
+c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -Iintegrations/esp32/test/arduino -Iintegrations/esp32/src \
+  integrations/esp32/test/robot_test.cpp integrations/esp32/src/robot.cpp \
+  "$target_dir/debug/librlmesh_device.a" -lpthread -ldl -lm -o "$out/robot_test"
+log="$out/host-address.log"
+start_host tcp soak
+"$out/robot_test" "$address"
+stop_host
+echo "==> the example sketches with no host: servos centred, wheels still"
+for sketch in PanTilt:1228 Wheels:0; do
+  c++ -std=gnu++20 -O1 -g -Wall -Wextra -Werror -Iintegrations/esp32/test/arduino -Iintegrations/esp32/src \
+    -DSKETCH="\"../examples/${sketch%:*}/${sketch%:*}.ino\"" -DRESTING="${sketch#*:}" \
+    integrations/esp32/test/sketch_test.cpp integrations/esp32/src/robot.cpp \
+    "$target_dir/debug/librlmesh_device.a" -lpthread -ldl -lm -o "$out/sketch_test"
+  "$out/sketch_test"
+done
+echo "==> the board's loop"
 for test in host_robot soak_robot; do
   cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DZENOH_LINUX -DZENOH_C_STANDARD=11 \
     -I"$zp_build/include" -I"$zp_build/src/include" -Iintegrations/esp32/src \
@@ -165,7 +182,7 @@ fi
 for core in -1 0; do
   echo "==> zenoh-pico's ESP32 port, tasks on core $core: across re-attaches and a stalled link"
   start_host tcp soak
-  "$out/soak_robot_esp32_core$core" "$address" 6 cut 2048
+  "$out/soak_robot_esp32_core$core" "$address" 8 cut 2048
   stop_host
   start_host tcp soak
   "$out/soak_robot_esp32_core$core" "$address" 1 stall

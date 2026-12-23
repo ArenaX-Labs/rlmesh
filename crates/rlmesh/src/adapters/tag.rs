@@ -1,4 +1,6 @@
-use super::*;
+use super::metadata::{checked, warn_unknown_words};
+use super::{EnvTags, SpecMetadata, core, resolution_error};
+use crate::spaces::Space;
 use crate::{Env, Error, InfoDict, Metadata, Result, Value, VectorEnv, VectorSeed};
 use std::fmt;
 /// Tagging keywords. Build with `..Default::default()`; adding an options
@@ -87,12 +89,26 @@ impl<E> From<TagError<E>> for Error {
         e.error
     }
 }
+pub(crate) fn validate(tags: &EnvTags, observation: &Space, action: &Space) -> Result<()> {
+    core::join_for_author(
+        &checked(tags).map_err(resolution_error)?,
+        &core::SpaceView::from(observation.spec().wire()),
+        &core::SpaceView::from(action.spec().wire()),
+    )
+    .map(|_| ())
+    .map_err(resolution_error)
+}
+pub(crate) fn stamp(tags: &EnvTags, metadata: &mut Metadata) -> Result<()> {
+    metadata.insert(EnvTags::KEY, tags.to_dict().map_err(resolution_error)?);
+    warn_unknown_words(tags)
+}
 fn prepare(tags: &EnvTags, spaces: Option<(Space, Space)>) -> Result<Metadata> {
     let run = || -> Result<Metadata> {
         let fragment = tags.to_metadata()?;
+        warn_unknown_words(tags)?;
         if let Some((obs, action)) = spaces {
-            let joined = core::join(
-                &tags.wire()?,
+            let joined = core::join_for_author(
+                &checked(tags)?,
                 &core::SpaceView::from(obs.spec().wire()),
                 &core::SpaceView::from(action.spec().wire()),
             )
@@ -157,6 +173,9 @@ impl<E: Env> Env for Tagged<E> {
     }
     fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
         self.inner.step(action)
+    }
+    fn plan(&mut self, actions: &[Value]) -> Result<()> {
+        self.inner.plan(actions)
     }
     fn render(&mut self) -> Result<Option<Value>> {
         self.inner.render()

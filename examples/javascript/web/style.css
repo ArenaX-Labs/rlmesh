@@ -1,0 +1,82 @@
+:root {
+  color-scheme: light dark;
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  --line: light-dark(#d9dde3, #333a44);
+  --accent: #2d5ac8;
+  --danger: #c62828;
+}
+
+body {
+  max-width: 480px;
+  margin: 3rem auto;
+  padding: 0 1rem;
+}
+
+header,
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.5rem;
+}
+
+#status {
+  color: GrayText;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  margin: 1rem 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+#joints {
+  display: grid;
+  gap: 0.5rem;
+  margin: 1rem 0;
+  padding: 0;
+  border: 0;
+}
+
+label {
+  display: grid;
+  grid-template-columns: 6rem 1fr;
+  align-items: center;
+}
+
+meter,
+input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+button {
+  flex: 1;
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+#stop {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: white;
+  font-weight: 600;
+}
+
+#problem {
+  min-height: 1.5em;
+  color: var(--danger);
+}

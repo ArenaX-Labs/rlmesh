@@ -150,6 +150,37 @@ impl Drop for ShutdownProbe {
 }
 
 #[test]
+fn wait_returns_only_once_the_env_of_a_foreground_serve_has_closed() {
+    let (closing, entered) = std::sync::mpsc::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let env = ShutdownProbe {
+        server: Arc::default(),
+        closing: Some(closing),
+        release: Some(blocked),
+        dropped: std::sync::mpsc::channel().0,
+        fail: false,
+        reenter_drop: false,
+    };
+    let server = Arc::new(EnvServer::new(env, quick()).unwrap());
+    let serving = std::thread::spawn({
+        let server = Arc::clone(&server);
+        move || server.serve()
+    });
+    while !server
+        .wait(Some(Duration::ZERO))
+        .is_err_and(|err| err.to_string().contains("foreground"))
+    {
+        std::thread::yield_now();
+    }
+    server.shutdown().unwrap();
+    entered.recv().unwrap();
+    assert!(!server.wait(Some(Duration::ZERO)).unwrap());
+    release.send(()).unwrap();
+    assert!(server.wait(None).unwrap());
+    serving.join().unwrap().unwrap();
+}
+
+#[test]
 fn shutdown_marks_reentrant_destruction_and_callback_wait() {
     for started in [false, true] {
         for close in [false, true] {
@@ -292,15 +323,16 @@ fn synchronous_shutdown_joins_an_unpolled_async_drain() {
             .is_pending()
     );
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
+    let observed = Arc::clone(&wakes);
     let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(100));
+        let woken = observed.0.load(Ordering::Relaxed);
         release.send(()).unwrap();
+        woken
     });
     server.shutdown().unwrap();
     drop(shutdown);
-    release.join().unwrap();
+    assert_eq!(release.join().unwrap(), 0);
 }
 
 #[test]
@@ -311,6 +343,7 @@ fn rust_drop_detaches_a_close_beyond_its_timeout() {
     let options = EnvServerOptions {
         options: Some(crate::ServeOptions {
             close_timeout: Some(Duration::from_millis(20)),
+            ..Default::default()
         }),
         ..quick()
     };
@@ -340,6 +373,67 @@ fn rust_drop_detaches_a_close_beyond_its_timeout() {
 }
 
 #[test]
+fn a_dropped_serve_async_does_not_wait_for_a_blocked_close() {
+    let (closing, entered) = std::sync::mpsc::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let (dropped, destroyed) = std::sync::mpsc::channel();
+    let server = Arc::new(
+        EnvServer::new(
+            ShutdownProbe {
+                server: Arc::new(Mutex::new(std::sync::Weak::new())),
+                closing: Some(closing),
+                release: Some(blocked),
+                dropped,
+                fail: false,
+                reenter_drop: false,
+            },
+            quick(),
+        )
+        .unwrap(),
+    );
+    let served = Arc::clone(&server);
+    let (done, returned) = std::sync::mpsc::channel();
+    let task = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::spawn(async move {
+                    let mut serving = Box::pin(served.serve_async());
+                    assert!(futures::poll!(serving.as_mut()).is_pending());
+                    drop(serving);
+                    done.send(()).unwrap();
+                })
+                .await
+                .unwrap();
+            });
+    });
+    let early = returned.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    task.join().unwrap();
+    early.expect("dropping serve_async must not wait for the env's close");
+    assert!(server.wait(Some(Duration::from_secs(10))).unwrap());
+    drop(server);
+    destroyed.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(entered.try_iter().count(), 1);
+}
+
+#[test]
+fn a_dropped_wait_async_leaves_the_server_running() {
+    let counters = Arc::new(Counters::default());
+    let server = EnvServer::new(Counter::new(&counters), quick()).unwrap();
+    server.start().unwrap();
+    futures::executor::block_on(async {
+        let mut waiting = Box::pin(server.wait_async(None));
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+    });
+    assert!(!server.wait(Some(Duration::ZERO)).unwrap());
+    server.shutdown().unwrap();
+    assert_eq!(counters.closes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn async_wait_sleeps_until_a_started_or_ready_drain_completes() {
     use std::future::Future;
     struct Wakes(AtomicUsize);
@@ -348,6 +442,7 @@ fn async_wait_sleeps_until_a_started_or_ready_drain_completes() {
             this.0.fetch_add(1, Ordering::Relaxed);
         }
     }
+    let mut cases = Vec::new();
     for started in [false, true] {
         for timeout in [None, Some(Duration::from_secs(5))] {
             let (closing, entered) = std::sync::mpsc::channel();
@@ -368,32 +463,42 @@ fn async_wait_sleeps_until_a_started_or_ready_drain_completes() {
             if started {
                 server.start().unwrap();
             }
-            let mut shutdown = Box::pin(server.shutdown_async());
-            let noop = futures::task::noop_waker();
-            assert!(
-                shutdown
-                    .as_mut()
-                    .poll(&mut std::task::Context::from_waker(&noop))
-                    .is_pending()
-            );
-            entered.recv_timeout(Duration::from_secs(5)).unwrap();
-            let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
-            let waker = futures::task::waker(Arc::clone(&wakes));
-            let mut waiting = Box::pin(server.wait_async(timeout));
-            assert!(
-                waiting
-                    .as_mut()
-                    .poll(&mut std::task::Context::from_waker(&waker))
-                    .is_pending()
-            );
-            std::thread::sleep(Duration::from_millis(120));
-            let count = wakes.0.load(Ordering::Relaxed);
-            release.send(()).unwrap();
-            assert!(futures::executor::block_on(waiting).unwrap());
-            futures::executor::block_on(shutdown).unwrap();
-            assert_eq!(count, 0, "no timer may wake wait_async every 50ms");
+            cases.push((server, entered, release, timeout));
         }
     }
+    let mut waits = Vec::new();
+    for (server, entered, release, timeout) in &cases {
+        let mut shutdown = Box::pin(server.shutdown_async());
+        let noop = futures::task::noop_waker();
+        assert!(
+            shutdown
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&noop))
+                .is_pending()
+        );
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+        let waker = futures::task::waker(Arc::clone(&wakes));
+        let mut waiting = Box::pin(server.wait_async(*timeout));
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
+        waits.push((shutdown, waiting, wakes, release));
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    let counts: Vec<usize> = waits
+        .iter()
+        .map(|(_, _, wakes, _)| wakes.0.load(Ordering::Relaxed))
+        .collect();
+    for (shutdown, waiting, _, release) in waits {
+        release.send(()).unwrap();
+        assert!(futures::executor::block_on(waiting).unwrap());
+        futures::executor::block_on(shutdown).unwrap();
+    }
+    assert_eq!(counts, [0; 4], "no timer may wake wait_async every 50ms");
 }
 
 #[test]

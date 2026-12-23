@@ -1,15 +1,15 @@
 # rlmesh-spaces
 
-Space specifications and value model for RLMesh environments and bindings.
+Space specifications and values for [RLMesh](https://github.com/ArenaX-Labs/rlmesh), a rollout runtime that runs any model against any environment.
 
-This crate is an internal component of `rlmesh`. The Rust API exposed here is unstable and will have frequent breaking changes.
+This crate is internal to RLMesh. Its Rust API has no stability promise and changes in any release. Use the [`rlmesh`](https://crates.io/crates/rlmesh) crate instead.
 
 ## Links
 
 - Project: https://github.com/ArenaX-Labs/rlmesh
 - Documentation: https://rlmesh.dev/docs/
 - API docs: https://docs.rs/rlmesh-spaces
-- Higher-level SDK: https://crates.io/crates/rlmesh
+- The Rust API to use: https://crates.io/crates/rlmesh
 
 ## License
 

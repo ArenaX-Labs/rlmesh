@@ -9,18 +9,17 @@
 //! serve its session, so one that finds only other sessions' hosts fails at
 //! once.
 //!
-//! A session started explicitly (`SessionServer::start_session`) is kept
-//! however its participants come and go, until [`SessionServer::stop`]; once
-//! stopped, it is never started again for a straggler.
+//! A session stopped with [`SessionServer::stop`] is never started again for
+//! a straggler.
 //!
 //! With recording on ([`SessionServer::start_recording`]), each session also
 //! gets a recorder that joins as the observer [`RECORDER`]. It never counts as
 //! a member: the session still stops when its last other participant leaves.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 use tracing::{info, warn};
 use zenoh::Wait;
 use zenoh::sample::SampleKind;
@@ -28,8 +27,8 @@ use zenoh::sample::SampleKind;
 use crate::auth::{Device, Pin};
 use crate::error::SessionError;
 use crate::host::{HostConfig, SessionHost, token_declared};
-#[cfg(any(feature = "fleet", feature = "record"))]
-use crate::participant::{Participant, ParticipantConfig};
+#[cfg(feature = "record")]
+use crate::participant::{LIVE_WAIT, Participant, ParticipantConfig};
 #[cfg(feature = "record")]
 use crate::record::{Recorder, Rolling};
 use crate::transport::Transport;
@@ -40,7 +39,7 @@ use crate::wire::{PriorityClass, Role};
 
 type Hosts = Arc<Mutex<HashMap<SessionId, SessionHost>>>;
 
-type Kept = Arc<std::sync::Mutex<HashMap<SessionId, bool>>>;
+type Stopped = Arc<std::sync::Mutex<HashSet<SessionId>>>;
 
 type Table = Arc<std::sync::Mutex<(Vec<Device>, BTreeMap<ParticipantId, Pin>)>>;
 
@@ -52,22 +51,41 @@ type Recorders = Arc<Mutex<HashMap<SessionId, tokio::task::JoinHandle<Option<Rec
 
 type Presence = (bool, SessionId, String);
 
+fn member_change(joined: bool, key: &str, tenant: &str, recording: bool) -> Option<Presence> {
+    let (key_tenant, session) = session_of(key)?;
+    let recorder = recording && key.rsplit('/').next() == Some(RECORDER);
+    (key_tenant == tenant && !recorder).then(|| (joined, session, key.to_string()))
+}
+
+struct Changes {
+    arriving: mpsc::UnboundedReceiver<Presence>,
+    queued: VecDeque<Presence>,
+}
+
+impl Changes {
+    async fn next(&mut self) -> Option<Presence> {
+        match self.queued.pop_front() {
+            Some(change) => Some(change),
+            None => self.arriving.recv().await,
+        }
+    }
+
+    fn arrival_queued(&mut self, session: SessionId) -> bool {
+        while let Ok(change) = self.arriving.try_recv() {
+            self.queued.push_back(change);
+        }
+        self.queued
+            .iter()
+            .any(|(joined, of, _)| *joined && *of == session)
+    }
+}
+
 /// A running multi-session host. Dropping it stops its sessions; prefer
 /// [`SessionServer::shutdown`], which waits for them.
 pub struct SessionServer {
     hosts: Hosts,
-    kept: Kept,
+    stopped: Stopped,
     table: Table,
-    #[cfg(feature = "fleet")]
-    own_tables: std::sync::Mutex<HashSet<SessionId>>,
-    #[cfg(feature = "fleet")]
-    transport: Transport,
-    #[cfg(feature = "fleet")]
-    own: (
-        crate::wire::TenantId,
-        Arc<dyn crate::clock::Clock>,
-        crate::auth::Credential,
-    ),
     #[cfg(feature = "record")]
     recorders: Recorders,
     limit: Arc<std::sync::atomic::AtomicUsize>,
@@ -128,13 +146,7 @@ impl SessionServer {
             }));
         }
         let hosts: Hosts = Arc::default();
-        let kept: Kept = Arc::default();
-        #[cfg(feature = "fleet")]
-        let own = (
-            config.tenant.clone(),
-            config.clock.clone(),
-            config.identity.local_credential(),
-        );
+        let stopped: Stopped = Arc::default();
         let table: Table = Arc::new(std::sync::Mutex::new((
             config.devices.clone(),
             config.pins.clone(),
@@ -194,10 +206,14 @@ impl SessionServer {
         let unclaimed: Arc<std::sync::Mutex<HashMap<SessionId, std::time::Instant>>> =
             Arc::default();
         // Presence changes are applied in order, by one task.
-        let (presence, mut changes) = tokio::sync::mpsc::unbounded_channel::<Presence>();
+        let (changed, arriving) = mpsc::unbounded_channel::<Presence>();
+        let mut changes = Changes {
+            arriving,
+            queued: VecDeque::new(),
+        };
         tokio::spawn({
             let hosts = hosts.clone();
-            let kept = kept.clone();
+            let stopped = stopped.clone();
             let table = table.clone();
             let limit = limit.clone();
             let unclaimed = unclaimed.clone();
@@ -206,11 +222,14 @@ impl SessionServer {
             let recorders = recorders.clone();
             let control = control.clone();
             async move {
+                let start_claim_limit = |session| {
+                    unclaimed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(session, std::time::Instant::now());
+                };
                 let mut present: HashMap<SessionId, HashSet<String>> = HashMap::new();
-                while let Some((joined, session, key)) = changes.recv().await {
-                    if recording && key.rsplit('/').next() == Some(RECORDER) {
-                        continue;
-                    }
+                while let Some((joined, session, key)) = changes.next().await {
                     let members = present.entry(session).or_default();
                     if joined {
                         members.insert(key);
@@ -222,11 +241,11 @@ impl SessionServer {
                         present.remove(&session);
                     }
                     let mut hosts = hosts.lock().await;
-                    let explicit = kept
+                    let stopped = stopped
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains_key(&session);
-                    if !empty && !explicit && !hosts.contains_key(&session) {
+                        .contains(&session);
+                    if !empty && !stopped && !hosts.contains_key(&session) {
                         let max = limit.load(std::sync::atomic::Ordering::Relaxed);
                         if hosts.len() >= max {
                             warn!(%session, max, "session not started: at the session limit");
@@ -246,10 +265,7 @@ impl SessionServer {
                             Ok(host) => {
                                 info!(%session, "session started for its first participant");
                                 hosts.insert(session, host);
-                                unclaimed
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .insert(session, std::time::Instant::now());
+                                start_claim_limit(session);
                                 #[cfg(feature = "record")]
                                 if let Some(started) = record(session) {
                                     recorders.lock().await.insert(session, started);
@@ -257,15 +273,24 @@ impl SessionServer {
                             }
                             Err(err) => warn!(%session, %err, "session did not start"),
                         }
-                    } else if empty
-                        && !joined
-                        && !explicit
-                        && let Some(host) = hosts.remove(&session)
-                    {
-                        info!(%session, "session stopped: its last participant left");
+                    } else if empty && !joined && !stopped && hosts.contains_key(&session) {
+                        // Someone queued behind the last one to leave may already be shaking hands.
+                        #[cfg_attr(not(feature = "record"), allow(unused_mut))]
+                        let mut kept = changes.arrival_queued(session);
                         #[cfg(feature = "record")]
-                        finish_recorder(&recorders, session).await;
-                        host.shutdown().await;
+                        if !kept {
+                            finish_recorder(&recorders, session).await;
+                            kept = changes.arrival_queued(session);
+                            if kept && let Some(started) = record(session) {
+                                recorders.lock().await.insert(session, started);
+                            }
+                        }
+                        if kept {
+                            start_claim_limit(session);
+                        } else if let Some(host) = hosts.remove(&session) {
+                            info!(%session, "session stopped: its last participant left");
+                            host.shutdown().await;
+                        }
                     }
                 }
             }
@@ -275,19 +300,15 @@ impl SessionServer {
             .declare_subscriber(tenant_participants(&tenant_id))
             .history(true)
             .callback(move |sample| {
-                let key = sample.key_expr().as_str();
-                let Some((key_tenant, session)) = session_of(key) else {
-                    return;
-                };
-                if key_tenant != tenant {
-                    return;
-                }
                 let joined = sample.kind() == SampleKind::Put;
-                let _ = presence.send((joined, session, key.to_string()));
+                let key = sample.key_expr().as_str();
+                if let Some(change) = member_change(joined, key, &tenant, recording) {
+                    let _ = changed.send(change);
+                }
             })
             .await?;
         let reaper = tokio::spawn({
-            let (hosts, kept, unclaimed) = (hosts.clone(), kept.clone(), unclaimed.clone());
+            let (hosts, stopped, unclaimed) = (hosts.clone(), stopped.clone(), unclaimed.clone());
             let after = unclaimed_ns.clone();
             #[cfg(feature = "record")]
             let recorders = recorders.clone();
@@ -312,10 +333,10 @@ impl SessionServer {
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .remove(&session);
-                        let explicit = kept
+                        let stopped = stopped
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .contains_key(&session);
+                            .contains(&session);
                         let mut hosts = hosts.lock().await;
                         let claimed = hosts.get(&session).is_none_or(|host| {
                             host.snapshot()
@@ -323,7 +344,7 @@ impl SessionServer {
                                 .iter()
                                 .any(|p| p.id.as_str() != RECORDER)
                         });
-                        if explicit || claimed {
+                        if stopped || claimed {
                             continue;
                         }
                         if let Some(host) = hosts.remove(&session) {
@@ -345,14 +366,8 @@ impl SessionServer {
             .await?;
         Ok(Self {
             hosts,
-            kept,
+            stopped,
             table,
-            #[cfg(feature = "fleet")]
-            own_tables: std::sync::Mutex::default(),
-            #[cfg(feature = "fleet")]
-            own,
-            #[cfg(feature = "fleet")]
-            transport,
             #[cfg(feature = "record")]
             recorders,
             limit,
@@ -419,145 +434,19 @@ impl SessionServer {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             (devices.clone(), pins.clone()),
         );
-        #[cfg(feature = "fleet")]
-        let own_tables = self
-            .own_tables
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         for (session, host) in hosts.iter() {
-            #[cfg(feature = "fleet")]
-            if own_tables.contains(session) {
-                continue;
-            }
             if let Err(err) = apply(host, (&old, &old_pins), (&devices, &pins)).await {
                 warn!(%session, %err, "device table not applied");
             }
         }
     }
 
-    /// Starts `config.session` now, with `config` (its devices and pins
-    /// replaced by the server's): kept until [`Self::stop`], whoever
-    /// attaches or leaves. Its authority snapshots, as they change.
-    ///
-    /// # Errors
-    /// [`SessionError::Config`] when the session is already hosted here, or
-    /// what starting it failed with.
-    #[cfg(feature = "fleet")]
-    pub async fn start_session(
-        &self,
-        config: HostConfig,
-    ) -> Result<tokio::sync::watch::Receiver<AuthoritySnapshot>, SessionError> {
-        self.start_kept(config, false).await
-    }
-
-    /// [`Self::start_session`] with `config`'s own devices and pins, which
-    /// the server's table never changes: a satellite's run, whose table is
-    /// its home daemon's.
-    ///
-    /// # Errors
-    /// As [`Self::start_session`].
-    #[cfg(feature = "fleet")]
-    pub async fn host_session(
-        &self,
-        config: HostConfig,
-    ) -> Result<tokio::sync::watch::Receiver<AuthoritySnapshot>, SessionError> {
-        self.start_kept(config, true).await
-    }
-
-    #[cfg(feature = "fleet")]
-    async fn start_kept(
-        &self,
-        config: HostConfig,
-        own_table: bool,
-    ) -> Result<tokio::sync::watch::Receiver<AuthoritySnapshot>, SessionError> {
-        let mut hosts = self.hosts.lock().await;
-        let known = self
-            .kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&config.session);
-        if known || hosts.contains_key(&config.session) {
-            return Err(SessionError::Config(format!(
-                "session {} is already hosted here",
-                config.session
-            )));
-        }
-        let config = if own_table {
-            self.own_tables
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(config.session);
-            config
-        } else {
-            let (devices, pins) = self
-                .table
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            HostConfig {
-                devices,
-                pins,
-                ..config
-            }
-        };
-        let session = config.session;
-        let host = SessionHost::start(self.transport.clone(), config).await?;
-        let watch = host.watch();
-        self.kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(session, true);
-        hosts.insert(session, host);
-        info!(%session, "session started");
-        Ok(watch)
-    }
-
-    /// Attaches `id` to `session` from this process, riding the server's
-    /// transport, as device `local` (the home daemon watching and arming
-    /// its runs).
-    ///
-    /// # Errors
-    /// What attaching failed with.
-    #[cfg(feature = "fleet")]
-    pub async fn attach(
-        &self,
-        session: SessionId,
-        id: ParticipantId,
-        roles: Vec<crate::wire::Role>,
-        priority: crate::wire::PriorityClass,
-    ) -> Result<Participant, SessionError> {
-        let (tenant, clock, credential) = &self.own;
-        let mut config = ParticipantConfig::new(tenant.clone(), session, id, roles, priority);
-        config.clock = clock.clone();
-        config.credential = Some(credential.clone());
-        Participant::attach(self.transport.ridden(), config).await
-    }
-
-    /// Closes the scene `session` runs (see [`SessionHost::close_scene`]).
-    #[cfg(feature = "fleet")]
-    ///
-    /// # Errors
-    /// [`SessionError::Closed`] when it isn't hosted here, or what closing
-    /// failed with.
-    pub async fn close_scene(
-        &self,
-        session: SessionId,
-        code: crate::wire::ReasonCode,
-        by: &str,
-        detail: &str,
-    ) -> Result<(), SessionError> {
-        let hosts = self.hosts.lock().await;
-        let host = hosts.get(&session).ok_or(SessionError::Closed)?;
-        host.close_scene(code, by, detail).await
-    }
-
     /// Stops `session` (participants see its host leave).
     pub async fn stop(&self, session: SessionId) {
-        self.kept
+        self.stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(session, false);
+            .insert(session);
         let host = self.hosts.lock().await.remove(&session);
         if let Some(host) = host {
             #[cfg(feature = "record")]
@@ -619,9 +508,12 @@ async fn finish_recorder(recorders: &Recorders, session: SessionId) {
     let started = recorders.lock().await.remove(&session);
     if let Some(started) = started
         && let Ok(Some(recorder)) = started.await
-        && let Err(err) = recorder.finish().await
     {
-        warn!(%session, %err, "recording did not finish cleanly");
+        let participant = recorder.participant().clone();
+        if let Err(err) = recorder.finish().await {
+            warn!(%session, %err, "recording did not finish cleanly");
+        }
+        participant.free_name(LIVE_WAIT).await;
     }
 }
 
@@ -632,79 +524,4 @@ impl Drop for SessionServer {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::net::{IpAddr, Ipv4Addr};
-
-    use super::*;
-    use crate::transport::open_local_listener;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_late_delete_of_a_rejoined_members_old_token_keeps_it_beside_others() {
-        let (transport, _) = open_local_listener(IpAddr::from(Ipv4Addr::LOCALHOST))
-            .await
-            .expect("transport");
-        let control = transport.control();
-        let (a, b) = ("rlmesh/test/members/a", "rlmesh/test/members/b");
-        let token = control.liveliness().declare_token(a).await.expect("token");
-        let mut members: HashSet<String> = [a.to_string(), b.to_string()].into();
-        assert!(!member_left(&mut members, a, control).await);
-        assert!(members.contains(a), "a rejoined member stays tracked");
-        assert!(member_left(&mut members, b, control).await);
-        assert_eq!(members, HashSet::from([a.to_string()]));
-        token.undeclare().await.expect("undeclare");
-        assert!(member_left(&mut members, a, control).await);
-        assert!(members.is_empty(), "{members:?}");
-        transport.close().await.expect("close");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_token_alone_keeps_no_session_and_sessions_stop_at_the_limit() {
-        let (transport, _) = open_local_listener(IpAddr::from(Ipv4Addr::LOCALHOST))
-            .await
-            .expect("transport");
-        let tenant = crate::wire::TenantId::new("limits").expect("tenant");
-        let config = HostConfig::new(tenant.clone(), SessionId::new());
-        let server = SessionServer::start(transport.clone(), config)
-            .await
-            .expect("server");
-        server.stop_unclaimed_after(std::time::Duration::from_millis(300));
-        let token = |session: SessionId| {
-            let control = transport.control().clone();
-            let key = format!("rlmesh/v2/{tenant}/s/{session}/p/stranger");
-            async move {
-                control
-                    .liveliness()
-                    .declare_token(key)
-                    .await
-                    .expect("token")
-            }
-        };
-        let wait_for = |want: usize| {
-            let server = &server;
-            async move {
-                for _ in 0..200 {
-                    if server.sessions().await.len() == want {
-                        return true;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-                false
-            }
-        };
-        let stranger = SessionId::new();
-        let _token = token(stranger).await;
-        assert!(wait_for(2).await, "a token starts its session");
-        assert!(wait_for(1).await, "no participant attached: it stops");
-
-        server.limit_sessions(1);
-        let _other = token(SessionId::new()).await;
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        assert_eq!(
-            server.sessions().await.len(),
-            1,
-            "at the limit, none starts"
-        );
-        server.shutdown().await;
-        transport.close().await.expect("close");
-    }
-}
+mod tests;

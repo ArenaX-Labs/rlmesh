@@ -1,4 +1,4 @@
-use rlmesh::binding::managed::{Config, CredentialStatus};
+use rlmesh_managed::cli::{Config, CredentialStatus};
 
 use anyhow::Result;
 use std::io::Write;
@@ -212,7 +212,7 @@ fn color_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rlmesh::binding::managed::Profile;
+    use rlmesh_managed::cli::Profile;
     use std::collections::BTreeMap;
 
     const PLAIN: Style = Style {

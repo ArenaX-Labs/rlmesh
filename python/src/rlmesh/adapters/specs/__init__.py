@@ -1,0 +1,101 @@
+"""Declarative spec dataclasses and their vocabulary types, by side.
+
+The env side tags (:class:`EnvTags` + the ``*Tag`` leaves plus :class:`Split`);
+the model side fully specifies (:class:`ModelSpec` + the bare leaves
+:class:`Image`/:class:`State`/:class:`Concat`/:class:`Text`/:class:`Custom`).
+"""
+
+from .action import Action, Actuator
+from .custom_encoding import CustomEncoding, RotationTransform
+from .env_tags import (
+    EnvTags,
+    Field,
+    ImageTag,
+    ObservationRoles,
+    ObsLeaf,
+    ObsNode,
+    Split,
+    StateTag,
+    TextTag,
+)
+from .model import ModelSpec, Timing
+from .model_inputs import (
+    Concat,
+    ConcatPart,
+    Constant,
+    Custom,
+    Image,
+    InputNode,
+    ModelLeaf,
+    ObsTransform,
+    Previous,
+    Rotation,
+    State,
+    Text,
+)
+from .vocabularies import (
+    CHANNEL_ORDERS,
+    CROP_MODES,
+    IMAGE_LAYOUTS,
+    RESAMPLES,
+    ROTATION_DIMS,
+    ChannelOrder,
+    CropMode,
+    FitMode,
+    Frame,
+    ImageLayout,
+    Polarity,
+    Provenance,
+    Reference,
+    Resample,
+    RotationEncoding,
+    StackPad,
+    StackSpec,
+)
+
+__all__ = [
+    "CHANNEL_ORDERS",
+    "CROP_MODES",
+    "IMAGE_LAYOUTS",
+    "RESAMPLES",
+    "ROTATION_DIMS",
+    "Action",
+    "Actuator",
+    "ChannelOrder",
+    "Concat",
+    "ConcatPart",
+    "Constant",
+    "CropMode",
+    "Custom",
+    "CustomEncoding",
+    "EnvTags",
+    "Field",
+    "FitMode",
+    "Frame",
+    "Image",
+    "ImageLayout",
+    "ImageTag",
+    "InputNode",
+    "ModelLeaf",
+    "ModelSpec",
+    "ObsLeaf",
+    "ObsNode",
+    "ObsTransform",
+    "ObservationRoles",
+    "Polarity",
+    "Previous",
+    "Provenance",
+    "Reference",
+    "Resample",
+    "Rotation",
+    "RotationEncoding",
+    "RotationTransform",
+    "Split",
+    "StackPad",
+    "StackSpec",
+    "State",
+    "StateTag",
+    "Text",
+    "TextTag",
+    "Timing",
+]

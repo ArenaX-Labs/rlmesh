@@ -43,19 +43,33 @@ pub(crate) struct Resolved {
     pub(crate) trust_entrypoints: bool,
     pub(crate) reset_options: bool,
     pub(crate) execution_horizon: Option<u32>,
+    pub(crate) preprocessor: Preprocessor,
+}
+
+/// A policy's preprocess stage, read once after `load`.
+#[derive(Clone, Default)]
+pub(crate) struct Preprocessor(pub(crate) Option<std::sync::Arc<dyn crate::model::Preprocess>>);
+
+impl std::fmt::Debug for Preprocessor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "Preprocessor(..)"
+        } else {
+            "None"
+        })
+    }
 }
 
 impl Resolved {
-    pub(crate) fn resolve_horizon(&self, explicit: Option<u32>) -> Result<u32> {
-        crate::run::resolve_execution_horizon(
-            explicit.map(i128::from),
-            self.execution_horizon.map(i128::from),
-            match &self.spec {
-                Some(SpecArg::ModelSpec(spec)) => spec.timing().execution.map(i128::from),
+    pub(crate) fn cadence(&self) -> crate::run::CadenceDecl {
+        crate::run::CadenceDecl {
+            execution_horizon: self.execution_horizon.map(i128::from),
+            timing_execution: match &self.spec {
+                Some(SpecArg::ModelSpec(spec)) => spec.timing.execution.map(i128::from),
                 _ => None,
             },
-            self.native_chunk,
-        )
+            native_chunk: self.native_chunk,
+        }
     }
 
     pub(crate) fn has_chunk(&self) -> bool {
@@ -107,6 +121,13 @@ impl Core {
 
     pub(crate) fn predict(&mut self, observation: Value, row: &Row) -> Result<Value> {
         if !self.corners.contains(Corners::PREDICT) {
+            if !self.corners.contains(Corners::PREDICT_BATCH) {
+                let chunk = self.predict_chunk(observation, 1, row)?;
+                return crate::model::bridge::split_frames(chunk)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| Error::model("predict_chunk returned an empty chunk"));
+            }
             let mut actions = self.predict_batch(vec![observation], std::slice::from_ref(row))?;
             if actions.len() != 1 {
                 return Err(batch_len_error("predict_batch", actions.len(), 1));

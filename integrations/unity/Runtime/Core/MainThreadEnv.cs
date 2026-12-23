@@ -1,20 +1,27 @@
-using System;
-using RLMesh.Spaces;
+using System.Collections.Generic;
+using RLMesh.Adapters;
 
 namespace RLMesh.Unity
 {
-    public sealed class MainThreadEnv : IEnv
+    /// <summary>An environment whose calls run on Unity's main thread. A server reads the properties there already.</summary>
+    internal sealed class MainThreadEnv : Env
     {
-        private readonly MainThreadDispatcher dispatcher;
-        private readonly IEnv env;
-        public MainThreadEnv(MainThreadDispatcher dispatcher, IEnv env)
-        {
-            this.dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
-            this.env = env ?? throw new ArgumentNullException(nameof(env));
-        }
-        public Space ObservationSpace => dispatcher.Call(() => env.ObservationSpace);
-        public Space ActionSpace => dispatcher.Call(() => env.ActionSpace);
-        public ResetResult Reset(long? seed, Metadata options) => dispatcher.Call(() => env.Reset(seed, options));
-        public StepResult Step(Value action) => dispatcher.Call(() => env.Step(action));
+        private readonly Env env;
+        internal MainThreadEnv(Env env) { this.env = env; }
+
+        public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) => MainThread.Run(() => env.Reset(seed, options));
+        public override StepResult Step(Value action) => MainThread.Run(() => env.Step(action));
+        public override void Plan(IReadOnlyList<Value> actions) => MainThread.Run(() => { env.Plan(actions); return true; });
+        public override Value Render() => MainThread.Run(env.Render);
+        public override void Close() => MainThread.Run(() => { env.Close(); return true; });
+
+        public override EnvSpace ObservationSpace => env.ObservationSpace;
+        public override EnvSpace ActionSpace => env.ActionSpace;
+        public override string Id => env.Id;
+        public override string RenderMode => env.RenderMode;
+        public override double? TickHz => env.TickHz;
+        public override int? Chunk => env.Chunk;
+        public override EnvTags Tags => env.Tags;
+        public override IReadOnlyDictionary<string, Value> Metadata => env.Metadata;
     }
 }

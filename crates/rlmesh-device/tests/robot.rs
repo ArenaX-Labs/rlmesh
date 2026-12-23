@@ -5,19 +5,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-#[cfg(not(feature = "fleet"))]
-use rlmesh_device::provision::Record;
 use rlmesh_device::robot::{
-    Action, Config, Fault, Phase, Robot, SUB_COMMANDS, SUB_KEYS, SUB_VIEW, SUB_VIEW_SEALED,
+    Action, Config, Dropped, Fault, Phase, Received, Robot, SUB_COMMANDS, SUB_KEYS, SUB_VIEW,
 };
 use rlmesh_session::address::AddressKey;
 use rlmesh_session::auth::{Credential, Device, HostIdentity};
-use rlmesh_session::authority::DeviceAccess;
+use rlmesh_session::authority::{DeviceAccess, SealPolicy};
 use rlmesh_session::crypto::StaticKeypair;
-use rlmesh_session::crypto::{Rng, RngError, SignedChecker};
+use rlmesh_session::crypto::{Rng, RngError};
 use rlmesh_session::edge::Rejection;
 use rlmesh_session::host::DatagramRelay;
 use rlmesh_session::transport::{TrafficClass, Transport, TransportConfig, open_local_listener};
+use rlmesh_session::wire::version::VIEW_DEVICE_SEALED;
 use rlmesh_session::wire::{
     ChannelId, CtlStatus, EdgeMode, Fingerprint, InputRange, Mode, ParticipantId, Plan,
     PriorityClass, Role, SessionId, TenantId,
@@ -32,6 +31,11 @@ const MAP: &str = r#"{"eyes": {"kind": "joints", "names": ["pan", "tilt"], "fiel
   "hz": 50, "command": "position", "safe": "hold",
   "limits": {"pos": [[-0.6, 0.6], [-0.4, 0.4]]}}}"#;
 const WAIT: Duration = Duration::from_secs(10);
+
+fn public_key(private: &[u8; 32]) -> [u8; 32] {
+    let mut copy = *private;
+    *StaticKeypair::from_private(&mut copy).public()
+}
 const PICO_MESSAGE: usize = 4096;
 
 struct Counting;
@@ -111,8 +115,7 @@ struct Taken {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Took {
-    SealedView,
-    SignedView,
+    View,
     Reply,
 }
 
@@ -176,15 +179,6 @@ impl World {
 
     async fn start_with(devices: Vec<Device>) -> Self {
         Self::start_configured(|config| config.devices = devices).await
-    }
-
-    async fn start_unsealed() -> Self {
-        Self::start_configured(|config| {
-            config
-                .supports
-                .retain(|f| f != rlmesh_session::wire::version::VIEW_DEVICE_SEALED);
-        })
-        .await
     }
 
     async fn start_configured(configure: impl FnOnce(&mut HostConfig)) -> Self {
@@ -284,9 +278,7 @@ impl World {
             credential,
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
-            homes: vec![(self.base.ip().to_string(), self.base.port())],
-            home_id: String::new(),
+            host: (self.base.ip().to_string(), self.base.port()),
         })
         .expect("a valid map")
     }
@@ -331,22 +323,15 @@ struct Board {
     rng: Mix,
     start: Instant,
     next_sample: u64,
+    sample: Vec<u8>,
     reconnects: u32,
     offline_until: Option<Instant>,
     no_query_end: bool,
     lose: Box<dyn FnMut(&str) -> bool + Send>,
     pico: bool,
     oversized: Arc<std::sync::atomic::AtomicU32>,
-    check_views: bool,
-    checker: Option<SignedChecker>,
-    checkers: u32,
-    views_refused: u32,
-    forge_next_view: bool,
-    checks: u32,
-    checks_after_sealed: u32,
-    signed_after_sealed: u32,
-    first_sealed: Option<(String, Vec<u8>)>,
-    last_sealed: Option<(String, Vec<u8>)>,
+    first_view: Option<(String, Vec<u8>)>,
+    last_view: Option<(String, Vec<u8>)>,
     taken: Arc<Mutex<Vec<Taken>>>,
     fades: Arc<Mutex<Option<(Duration, Duration)>>>,
     chunks: Arc<Mutex<Vec<(Instant, u32, bool)>>>,
@@ -377,22 +362,15 @@ impl Board {
             rng: seeded(),
             start: Instant::now(),
             next_sample: 0,
+            sample: pos(0.1, 0.2).to_vec(),
             reconnects: 0,
             offline_until: None,
             no_query_end: false,
             lose: Box::new(|_| false),
             pico: false,
             oversized: Arc::default(),
-            check_views: false,
-            checker: None,
-            checkers: 0,
-            views_refused: 0,
-            forge_next_view: false,
-            checks: 0,
-            checks_after_sealed: 0,
-            signed_after_sealed: 0,
-            first_sealed: None,
-            last_sealed: None,
+            first_view: None,
+            last_view: None,
             taken: Arc::default(),
             fades: Arc::default(),
             chunks: Arc::default(),
@@ -476,7 +454,7 @@ impl Board {
                 }
                 if now >= self.next_sample {
                     self.next_sample = now + 20_000;
-                    if robot.publish(0, now, &pos(0.1, 0.2), now).is_ok() {
+                    if robot.publish(0, now, &self.sample, now).is_ok() {
                         seen.lock().expect("seen").published += 1;
                     }
                 }
@@ -499,21 +477,12 @@ impl Board {
                     Event::Sample(SUB_KEYS, ..)
                         if self.drop_keys.load(std::sync::atomic::Ordering::Relaxed) => {}
                     Event::Sample(sub, key, mut bytes) => {
-                        if sub == SUB_VIEW && self.first_sealed.is_some() {
-                            self.signed_after_sealed += 1;
-                        }
-                        if sub == SUB_VIEW_SEALED {
-                            if self.first_sealed.is_none() {
-                                self.first_sealed = Some((key.clone(), bytes.clone()));
+                        if sub == SUB_VIEW {
+                            if self.first_view.is_none() {
+                                self.first_view = Some((key.clone(), bytes.clone()));
                             }
-                            self.last_sealed = Some((key.clone(), bytes.clone()));
-                            self.take(Took::SealedView, || {
-                                robot.sample(sub, &key, &mut bytes, now_us());
-                            });
-                        } else if self.check_views && sub == SUB_VIEW {
-                            self.check_view(robot, &key, bytes, now_us());
-                        } else if sub == SUB_VIEW {
-                            self.take(Took::SignedView, || {
+                            self.last_view = Some((key.clone(), bytes.clone()));
+                            self.take(Took::View, || {
                                 robot.sample(sub, &key, &mut bytes, now_us());
                             });
                         } else if sub >= SUB_COMMANDS {
@@ -563,30 +532,6 @@ impl Board {
         }
     }
 
-    fn check_view(&mut self, robot: &mut Robot, key: &str, mut bytes: Vec<u8>, now_us: u64) {
-        if let Some(checker) = robot.take_checker() {
-            self.checker = Some(checker);
-            self.checkers += 1;
-        }
-        let Some(checker) = self.checker.as_mut() else {
-            return;
-        };
-        if !robot.wants_signed_views() {
-            return;
-        }
-        self.checks += 1;
-        if robot.view_counts().0 > 0 {
-            self.checks_after_sealed += 1;
-        }
-        if std::mem::take(&mut self.forge_next_view) {
-            bytes[20] ^= 1;
-        }
-        match checker.check(key, bytes) {
-            Ok(checked) => robot.sample_checked(SUB_VIEW, &checked, now_us),
-            Err(_) => self.views_refused += 1,
-        }
-    }
-
     async fn carry_out(&mut self, action: Action, seen: &Arc<Mutex<Seen>>) {
         let class = |c: u8| TrafficClass::ALL[usize::from(c)];
         match action {
@@ -605,7 +550,7 @@ impl Board {
                 let Some(transport) = &self.transport else {
                     return;
                 };
-                if sub >= SUB_COMMANDS && sub != SUB_VIEW_SEALED {
+                if sub >= SUB_COMMANDS {
                     self.command_subscriptions += 1;
                 }
                 let tx = self.tx.clone();
@@ -623,7 +568,7 @@ impl Board {
             }
             Action::Unsubscribe { sub } => {
                 self.subscribers.retain(|(s, _)| *s != sub);
-                if sub >= SUB_COMMANDS && sub != SUB_VIEW_SEALED {
+                if sub >= SUB_COMMANDS {
                     self.command_unsubscriptions += 1;
                 }
             }
@@ -822,35 +767,6 @@ async fn a_board_joins_declares_its_parts_and_heartbeats() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_board_takes_views_checked_on_another_task_and_never_a_forged_one() {
-    let world = World::start_unsealed().await;
-    let mut robot = world.robot(AddressKey::of(&world.identity));
-    let mut board = Board::open(&world).await;
-    board.check_views = true;
-    let seen = Arc::default();
-    board
-        .run(&mut robot, Duration::from_secs(10), &seen, |r| {
-            r.phase() == Phase::Running && r.views() >= 2
-        })
-        .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    assert!(robot.views() >= 2, "{} views", robot.views());
-    assert_eq!(board.checkers, 1, "one checker per link");
-    assert!(robot.take_checker().is_none(), "already taken");
-    let before = robot.view().expect("a view").host_ns;
-
-    board.forge_next_view = true;
-    let views = robot.views();
-    board
-        .run(&mut robot, Duration::from_secs(10), &seen, |r| {
-            r.views() > views
-        })
-        .await;
-    assert_eq!(board.views_refused, 1, "the forged view was refused");
-    assert!(robot.view().expect("a view").host_ns > before);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_board_is_next_due_by_its_heartbeat_and_its_control_tick() {
     let world = World::start().await;
     let mut robot = world.robot(AddressKey::of(&world.identity));
@@ -882,57 +798,55 @@ async fn a_running_board_is_next_due_by_its_heartbeat_and_its_control_tick() {
     );
 }
 
+/// `rlmesh host --no-seal` and `rlmesh host` beyond loopback: what they encrypt of a part is the
+/// host's choice, and a board's view is sealed under both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_board_takes_sealed_views_and_checks_no_signature_after_the_first() {
-    let world = World::start().await;
-    let mut robot = world.robot(AddressKey::of(&world.identity));
-    let mut board = Board::open(&world).await;
-    board.check_views = true;
-    let seen = Arc::default();
-    board
-        .run(&mut robot, Duration::from_secs(15), &seen, |r| {
-            r.phase() == Phase::Running && r.view_counts().0 >= 4
-        })
-        .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    let (sealed, _, refused) = robot.view_counts();
-    assert!(sealed >= 4, "{sealed} sealed views");
-    assert_eq!(refused, 0);
-    assert!(!robot.wants_signed_views());
-    assert_eq!(
-        board.checks_after_sealed, 0,
-        "no signature check after the first sealed view ({} before)",
-        board.checks
-    );
-    assert_eq!(
-        board.signed_after_sealed, 0,
-        "no signed view sent once it takes sealed ones"
-    );
+async fn a_board_takes_its_sealed_view_from_a_host_run_with_or_without_no_seal() {
+    for seal in [SealPolicy::None, SealPolicy::All] {
+        let world = World::start_configured(|config| config.seal = seal.clone()).await;
+        let mut robot = world.robot(AddressKey::of(&world.identity));
+        let mut board = Board::open(&world).await;
+        board
+            .run(&mut robot, WAIT, &Arc::default(), |r| {
+                r.phase() == Phase::Running && r.views() >= 4
+            })
+            .await;
+        assert_eq!(
+            robot.phase(),
+            Phase::Running,
+            "{seal:?}: {:?}",
+            robot.fault()
+        );
+        let (key, mut first) = board.first_view.clone().expect("a view");
+        let sealed = rlmesh_session::crypto::sealed::Header::parse(&first).expect("sealed");
+        assert_eq!(sealed.kind, rlmesh_session::crypto::Kind::DeviceView);
 
-    let (key, mut first) = board.first_sealed.clone().expect("a sealed view");
-    let held = robot.view().expect("a view").revision;
-    robot.sample(SUB_VIEW_SEALED, &key, &mut first, 0);
-    assert_eq!(robot.view_counts().2, 1, "the replay is refused");
-    assert_eq!(robot.view().expect("a view").revision, held);
+        let revision = robot.view().expect("a view").revision;
+        let replays = |r: &Robot| r.dropped(Received::View, Dropped::Replayed);
+        assert_eq!(replays(&robot), 0);
+        robot.sample(SUB_VIEW, &key, &mut first, 0);
+        assert_eq!(replays(&robot), 1);
+        assert_eq!(robot.view().expect("a view").revision, revision);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_board_falls_back_to_signed_views_from_a_host_that_doesnt_seal() {
-    let world = World::start_unsealed().await;
-    let mut robot = world.robot(AddressKey::of(&world.identity));
-    let mut board = Board::open(&world).await;
-    board.check_views = true;
-    let seen = Arc::default();
-    board
-        .run(&mut robot, Duration::from_secs(15), &seen, |r| {
-            r.phase() == Phase::Running && r.view_counts().1 >= 2
-        })
-        .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    let (sealed, signed, _) = robot.view_counts();
-    assert_eq!(sealed, 0);
-    assert!(signed >= 2, "{signed} signed views");
-    assert!(robot.wants_signed_views());
+async fn a_board_is_refused_by_name_by_a_host_that_seals_no_view() {
+    let world = World::start_configured(|config| {
+        config.supports.retain(|f| f != VIEW_DEVICE_SEALED);
+    })
+    .await;
+    let robot = world.robot(AddressKey::of(&world.identity));
+    let robot = drive(&world, robot, WAIT, Arc::default(), |r| r.fault().is_some()).await;
+    let fault = robot.fault().expect("a refusal");
+    assert!(
+        matches!(fault, Fault::Refused(CtlStatus::Incompatible, _)),
+        "{fault:?}"
+    );
+    assert!(
+        fault.to_string().contains("\"view.device.sealed\""),
+        "{fault}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -965,6 +879,47 @@ async fn a_board_latched_before_it_joins_still_joins_and_reports_the_latch() {
         snapshot.estop_latched,
         "the host learns the latch from the attach"
     );
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn no_randomness(_: *mut u8, _: usize) -> std::ffi::c_int {
+    -1
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn an_e_stop_on_a_board_that_never_joined_answers_through_the_c_api_without_allocating() {
+    use rlmesh_device::ffi;
+    let identity = HostIdentity::generate(&mut seeded()).expect("identity");
+    let address = format!("127.0.0.1:7447#{}", AddressKey::of(&identity));
+    let text = |s: &str| std::ffi::CString::new(s).expect("text");
+    let (address, name, map) = (text(&address), text("eyes"), text(MAP));
+    let config = ffi::RlmeshDeviceRobotConfig {
+        address: address.as_ptr(),
+        name: name.as_ptr(),
+        robot_json: map.as_ptr(),
+        heartbeat_ms: 50,
+        random: Some(no_randomness),
+    };
+    let mut robot = std::ptr::null_mut();
+    let mut out = std::mem::MaybeUninit::uninit();
+    // SAFETY: the config's strings and `out` outlive the robot, freed once here.
+    unsafe {
+        let made = ffi::rlmesh_device_robot_new(&raw const config, &raw mut robot);
+        assert_eq!(made, ffi::RLMESH_DEVICE_OK);
+        let idle = ffi::rlmesh_device_robot_tick(robot, 0, 1, out.as_mut_ptr());
+        assert_eq!(idle, ffi::RLMESH_DEVICE_ERR_NOT_READY);
+        ffi::rlmesh_device_robot_estop(robot, std::ptr::null(), 2);
+        for now in 3..6 {
+            let (ready, allocs) =
+                counted(|| ffi::rlmesh_device_robot_tick(robot, 0, now, out.as_mut_ptr()));
+            assert_eq!((ready, allocs.count), (1, 0), "{allocs:?}");
+            let tick = out.assume_init_ref();
+            assert_eq!((tick.mode, tick.part, tick.has_action), (4, 0, 0));
+            assert_eq!(std::ffi::CStr::from_ptr(tick.safe), c"hold");
+        }
+        ffi::rlmesh_device_robot_free(robot);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1078,6 +1033,105 @@ async fn a_controller_drives_the_board_and_reads_its_samples() {
     );
 }
 
+/// Values whose fields end before the wire's 8-byte padding: a gripper, three joints, and floats
+/// beside a flag. A sketch holds the fields alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_board_takes_and_gives_values_of_any_size_without_the_wires_padding() {
+    let floats =
+        |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let flagged = |values: [f32; 3], flag: u8| [floats(&values), vec![0; 4], vec![flag]].concat();
+    for (part, sample, command) in [
+        (
+            r#"{"kind": "gripper", "hz": 50, "command": "position", "safe": "hold"}"#,
+            floats(&[0.25]),
+            floats(&[0.75]),
+        ),
+        (
+            r#"{"kind": "joints", "count": 3, "fields": ["pos"], "hz": 50,
+                "command": "position", "safe": "hold"}"#,
+            floats(&[0.1, 0.2, 0.3]),
+            floats(&[0.4, 0.5, 0.6]),
+        ),
+        (
+            r#"{"kind": "x/tool", "hz": 50, "command": "set", "safe": "hold",
+                "fields": {"at": ["float32", [3]], "on": ["bool", []]},
+                "command_fields": {"at": ["float32", [3]], "on": ["bool", []]}}"#,
+            flagged([0.1, 0.2, 0.3], 1),
+            flagged([0.4, 0.5, 0.6], 1),
+        ),
+    ] {
+        let world = World::start().await;
+        let id = ParticipantId::new("eyes").expect("id");
+        let mut robot = Robot::new(Config {
+            tenant: world.tenant.clone(),
+            session: world.session,
+            name: id.clone(),
+            credential: AddressKey::of(&world.identity).credential(),
+            robot_json: format!(r#"{{"eyes": {part}}}"#),
+            heartbeat_ms: 50,
+            host: (world.base.ip().to_string(), world.base.port()),
+        })
+        .expect("a valid map");
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let mut board = Board::open(&world).await;
+        board.sample.clone_from(&sample);
+        let driving = async {
+            let controller = world.controller().await;
+            let state = controller
+                .wait_for("the board, declared and mapped", WAIT, |s| {
+                    s.parts.iter().any(|p| p.owner == id) && s.clock(&id).is_some()
+                })
+                .await
+                .expect("board");
+            let eyes = state.part_at(&id, "eyes").expect("eyes").channel;
+            let samples = controller
+                .subscribe(&id, "eyes", SubscribeOptions::default())
+                .await
+                .expect("subscribe");
+            controller
+                .declare_binding(Fingerprint::from(1), "{}", vec![eyes], 0.0)
+                .await
+                .expect("binding");
+            controller.arm().await.expect("arm");
+            let lease = controller.grant_lease(eyes, None).await.expect("lease");
+            let tx = controller.chunk_publisher(&lease).await.expect("publisher");
+            let mut padded = command.clone();
+            padded.resize(tx.stride(), 0);
+            let mut every = tokio::time::interval(Duration::from_millis(50));
+            loop {
+                every.tick().await;
+                let now = controller.session_now_ns();
+                tx.send(ChunkDraft {
+                    based_on: vec![InputRange::one(ChannelId(99), 1)],
+                    t0_ns: now,
+                    dt_ns: 100_000_000,
+                    replace_from_ns: now,
+                    valid_until_ns: now + 200_000_000,
+                    actions: Bytes::from(padded.clone()),
+                    tick: 0,
+                })
+                .expect("send");
+                let taken = |(mode, value): &(EdgeMode, Vec<u8>)| {
+                    *mode == EdgeMode::Driving && *value == command
+                };
+                let given = samples
+                    .latest()
+                    .is_some_and(|s| s.received.sample.payload.starts_with(&sample));
+                if given && seen.lock().expect("seen").actions.iter().any(taken) {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            () = driving => {}
+            () = board.run(&mut robot, WAIT, &seen, |_| false) => {
+                let seen = seen.lock().expect("seen");
+                panic!("{part}: {} samples published, commands {:?}", seen.published, seen.actions.first());
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_board_with_another_hosts_key_is_refused() {
     let world = World::start().await;
@@ -1108,11 +1162,11 @@ async fn a_board_with_another_hosts_key_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_provisioned_board_joins_with_its_device_key() {
+async fn a_board_joins_with_its_own_enrolled_device_key() {
     let private = [0x42_u8; 32];
     let board = Device {
         id: "board-eyes".into(),
-        public: rlmesh_device::provision::public_key(&private),
+        public: public_key(&private),
         access: DeviceAccess::new(Some(PriorityClass::Model)),
     };
     let world = World::start_with(vec![board]).await;
@@ -1155,61 +1209,6 @@ async fn a_provisioned_board_joins_with_its_device_key() {
         "{:?}",
         robot.fault()
     );
-}
-
-#[cfg(not(feature = "fleet"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_provisioned_board_joins_its_homes_default_session_without_the_lobby() {
-    let private = [0x43_u8; 32];
-    let board = Device {
-        id: "board-eye-1".into(),
-        public: rlmesh_device::provision::public_key(&private),
-        access: DeviceAccess::new(Some(PriorityClass::Model)),
-    };
-    let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
-        .await
-        .expect("host transport");
-    let tenant = TenantId::new(rlmesh_device::address::TENANT).expect("tenant");
-    let session = SessionId::named(rlmesh_device::address::DEFAULT_SESSION);
-    let mut config = HostConfig::new(tenant.clone(), session);
-    config.devices = vec![board];
-    let identity = config.identity.clone();
-    let host = SessionHost::start(transport, config).await.expect("host");
-    let world = World {
-        tenant,
-        session,
-        base,
-        identity,
-        host,
-        relay: None,
-    };
-    let record = Record {
-        name: "eye-1".into(),
-        payload: Vec::new(),
-        host_key: *world.identity.static_public(),
-        host_id: world.identity.host_id(),
-        addresses: vec![base.to_string()],
-    };
-    let config =
-        Config::provisioned(&private, &record, MAP.to_owned(), 50).expect("a provisioned config");
-    let robot = Robot::new(config).expect("a valid map");
-    let robot = drive(
-        &world,
-        robot,
-        Duration::from_secs(10),
-        Arc::default(),
-        |r| r.phase() == Phase::Running,
-    )
-    .await;
-    assert_eq!(robot.phase(), Phase::Running, "fault: {:?}", robot.fault());
-    let eye = world
-        .host
-        .snapshot()
-        .roster
-        .into_iter()
-        .find(|p| p.id.as_str() == "eye-1")
-        .expect("the board is in the default session");
-    assert_eq!(eye.device, "board-eye-1");
 }
 
 const EYES_CONTROLLER: &str = r#"{
@@ -1266,9 +1265,7 @@ async fn one_controller_drives_two_boards_and_a_board_back_from_the_network_is_d
             credential: AddressKey::of(&world.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
-            homes: vec![(world.base.ip().to_string(), world.base.port())],
-            home_id: String::new(),
+            host: (world.base.ip().to_string(), world.base.port()),
         })
         .expect("a valid map")
     };
@@ -1428,9 +1425,7 @@ async fn a_controller_reading_a_boards_part_gets_its_lease_and_the_plan_applies(
             credential: AddressKey::of(&world.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
-            homes: vec![(world.base.ip().to_string(), world.base.port())],
-            home_id: String::new(),
+            host: (world.base.ip().to_string(), world.base.port()),
         })
         .expect("a valid map");
         async move {
@@ -1649,7 +1644,7 @@ async fn a_board_refused_in_a_session_whose_state_outgrew_its_transport_hears_wh
     access.roles = vec![Role::Controller];
     let world = World::start_with(vec![Device {
         id: "board-eyes".into(),
-        public: rlmesh_device::provision::public_key(&private),
+        public: public_key(&private),
         access,
     }])
     .await;
@@ -1836,9 +1831,7 @@ impl World {
             credential: AddressKey::of(&self.identity).credential(),
             robot_json: MAP.to_owned(),
             heartbeat_ms: 50,
-            lobby: false,
-            homes: vec![(self.base.ip().to_string(), self.base.port())],
-            home_id: String::new(),
+            host: (self.base.ip().to_string(), self.base.port()),
         })
         .expect("a valid map")
     }
@@ -1904,10 +1897,7 @@ fn rates(taken: &[Taken]) -> (f64, f64, Allocs, Duration) {
         return (0.0, 0.0, Allocs::default(), Duration::ZERO);
     };
     let span = last.at.duration_since(first.at).as_secs_f64().max(1e-3);
-    let views: Vec<&Taken> = taken
-        .iter()
-        .filter(|t| t.what == Took::SealedView)
-        .collect();
+    let views: Vec<&Taken> = taken.iter().filter(|t| t.what == Took::View).collect();
     let replies = taken.iter().filter(|t| t.what == Took::Reply).count();
     let worst = views.iter().fold(Allocs::default(), |w, t| Allocs {
         count: w.count.max(t.allocs.count),
@@ -1927,7 +1917,7 @@ fn rates(taken: &[Taken]) -> (f64, f64, Allocs, Duration) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_boards_view_in_the_demo_session() {
-    use rlmesh_session_core::wire::{DeviceView, codec};
+    use rlmesh_protocol::wire::{DeviceView, codec};
     let world = Arc::new(World::start_rearming().await);
     let eye = ParticipantId::new("eye-1").expect("id");
     let view_of = |world: &World| DeviceView::of(&world.host.snapshot(), &eye);
@@ -2038,7 +2028,7 @@ async fn a_boards_view_in_the_demo_session() {
         .lock()
         .expect("taken")
         .iter()
-        .filter(|t| t.what == Took::SealedView)
+        .filter(|t| t.what == Took::View)
         .count()
         < 100
     {
@@ -2080,11 +2070,11 @@ async fn a_boards_view_in_the_demo_session() {
     drop(viewer);
     let (one_robot, one_board) = one.task.await.expect("eye-1");
     let _ = two.task.await.expect("eye-2");
-    let sealed = one_board.last_sealed.clone().expect("a sealed view").1;
+    let sealed = one_board.last_view.clone().expect("a sealed view").1;
     let views = |taken: &[Taken]| -> Vec<Taken> {
         taken
             .iter()
-            .filter(|t| t.what == Took::SealedView)
+            .filter(|t| t.what == Took::View)
             .copied()
             .collect()
     };
@@ -2142,7 +2132,9 @@ async fn a_boards_view_in_the_demo_session() {
         steady_rate < 20.0 && beside_rate < 20.0,
         "{steady_rate} and {beside_rate} views/s"
     );
-    assert_eq!(one_robot.view_counts().2, 0, "eye-1 dropped no view");
+    for why in Dropped::ALL {
+        assert_eq!(one_robot.dropped(Received::View, why), 0, "{why:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

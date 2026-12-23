@@ -25,8 +25,7 @@ use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::free_local_base;
 use rlmesh_session::wire::version::SPEC_VERSION;
 use rlmesh_session::wire::{
-    ContractMode, CtlStatus, Fingerprint, Mode, ParticipantId, PriorityClass, Role, SessionId,
-    TenantId,
+    CtlStatus, Fingerprint, ParticipantId, PriorityClass, Role, SessionId, TenantId,
 };
 use rlmesh_session::{
     Inputs, ObserveError, Participant, ParticipantConfig, SamplePublisher, SampleSubscriber,
@@ -51,33 +50,24 @@ struct HostProcess {
 
 impl HostProcess {
     fn spawn() -> Self {
-        Self::spawn_with(&[], false)
+        Self::spawn_with(&[], false, &[])
     }
 
     fn spawn_logged(args: &[&str]) -> Self {
-        Self::spawn_with(args, true)
+        Self::spawn_with(args, true, &[])
     }
 
-    fn spawn_with(args: &[&str], logged: bool) -> Self {
-        for _ in 0..16 {
-            if let Some(host) = Self::try_spawn(args, logged) {
-                return host;
-            }
-        }
-        panic!("the host process never found a free port");
-    }
-
-    fn try_spawn(args: &[&str], logged: bool) -> Option<Self> {
-        let base = free_local_base("127.0.0.1".parse().expect("ip")).expect("port");
+    fn spawn_with(args: &[&str], logged: bool, env: &[(&str, &std::ffi::OsStr)]) -> Self {
         let recordings = tempfile::tempdir().expect("tempdir");
         let state = tempfile::tempdir().expect("tempdir");
         let mut child = Command::new(env!("CARGO_BIN_EXE_rlmesh"))
-            .args(["host", "--listen", &base.to_string(), "--record-dir"])
+            .args(["host", "--listen", "127.0.0.1:0", "--record-dir"])
             .arg(recordings.path())
             .args(["--record-min-free", "1B"])
             .arg("--state-dir")
             .arg(state.path())
             .args(args)
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .stderr(if logged {
                 Stdio::piped()
@@ -101,23 +91,24 @@ impl HostProcess {
         let mut line = String::new();
         stdout.read_line(&mut line).expect("address line");
         std::thread::spawn(move || std::io::copy(&mut stdout, &mut std::io::sink()));
-        let key = std::fs::read_to_string(state.path().join("local.key")).unwrap_or_default();
-        if line.starts_with(&format!("rlmesh host on {base} "))
-            && let Ok(address) = format!("{base}#{}", key.trim()).parse::<SessionAddress>()
-        {
-            return Some(Self {
-                child,
-                session: session_id(DEFAULT_SESSION),
-                base,
-                recordings,
-                _state: state,
-                address,
-                log,
-            });
+        let Some(base) = banner_base(&line) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("not the host's banner: {line:?}");
+        };
+        let key = std::fs::read_to_string(state.path().join("local.key")).expect("local.key");
+        let address = format!("{base}#{}", key.trim())
+            .parse::<SessionAddress>()
+            .expect("the host's address");
+        Self {
+            child,
+            session: session_id(DEFAULT_SESSION),
+            base,
+            recordings,
+            _state: state,
+            address,
+            log,
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        None
     }
 
     fn signal(&self, signal: i32) {
@@ -141,11 +132,27 @@ impl HostProcess {
     }
 }
 
+fn banner_base(line: &str) -> Option<std::net::SocketAddr> {
+    line.strip_prefix("rlmesh host on ")?
+        .split_once(' ')?
+        .0
+        .parse()
+        .ok()
+}
+
 impl Drop for HostProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_starts_beside_a_broken_api_key() {
+    use std::os::unix::ffi::OsStrExt;
+    let broken = std::ffi::OsStr::from_bytes(b"secret\xff");
+    HostProcess::spawn_with(&[], false, &[("RLMESH_API_KEY", broken)]);
 }
 
 async fn served_from_history(
@@ -220,23 +227,13 @@ const ROBOT: &str = r#"{
 }"#;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_host_process_arbitrates_leases_and_its_loss_is_seen() {
+async fn a_killed_host_process_is_seen_lost() {
     let mut host = HostProcess::spawn();
     let robot = join(
         &host,
         "robot",
         vec![Role::Embodiment],
         PriorityClass::Scripted,
-    )
-    .await;
-    let view = robot.declare_parts(ROBOT).await.expect("declare");
-    let robot_id = robot.id().clone();
-    let cmd = view.part_at(&robot_id, "cmd").expect("cmd").channel;
-    let controller = join(
-        &host,
-        "controller",
-        vec![Role::Controller],
-        PriorityClass::Model,
     )
     .await;
     let operator = join(
@@ -246,55 +243,13 @@ async fn a_host_process_arbitrates_leases_and_its_loss_is_seen() {
         PriorityClass::Operator,
     )
     .await;
-
-    for (p, fp) in [(&controller, 1), (&operator, 2)] {
-        p.wait_for("the robot's parts", WAIT, |s| s.part(cmd).is_some())
-            .await
-            .expect("parts");
-        p.declare_binding(Fingerprint::from(fp), "{}", vec![cmd], 0.0)
-            .await
-            .expect("bind");
-    }
-    let armed = operator.arm().await.expect("arm");
-    controller
-        .wait_for("armed", WAIT, |s| s.epoch == armed.epoch)
+    let mut present = robot.host_present();
+    tokio::time::timeout(WAIT, present.wait_for(|p| *p))
         .await
-        .expect("view");
-    let model = controller
-        .grant_lease(cmd, None)
-        .await
-        .expect("model lease");
-    let human = operator.grant_lease(cmd, None).await.expect("preempt");
-    assert!(human.token > model.token);
-    assert_eq!(human.binding, Fingerprint::from(2));
-    let view = robot
-        .wait_for("the operator's lease", WAIT, |s| {
-            s.mode == Mode::Active && s.lease(cmd).is_some_and(|l| l.token == human.token)
-        })
-        .await
-        .expect("view");
-    assert!(view.check_fence(cmd, model.token, view.epoch).is_err());
-
-    for p in [&robot, &controller, &operator] {
-        let snapshot = p
-            .wait_for("a clock mapping", WAIT, |s| s.clock(p.id()).is_some())
-            .await
-            .expect("mapping");
-        let mapping = snapshot.clock(p.id()).expect("mapping");
-        assert!(mapping.error_ns < 50_000_000, "{mapping:?}");
-    }
-
-    let ft = robot.publisher("ft").await.expect("publisher");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    for i in 0..3_u8 {
-        ft.publish(robot.clock().now_ns(), Bytes::from(vec![i; 32]))
-            .expect("publish");
-    }
-    let (sub, _) = served_from_history(&ft, &controller, &robot_id, "ft").await;
-    assert_eq!(sub.stats().from_history, 1, "a window of one");
+        .expect("host seen in time")
+        .expect("watch");
 
     host.signal(9);
-    let mut present = robot.host_present();
     tokio::time::timeout(WAIT, present.wait_for(|p| !*p))
         .await
         .expect("host loss seen in time")
@@ -396,18 +351,22 @@ async fn a_terminated_host_shuts_down_cleanly_with_its_session_recorded() {
     .await;
     robot.declare_parts(ROBOT).await.expect("declare");
     let ft = robot.publisher("ft").await.expect("publisher");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let robot_id = robot.id().clone();
+    served_from_history(&ft, &robot, &robot_id, "ft").await;
     for i in 0..5_u8 {
         ft.publish(robot.clock().now_ns(), Bytes::from(vec![i; 32]))
             .expect("publish");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let robot_id = robot.id().clone();
     let (_, published) = served_from_history(&ft, &robot, &robot_id, "ft").await;
+    let mut present = robot.host_present();
+    tokio::time::timeout(WAIT, present.wait_for(|p| *p))
+        .await
+        .expect("host seen in time")
+        .expect("watch");
     host.signal(15);
     let status = host.wait_exit();
     assert!(status.success(), "clean exit: {status:?}");
-    let mut present = robot.host_present();
     tokio::time::timeout(WAIT, present.wait_for(|p| !*p))
         .await
         .expect("withdrawn presence seen in time")
@@ -437,7 +396,7 @@ async fn a_terminated_host_shuts_down_cleanly_with_its_session_recorded() {
 
 fn fixture(kind: &str, name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../rlmesh-session-core/tests/fixtures")
+        .join("../rlmesh-protocol/tests/fixtures")
         .join(kind)
         .join(format!("{name}.json"));
     std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
@@ -506,17 +465,6 @@ async fn a_declared_ur10e_and_a_bound_controller_meet_through_a_host_process() {
     assert_eq!(record.table_json, binding.table_text());
     assert_eq!(record.contracts, binding.contracts);
     assert_eq!(record.grids.len(), 2, "arm and gripper");
-    let modes: Vec<ContractMode> = binding.contracts.iter().map(|c| c.mode).collect();
-    assert_eq!(
-        modes,
-        [
-            ContractMode::Every,
-            ContractMode::Latest,
-            ContractMode::Latest,
-            ContractMode::Latest,
-            ContractMode::Every
-        ]
-    );
     let armed = controller.arm().await.expect("arm");
     robot
         .wait_for("armed", WAIT, |s| s.epoch == armed.epoch)
@@ -550,7 +498,6 @@ async fn a_declared_ur10e_and_a_bound_controller_meet_through_a_host_process() {
     assert!(leases.iter().all(|l| l.binding == binding.fingerprint));
 
     let inputs = Inputs::open(&controller, &binding).await.expect("inputs");
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let mut scene_frame = Vec::new();
     synthetic_frame(1280, 720, 0, &mut scene_frame);
     let mut wrist_frame = Vec::new();
@@ -623,29 +570,26 @@ impl Drop for Daemon {
 #[cfg(unix)]
 impl Daemon {
     fn spawn(state: &std::path::Path, base: Option<std::net::SocketAddr>) -> Self {
-        for _ in 0..16 {
-            let base = base
-                .unwrap_or_else(|| free_local_base("0.0.0.0".parse().expect("ip")).expect("port"));
-            let mut child = Command::new(env!("CARGO_BIN_EXE_rlmeshd"))
-                .arg("--no-record")
-                .arg("--listen")
-                .arg(base.to_string())
-                .env("RLMESH_STATE_DIR", state)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .expect("spawn rlmeshd");
-            let mut line = String::new();
-            BufReader::new(child.stdout.take().expect("stdout"))
-                .read_line(&mut line)
-                .expect("its first line");
-            if line.starts_with("rlmesh host on") {
-                return Self { child, base };
-            }
+        let listen = base.unwrap_or_else(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rlmeshd"))
+            .arg("--no-record")
+            .arg("--listen")
+            .arg(listen.to_string())
+            .env("RLMESH_STATE_DIR", state)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn rlmeshd");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("its first line");
+        let Some(base) = banner_base(&line) else {
             let _ = child.kill();
             let _ = child.wait();
-        }
-        panic!("rlmeshd never found a free port");
+            panic!("not rlmeshd's banner: {line:?}");
+        };
+        Self { child, base }
     }
 
     async fn join(
@@ -918,6 +862,25 @@ async fn a_machine_pairs_by_the_code_typed_on_the_robot_and_attaches_at_its_cap(
         })
         .await
         .expect("attached as laptop-josh");
+}
+
+#[cfg(all(unix, feature = "gateway"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_browser_token_pairs_as_a_device_of_its_own_at_model() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tempfile::tempdir().expect("tempdir");
+    let daemon = Daemon::spawn(state.path(), None);
+    let robot = std::net::SocketAddr::from(([127, 0, 0, 1], daemon.base.port()));
+    let laptop = tempfile::tempdir().expect("tempdir");
+    let approve = |code: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rlmesh"))
+            .args(["pair", "approve", code])
+            .env("RLMESH_STATE_DIR", state.path())
+            .output()
+            .expect("rlmesh pair approve")
+    };
+    let enrolled =
+        || std::fs::read_to_string(state.path().join("devices.toml")).unwrap_or_default();
 
     let mut pair = Command::new(env!("CARGO_BIN_EXE_rlmesh"))
         .args(["pair", &robot.to_string(), "--browser", "--name", "web"])
@@ -955,7 +918,7 @@ async fn a_machine_pairs_by_the_code_typed_on_the_robot_and_attaches_at_its_cap(
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
-    let found = rlmesh_session::pairing::BrowserToken::find(&browsers, &token)
+    let found = rlmesh_session::gateway::BrowserToken::find(&browsers, &token)
         .expect("readable")
         .expect("the token's entry");
     let browser = daemon

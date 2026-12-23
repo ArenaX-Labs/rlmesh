@@ -99,6 +99,9 @@ pub struct ModelObservation {
     /// The producer's per-group env-step counter at `observation`; required
     /// once history is negotiated (a gap or repeat is a rejected request).
     pub step: Option<i64>,
+    /// Rows whose last chunk the driver cut short, each with the step its next chunk starts
+    /// executing at: the model drops the actions it recorded for the row's episode from there.
+    pub starts: Vec<(u32, i64)>,
 }
 
 /// One replayed env step delivered as history: the batched observation and
@@ -174,8 +177,7 @@ impl ModelObservation {
             .observation_space
             .as_ref()
             .ok_or_else(|| Error::model("env contract missing observation space"))?;
-        let value = crate::data::leaves_value(leaves.to_vec());
-        crate::data::decode_batched_partial_values(Some(&value), space, rows)
+        rlmesh_spaces::leaves::decode_leaf_slab(leaves, space, rows)
             .map_err(|err| Error::model(err.to_string()))
     }
 
@@ -224,7 +226,7 @@ mod tests {
 
     fn observation(values: &[SpaceValue]) -> ModelObservation {
         let space = obs_space();
-        let wire = crate::data::encode_batched_partial_values(values, &space).unwrap();
+        let wire = rlmesh_spaces::leaves::encode_leaf_slab(values, &space).unwrap();
         let contract = spaces::EnvContract {
             id: "T".into(),
             action_space: None,
@@ -237,10 +239,11 @@ mod tests {
         ModelObservation {
             history: Vec::new(),
             step: None,
-            observation: Some(wire.leaves),
+            observation: Some(wire),
             route: ModelRouteContext::default(),
             num_envs: values.len(),
             env_contract: Some(Arc::new(contract)),
+            starts: Vec::new(),
         }
     }
 
@@ -262,11 +265,12 @@ mod tests {
     }
 
     #[test]
-    fn ensure_decodable_catches_malformed_requests_without_decoding() {
+    fn malformed_requests_are_refused_by_ensure_decodable_and_decoded_lanes() {
         assert!(observation(&[box_u8(3)]).ensure_decodable().is_ok());
         let mut no_obs = observation(&[box_u8(3)]);
         no_obs.observation = None;
-        assert!(no_obs.ensure_decodable().is_err());
+        assert!(no_obs.ensure_decodable().is_err(), "ensure_decodable");
+        assert!(no_obs.decoded_lanes().is_err(), "decoded_lanes");
         let mut no_contract = observation(&[box_u8(3)]);
         no_contract.env_contract = None;
         assert!(no_contract.ensure_decodable().is_err());
@@ -276,13 +280,6 @@ mod tests {
     fn decoded_requires_exactly_one_lane() {
         assert_eq!(observation(&[box_u8(7)]).decoded().unwrap(), box_u8(7));
         assert!(observation(&[box_u8(1), box_u8(2)]).decoded().is_err());
-    }
-
-    #[test]
-    fn absent_observation_errors_not_empty_vec() {
-        let mut obs = observation(&[box_u8(3)]);
-        obs.observation = None;
-        assert!(obs.decoded_lanes().is_err());
     }
 
     #[test]

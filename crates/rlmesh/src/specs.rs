@@ -209,7 +209,7 @@ pub(crate) fn value_to_json(value: &Value) -> Result<serde_json::Value> {
     Ok(meta_to_json(&meta_codec::value_to_wire(value)?))
 }
 
-fn meta_to_json(value: &rlmesh_spaces::MetaValue) -> serde_json::Value {
+pub(crate) fn meta_to_json(value: &rlmesh_spaces::MetaValue) -> serde_json::Value {
     use rlmesh_spaces::MetaValue;
     match value {
         MetaValue::Null => serde_json::Value::Null,

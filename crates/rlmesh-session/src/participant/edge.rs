@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::wire::{
-    AuthoritySnapshot, ChunkTiming, ClockRefusal, Command, CtlStatus, Epoch, Mode, ParticipantId,
-    Reason, ReasonCode,
+    AuthoritySnapshot, ChunkTiming, ClockRefusal, Command, CtlError, CtlStatus, Epoch, Mode,
+    ParticipantId, Reason, ReasonCode,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -243,8 +243,38 @@ pub(super) enum Report {
         at_ns: i64,
     },
     /// It cleared the latch, after `after` latches, the last for
-    /// `reason`.
-    Clear { after: u64, reason: Reason },
+    /// `reason`: its `id`th clear.
+    Clear { after: u64, reason: Reason, id: u64 },
+}
+
+/// The host's answer to the newest clear it answered, and that clear's id. `Err(None)`: the
+/// host forgot this participant first.
+pub(super) type Cleared = Option<(u64, Result<(), Option<CtlError>>)>;
+
+/// The host's answer to a [`Participant::clear_estop`], for a caller that wants it.
+#[derive(Debug)]
+pub struct ClearAnswer {
+    id: u64,
+    answers: watch::Receiver<Cleared>,
+}
+
+impl ClearAnswer {
+    /// Waits for it. The host may refuse: another participant latched the stop, and only that
+    /// one or a robot on the host's own machine clears it. A host with no stop to clear counts
+    /// as cleared. It waits as long as the host is silent: give it a timeout.
+    ///
+    /// # Errors
+    /// [`SessionError::Rejected`] when the host refused; [`SessionError::Closed`] when this
+    /// participant closed, or the host forgot it, first.
+    pub async fn wait(mut self) -> Result<(), SessionError> {
+        let answered = |a: &Cleared| a.as_ref().is_some_and(|(id, _)| *id >= self.id);
+        let answer = self.answers.wait_for(answered).await;
+        match answer.as_deref() {
+            Ok(Some((_, Ok(())))) => Ok(()),
+            Ok(Some((_, Err(Some(refusal))))) => Err(SessionError::Rejected(refusal.clone())),
+            _ => Err(SessionError::Closed),
+        }
+    }
 }
 
 impl Report {
@@ -288,11 +318,11 @@ impl StopOrder {
                     at_ns,
                 }]
             }
-            Report::Clear { after, reason } if after > self.estops => {
+            Report::Clear { after, reason, id } if after > self.estops => {
                 self.estops = after;
                 vec![
                     Report::estop(&reason, after),
-                    Report::Clear { after, reason },
+                    Report::Clear { after, reason, id },
                 ]
             }
             other => vec![other],
@@ -378,9 +408,20 @@ impl Participant {
     /// Clears the local e-stop latch: the only way to, since no wire path
     /// clears it. `Clear` is queued behind any unsent `Estop`, so the host
     /// ends in ESTOP, unlatched, and leaving it still needs disarm and arm.
-    pub fn clear_estop(&self) {
+    /// The host may refuse the clear and stay latched: the answer says so to
+    /// a caller that waits for it, and a refusal is logged either way.
+    pub fn clear_estop(&self) -> ClearAnswer {
         let (after, reason) = self.shared.estop.clear();
-        let _ = self.shared.reports.send(Report::Clear { after, reason });
+        let answers = self.shared.cleared.subscribe();
+        // Held until the report is queued: answers come in the ids' order.
+        let mut clears = super::lock(&self.shared.clears);
+        *clears += 1;
+        let id = *clears;
+        let _ = self
+            .shared
+            .reports
+            .send(Report::Clear { after, reason, id });
+        ClearAnswer { id, answers }
     }
 
     /// Whether the local e-stop is latched.
@@ -424,6 +465,20 @@ pub(super) async fn report_stops(
     }
 }
 
+fn answer_clear(shared: &Shared, id: u64, result: &Result<(), SessionError>) {
+    let answer = match result {
+        Ok(()) => Ok(()),
+        // Nothing was latched there.
+        Err(SessionError::Rejected(err)) if err.status == CtlStatus::InvalidTransition => Ok(()),
+        Err(SessionError::Rejected(err)) => {
+            warn!(participant = %shared.id, %err, "the host refused to clear the e-stop");
+            Err(Some(err.clone()))
+        }
+        Err(_) => Err(None),
+    };
+    shared.cleared.send_replace(Some((id, answer)));
+}
+
 async fn send_stop(shared: &Shared, report: &Report, cancel: &CancellationToken) -> bool {
     let mut request_id = None;
     loop {
@@ -460,7 +515,12 @@ async fn send_stop(shared: &Shared, report: &Report, cancel: &CancellationToken)
         request_id = id;
         let result = reply.and_then(|reply| reply.result.map_err(SessionError::Rejected));
         match Attempt::of(&result, shared.generation_ended()) {
-            Attempt::Done => return true,
+            Attempt::Done => {
+                if let Report::Clear { id, .. } = report {
+                    answer_clear(shared, *id, &result);
+                }
+                return true;
+            }
             Attempt::Anew => request_id = None,
             Attempt::Retry => {
                 if let Err(err) = &result {
@@ -478,7 +538,6 @@ async fn send_stop(shared: &Shared, report: &Report, cancel: &CancellationToken)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::CtlError;
 
     #[test]
     fn stop_reports_keep_estop_before_clear_and_retry_through_spoofed_refusals() {
@@ -492,6 +551,7 @@ mod tests {
         let clear = |after| Report::Clear {
             after,
             reason: latch.clone(),
+            id: after,
         };
         let mut order = StopOrder::default();
         let sent: Vec<Report> = [clear(1), estop(1), estop(2), clear(2)]
@@ -536,5 +596,69 @@ mod tests {
             Attempt::Anew
         );
         assert_eq!(Attempt::of(&spoofed, true), Attempt::Done);
+    }
+    fn edge(robot: &str, channel: u32) -> EdgeCore {
+        let me = ParticipantId::new(robot).expect("id");
+        let mut part = crate::spec::normalise(
+            &me,
+            crate::wire::version::SPEC_VERSION,
+            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
+        )
+        .expect("part")
+        .remove(0);
+        part.channel = crate::wire::ChannelId(channel);
+        part.applied_channel = Some(crate::wire::ChannelId(channel + 1));
+        EdgeCore::new(vec![part], me, crate::edge::EdgeConfig::default()).expect("edge")
+    }
+
+    fn refusal(channel: u32) -> ClockRefusal {
+        ClockRefusal {
+            channel: crate::wire::ChannelId(channel),
+            participant: ParticipantId::new("ctl").expect("id"),
+            error_ns: 2,
+            bound_ns: 1,
+        }
+    }
+
+    #[test]
+    fn an_edges_report_replaces_its_own_parts_entries_and_keeps_the_other_edges() {
+        let report = EdgeReport::default();
+        assert!(report.timing().is_empty());
+        report.set_timing(&edge("robot", 1));
+        report.set_timing(&edge("robot", 1));
+        report.set_timing(&edge("robot", 3));
+        let channels: Vec<u32> = report.timing().iter().map(|t| t.channel.0).collect();
+        assert_eq!(channels, [1, 3]);
+
+        lock(&report.clock_refused).extend([refusal(1), refusal(3)]);
+        report.set_clock_refused(&edge("robot", 1));
+        assert_eq!(report.clock_refused(), [refusal(3)]);
+    }
+
+    #[test]
+    fn a_manual_view_serves_the_snapshot_last_set() {
+        let (feed, view) = AuthorityView::manual();
+        assert_eq!(view.current(), None);
+        let mut snapshot = crate::authority::Authority::new(
+            crate::wire::SessionId::new(),
+            crate::authority::AuthorityConfig::default(),
+        )
+        .snapshot(Vec::new(), 0);
+        snapshot.epoch = Epoch(4);
+        feed.set(snapshot.clone(), 7);
+        assert_eq!(view.current(), Some(snapshot));
+        assert_eq!((view.epoch(), view.observed_local_ns()), (Epoch(4), 7));
+    }
+
+    #[test]
+    fn every_local_latch_is_counted_and_a_clear_keeps_the_count() {
+        let latch = LocalLatch::default();
+        assert_eq!(latch.latches(), 0);
+        latch.latch(Reason::default());
+        latch.clear();
+        latch.latch(Reason::default());
+        assert_eq!(latch.latches(), 2);
+        latch.clear();
+        assert_eq!((latch.latches(), latch.is_latched()), (2, false));
     }
 }

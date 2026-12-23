@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#MISE description="Format Rust, Python, Protobuf, C/C++ and TypeScript/Markdown/TOML/YAML/JSON sources; --check reports unformatted files without writing"
+#MISE dir="{{ config_root }}"
+#USAGE flag "--check" help="Fail on unformatted files instead of rewriting them"
+set -uo pipefail
+
+[ -x .venv/bin/ruff ] || { echo 'fmt: .venv has no ruff: run `mise run setup:python`' >&2; exit 1; }
+# git lists a file deleted from the working tree until the deletion is staged.
+existing() { while IFS= read -r -d '' file; do if [ -e "$file" ]; then printf '%s\0' "$file"; fi; done; }
+oxc() { git ls-files -z --cached --others --exclude-standard -- '*.ts' '*.tsx' '*.mjs' '*.md' '*.toml' '*.yml' '*.yaml' '*.json' '*.jsonc' | existing; }
+cpp() { git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' | existing; }
+
+status=0
+if [ "${usage_check:-false}" = true ]; then
+  cargo fmt --all --check || status=1
+  .venv/bin/ruff format --check || status=1
+  buf format -d --exit-code || status=1
+  cpp | xargs -0 clang-format --dry-run --Werror || status=1
+  oxc | xargs -0 oxfmt --check || status=1
+else
+  cargo fmt --all || status=1
+  .venv/bin/ruff format || status=1
+  buf format -w || status=1
+  cpp | xargs -0 clang-format -i || status=1
+  oxc | xargs -0 oxfmt --write || status=1
+fi
+exit $status

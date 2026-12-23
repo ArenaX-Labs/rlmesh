@@ -5,8 +5,109 @@ use std::time::Duration;
 /// Lifecycle policy for a session server.
 #[derive(Debug, Clone, Default)]
 pub struct ServeOptions {
-    /// Maximum time the env or model close hook may take (default 5 s).
+    /// Maximum time the close may take. `None` is 5 s for an env server and 30 s
+    /// for a served model, where the same value also bounds joining the session.
     pub close_timeout: Option<Duration>,
+    /// How a served env or model protects its drivers' requests and its answers. `None`:
+    /// as `RLMESH_PAIR_PROTECTION` names, else [`Protection::Integrity`] when it listens on
+    /// loopback and [`Protection::Encrypted`] on any other address, a wildcard one included.
+    pub protection: Option<Protection>,
+    /// The crypto suites a served env or model allows its drivers' handshakes. `None`: as
+    /// `RLMESH_PAIR_SUITES` names (comma-separated suite names), else classical only. A driver
+    /// is accepted only on the best suite both sides allow.
+    pub suites: Option<PairSuites>,
+    /// Serve even though every allowed suite has a post-quantum key exchange and payloads are
+    /// integrity-only, which such a key exchange does not protect (else refused at start-up,
+    /// unless `RLMESH_PAIR_ALLOW_PQ_INTEGRITY=1`).
+    pub post_quantum_integrity: bool,
+}
+
+/// The names of the crypto suites a served env or model in this process allows when its options
+/// name none: as `RLMESH_PAIR_SUITES` names, else `["classical"]`; empty when the variable
+/// names an unknown suite, since such a server refuses to start. What an unbound `describe`
+/// (`rlmesh describe`, an image's label) reports, so a platform can choose a suite before it
+/// dials; a bound server's own describe answer states its listener's list instead
+/// ([`with_pair_suites`]).
+pub fn pair_suites() -> Vec<&'static str> {
+    rlmesh_session::channel::allowed_suites(None)
+        .map(|suites| suites.suites().iter().map(|s| s.name()).collect())
+        .unwrap_or_default()
+}
+
+/// `envelope` (a describe envelope, JSON) with `runtime.pair_suites` set to what a bound server
+/// enforces: the names of `suites` for a pair listener, and the field left out for a binding
+/// that has no pair connection (an env called in this process or served over a robot session).
+/// An envelope that is not a JSON object with a `runtime` object is returned as it is.
+pub fn with_pair_suites(envelope: &str, suites: Option<&PairSuites>) -> String {
+    let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(envelope) else {
+        return envelope.to_owned();
+    };
+    let Some(runtime) = parsed
+        .get_mut("runtime")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return envelope.to_owned();
+    };
+    match suites {
+        Some(suites) => {
+            let names: Vec<&str> = suites.suites().iter().map(|s| s.name()).collect();
+            runtime.insert("pair_suites".into(), serde_json::json!(names));
+        }
+        None => {
+            runtime.remove("pair_suites");
+        }
+    }
+    parsed.to_string()
+}
+
+/// A pair channel's crypto suite: what one connection's handshake and envelopes run.
+pub use rlmesh_session::crypto::Suite as PairSuite;
+/// A set of pair channel crypto suites a side allows ([`PairSuites::parse`] reads
+/// `classical,…`).
+pub use rlmesh_session::crypto::Suites as PairSuites;
+
+/// How a pair channel protects requests and answers; control messages are always encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protection {
+    /// Nobody can alter or forge a request or an answer.
+    Integrity,
+    /// Nobody on the network can read observations and actions either. Costs about twice
+    /// integrity-only on payloads of a megabyte and more.
+    Encrypted,
+}
+
+impl Protection {
+    /// `integrity` or `encrypted`.
+    pub fn name(self) -> &'static str {
+        rlmesh_session::channel::protection_name(self.security())
+    }
+
+    pub(crate) fn security(self) -> rlmesh_session::crypto::Security {
+        match self {
+            Self::Integrity => rlmesh_session::crypto::Security::Mac,
+            Self::Encrypted => rlmesh_session::crypto::Security::Seal,
+        }
+    }
+}
+
+impl std::str::FromStr for Protection {
+    type Err = Error;
+
+    /// `integrity` or `encrypted`, any case.
+    fn from_str(text: &str) -> Result<Self> {
+        match rlmesh_session::channel::parse_protection(text)
+            .map_err(|err| Error::invalid_argument(err.to_string()))?
+        {
+            rlmesh_session::crypto::Security::Mac => Ok(Self::Integrity),
+            rlmesh_session::crypto::Security::Seal => Ok(Self::Encrypted),
+        }
+    }
+}
+
+impl std::fmt::Display for Protection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 impl ServeOptions {
     pub(crate) fn validate(&self) -> Result<()> {
@@ -58,5 +159,27 @@ impl Default for BatchOptions {
             max_in_flight_batches: 2,
             batch_records: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bound_envelope_states_its_listeners_suites_and_a_non_pair_one_none() {
+        let envelope = r#"{"kind":"env","runtime":{"pair_suites":["stale"],"os":"linux"}}"#;
+        let classical = PairSuites::parse("classical").unwrap();
+        let bound: serde_json::Value =
+            serde_json::from_str(&with_pair_suites(envelope, Some(&classical))).unwrap();
+        assert_eq!(
+            bound["runtime"]["pair_suites"],
+            serde_json::json!(["classical"])
+        );
+        assert_eq!(bound["runtime"]["os"], "linux");
+        let direct: serde_json::Value =
+            serde_json::from_str(&with_pair_suites(envelope, None)).unwrap();
+        assert!(direct["runtime"].get("pair_suites").is_none());
+        assert_eq!(with_pair_suites("not json", None), "not json");
     }
 }

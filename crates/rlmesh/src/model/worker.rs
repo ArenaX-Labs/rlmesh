@@ -23,8 +23,8 @@ impl<H> ModelWorker<H> {
 /// Options for [`ModelWorker::run_local`] / [`ModelWorker::run_local_async`].
 ///
 /// Build with [`RunLocalOptions::new`] (or [`RunLocalOptions::parse`] from a string address) and
-/// the chaining setters: episode count, seeding, episode caps, and `execution_horizon` (action
-/// chunking) with `prefetch_lead` (async inference over the chunk replay).
+/// the chaining setters: episode count, seeding, episode caps, and the [`Clock`](crate::Clock)
+/// (the replan cadence and a simulated latency over the chunk replay).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunLocalOptions {
     /// Address of the environment server to connect to.
@@ -58,19 +58,9 @@ pub struct RunLocalOptions {
     /// Fire the handler's `on_close` when the run ends. Off by default: a run borrows the
     /// model and the caller closes it.
     pub close_model: bool,
-    /// How many actions of each predicted chunk the runtime executes before re-planning (1
-    /// = no chunking).
-    pub execution_horizon: u32,
-    /// Async inference: with this many (or fewer) replay frames of the current chunk left,
-    /// the driver predicts the next chunk while they execute (see
-    /// `RuntimeDriver::with_prefetch`). The prefetched chunk is conditioned on an observation up
-    /// to `prefetch_lead` steps stale, and one prefetched across an episode boundary is discarded.
-    /// 0 is synchronous.
-    pub prefetch_lead: u32,
-    /// The env's session as a model served elsewhere reaches it, when that differs from the
-    /// address this driver dials (a model container joins an env container's session over
-    /// their shared network).
-    pub invite_at: Option<String>,
+    /// The run's clock: stepped, replanning every tick with no latency unless it says
+    /// otherwise. A wall clock is refused.
+    pub clock: crate::Clock,
 }
 
 impl RunLocalOptions {
@@ -86,9 +76,7 @@ impl RunLocalOptions {
             max_episode_seconds: None,
             close_env: false,
             close_model: false,
-            execution_horizon: 1,
-            prefetch_lead: 0,
-            invite_at: None,
+            clock: crate::Clock::default(),
         }
     }
 
@@ -131,18 +119,9 @@ impl RunLocalOptions {
         self
     }
 
-    /// Execute `execution_horizon` actions of each predicted chunk before
-    /// re-planning (1 = no chunking).
-    pub fn execution_horizon(mut self, execution_horizon: u32) -> Self {
-        self.execution_horizon = execution_horizon.max(1);
-        self
-    }
-
-    /// Predict the next chunk while `prefetch_lead` (or fewer) replay frames of the current
-    /// one remain (0 = synchronous). The chunk sees an observation up to `prefetch_lead` steps
-    /// stale, so the run is not comparable to the synchronous loop.
-    pub fn prefetch_lead(mut self, prefetch_lead: u32) -> Self {
-        self.prefetch_lead = prefetch_lead;
+    /// Follow `clock`: its replan cadence and latency (see [`Clock::stepped`](crate::Clock::stepped)).
+    pub fn clock(mut self, clock: impl Into<crate::Clock>) -> Self {
+        self.clock = clock.into();
         self
     }
 

@@ -1,18 +1,14 @@
 //! Shutdown and bounded-close helpers shared by session servers.
 use std::future::Future;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 #[doc(hidden)]
 #[derive(Debug, Clone)]
 pub struct ShutdownTrigger {
     token: CancellationToken,
-    reason: Arc<Mutex<Option<String>>>,
-    triggered: Arc<AtomicBool>,
+    first: Arc<Mutex<Option<(String, Instant)>>>,
 }
 
 impl ShutdownTrigger {
@@ -20,19 +16,25 @@ impl ShutdownTrigger {
     pub fn new() -> Self {
         Self {
             token: CancellationToken::new(),
-            reason: Arc::new(Mutex::new(None)),
-            triggered: Arc::new(AtomicBool::new(false)),
+            first: Arc::new(Mutex::new(None)),
         }
     }
 
     #[doc(hidden)]
     pub fn trigger(&self, reason: impl Into<String>) -> bool {
-        let first = !self.triggered.swap(true, Ordering::SeqCst);
-        if first {
-            *self.reason.lock().expect("shutdown reason lock poisoned") = Some(reason.into());
-            self.token.cancel();
+        // Held until the token has fired, so whoever returns from here finds it fired.
+        let mut first = self.first.lock().expect("shutdown lock poisoned");
+        if first.is_some() {
+            return false;
         }
-        first
+        *first = Some((reason.into(), Instant::now()));
+        self.token.cancel();
+        true
+    }
+
+    #[doc(hidden)]
+    pub fn token(&self) -> CancellationToken {
+        self.token.clone()
     }
 
     #[doc(hidden)]
@@ -47,10 +49,16 @@ impl ShutdownTrigger {
 
     #[doc(hidden)]
     pub fn reason(&self) -> Option<String> {
-        self.reason
-            .lock()
-            .expect("shutdown reason lock poisoned")
-            .clone()
+        let first = self.first.lock().expect("shutdown lock poisoned");
+        first.as_ref().map(|(reason, _)| reason.clone())
+    }
+
+    /// `budget` less the time since the trigger fired.
+    #[doc(hidden)]
+    pub fn left_of(&self, budget: Duration) -> Duration {
+        let first = self.first.lock().expect("shutdown lock poisoned");
+        let spent = first.as_ref().map(|(_, at)| at.elapsed());
+        budget.saturating_sub(spent.unwrap_or_default())
     }
 }
 

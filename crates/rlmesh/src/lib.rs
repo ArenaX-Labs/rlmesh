@@ -1,7 +1,7 @@
-//! Rust SDK for RLMesh model-environment evaluation workflows.
+//! The Rust API of RLMesh, a rollout runtime for any model and any environment.
 //!
-//! RLMesh connects a model to an environment over a session: participant
-//! addresses such as `:0/env`. This crate is the Rust facade
+//! RLMesh runs any model against any environment, across processes, languages
+//! and machines, over a session at an address such as `:0/env`. This crate is the Rust facade
 //! over the transport, wire, and runtime crates. RLMesh uses
 //! the same nouns and constructs in every language, following each
 //! language's conventions. Use this crate to serve or drive environments
@@ -17,8 +17,8 @@
 //!   build a [`Model`] from it, and host it with [`Model::serve`].
 //!
 //! - **Run a model against an env.** [`Model::run`] (or [`run`]) drives
-//!   episodes on the native loop and returns a [`RunResult`]; [`RunHooks`]
-//!   observe it. `Model::bind` binds it to
+//!   episodes on the native loop, on the [`Clock`] its options name, and
+//!   returns a [`RunResult`]; [`RunHooks`] observe it. `Model::bind` binds it to
 //!   one env to step by hand.
 //!
 //! Use [`RemoteEnv`] when you want to step an environment server directly.
@@ -35,8 +35,17 @@
 //!
 //! - `viewer` (default): the live terminal/HTTP [`viewer`] behind [`View`].
 //!   Without it a run's `view` warns and shows nothing.
-//! - `managed` (default): the [`managed`] module, a client for the managed
-//!   RLMesh platform that shares the `rlmesh` CLI's sign-in.
+//! - `x25519-mlkem768-experimental`: the experimental pair suite
+//!   `x25519-mlkem768-hfs-experimental`, run only when both sides name it in their suites
+//!   ([`ServeOptions::suites`], `RLMESH_PAIR_SUITES`). It mixes an ML-KEM-768 key exchange into
+//!   the classical one, so traffic recorded today stays confidential unless both X25519 and
+//!   ML-KEM-768 are broken later. It protects only encrypted connections: with integrity-only
+//!   payloads, observations and actions travel readable whatever the suite. It does not
+//!   authenticate against a quantum attacker: both sides still prove who they are with X25519
+//!   keys. Its ML-KEM implementation, RustCrypto `ml-kem`, has not been independently audited.
+//!   This crate wipes its own copies of the ML-KEM secrets, but `snow` 0.10 leaves its stack
+//!   copies of the shared secret and its key-derivation temporaries unwiped.
+//!   Not frozen: its wire may change in any release.
 //!
 //! # Errors
 //!
@@ -153,22 +162,22 @@ mod address;
 #[doc(hidden)]
 pub mod binding;
 mod build_info;
-mod data;
+pub mod clock;
 mod describe;
 mod dlpack;
-mod doctor;
+mod drive;
 mod dtype;
 mod editions;
 pub mod env;
 mod error;
 pub mod ext;
 mod lifecycle;
+mod lock;
 /// The v2 session protocol engine the bindings drive; hidden and semver-exempt.
 #[doc(hidden)]
 pub mod lockstep;
-#[cfg(feature = "managed")]
-pub mod managed;
 mod model;
+mod peer_info;
 pub mod prelude;
 mod ready;
 pub mod realtime;
@@ -178,6 +187,7 @@ pub mod serve_options;
 pub mod spaces;
 pub mod specs;
 mod tensor;
+mod timing;
 pub mod types;
 mod value;
 mod view;
@@ -189,6 +199,7 @@ mod warnings;
 
 pub(crate) use address::ConnectAddress;
 pub use build_info::{BuildInfo, BuildSource, VERSION, build_info};
+pub use clock::Clock;
 pub use describe::{
     Describable, DescribeJsonOptions, DescribeKind, DescribeOptions, describe, describe_json,
 };
@@ -201,8 +212,10 @@ pub const DESCRIBE_METADATA_KEY: &str = rlmesh_adapters::v1::DESCRIBE_METADATA_K
 
 /// The describe envelope's schema version.
 pub const DESCRIBE_SCHEMA_VERSION: i64 = rlmesh_adapters::v1::DESCRIBE_SCHEMA_VERSION as i64;
+pub use crate::run::runtime::ENV_CHUNK_KEY;
 #[doc(no_inline)]
 pub use crate::run::runtime::ENV_RESET_OPTIONS_KEY;
+pub use crate::run::runtime::ENV_TICK_HZ_KEY;
 pub use env::{
     Env, EnvFactory, EnvFactoryExt, EnvFactoryServeOptions, EnvServer, EnvServerOptions, MadeEnv,
     RemoteEnv, RemoteEnvOptions, RemoteVectorEnv, ServedEnv, TagParam, Variant, VariantOptions,
@@ -213,7 +226,7 @@ pub use error::{
     ModelErrorCode, Result,
 };
 pub use model::{
-    Corners, Model, ModelOptions, ModelServeOptions, NO_ADAPTER, Policy, RemoteModel,
+    Corners, Model, ModelOptions, ModelServeOptions, NO_ADAPTER, Policy, Preprocess, RemoteModel,
     RemoteModelOptions, WithContext, predict_seed, with_context,
 };
 pub use recorder::{
@@ -221,12 +234,14 @@ pub use recorder::{
     RecorderExportOptions, RecorderOptions, RecorderToDictOptions, VideoCodec, WorkloadRecord,
 };
 pub use run::{
-    BindOptions, EnvTarget, EpisodeResult, FrameSources, ModelTarget, RANDOM_SAMPLE, RandomSample,
-    ReadFn, ReadItem, Reader, RenderFn, RunContext, RunHooks, RunOptions, RunResult,
+    BindOptions, EnvTarget, EpisodeResult, Flow, FrameSources, ModelTarget, RANDOM_SAMPLE,
+    RandomSample, ReadFn, ReadItem, Reader, RenderFn, RunContext, RunHooks, RunOptions, RunResult,
     RunResultSaveOptions, StepEvent, TelemetryRow, run, run_async,
 };
 pub use run::{Binding, bind};
-pub use serve_options::{BatchOptions, ServeOptions};
+pub use serve_options::{
+    BatchOptions, PairSuite, PairSuites, Protection, ServeOptions, pair_suites,
+};
 pub use specs::EnvContract;
 pub use tensor::{Tensor, ToDlpackOptions};
 pub use value::{InfoDict, Kwargs, Metadata, MetadataIter, Value, ValueKind};
@@ -238,4 +253,66 @@ pub(crate) fn mint_id() -> String {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use crate::env::error::{EnvError, EnvErrorCode};
+    use crate::*;
+
+    pub(crate) const ENV_ADDRESS: &str = ":0/env";
+
+    pub(crate) fn env_serve_options() -> ServeOptions {
+        ServeOptions::default()
+    }
+
+    #[test]
+    fn facade_error_mapping_hides_core_error_types() {
+        let err = Error::Environment(EnvironmentError::from_wire(EnvError::new(
+            EnvErrorCode::InvalidAction,
+            "bad action",
+        )));
+        assert_eq!(
+            err,
+            Error::Environment(EnvironmentError {
+                code: ErrorCode::InvalidAction,
+                message: "bad action".to_string(),
+                is_recoverable: true,
+                class: None,
+            })
+        );
+    }
+
+    #[test]
+    fn describe_and_reset_keys_match_python() {
+        assert_eq!(crate::DESCRIBE_METADATA_KEY, "rlmesh.describe.v1");
+        assert_eq!(crate::DESCRIBE_SCHEMA_VERSION, 1);
+        assert_eq!(crate::ENV_RESET_OPTIONS_KEY, "rlmesh.env.v1.reset_options");
+        assert_eq!(crate::ENV_TICK_HZ_KEY, "rlmesh.env.v1.tick_hz");
+        assert_eq!(crate::ENV_CHUNK_KEY, "rlmesh.env.v1.chunk");
+    }
+
+    #[test]
+    fn the_crate_docs_list_exactly_the_manifest_features() {
+        let mut documented: Vec<&str> = include_str!("lib.rs")
+            .lines()
+            .skip_while(|line| *line != "//! # Features")
+            .skip(1)
+            .take_while(|line| !line.starts_with("//! # "))
+            .filter_map(|line| line.strip_prefix("//! - `"))
+            .filter_map(|line| line.split('`').next())
+            .collect();
+        let mut declared: Vec<&str> = include_str!("../Cargo.toml")
+            .lines()
+            .skip_while(|line| *line != "[features]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .filter_map(|line| line.split_once(" = ").map(|(name, _)| name.trim()))
+            .filter(|name| !name.starts_with('#') && *name != "default")
+            .collect();
+        documented.sort_unstable();
+        declared.sort_unstable();
+        assert!(!declared.is_empty());
+        assert_eq!(
+            documented, declared,
+            "the `# Features` list in crates/rlmesh/src/lib.rs and [features] in its Cargo.toml differ"
+        );
+    }
+}

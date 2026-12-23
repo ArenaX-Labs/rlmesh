@@ -53,7 +53,7 @@ fn json(value: &Value, depth: usize) -> Result<String> {
         Value::Float(value) if value.is_nan() => "NaN".into(),
         Value::Float(value) if *value == f64::INFINITY => "Infinity".into(),
         Value::Float(value) if *value == f64::NEG_INFINITY => "-Infinity".into(),
-        Value::Float(value) => crate::env::factory::py_float(*value),
+        Value::Float(value) => crate::value::repr::py_float(*value),
         Value::Text(value) => quote(value),
         Value::List(items) | Value::Tuple(items) => container(
             '[',

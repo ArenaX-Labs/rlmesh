@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rlmesh_proto::env::v1::EpisodeMetadata;
+use rlmesh_spaces::{MetaMap, MetaValue};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::model_calls::evict;
@@ -16,27 +17,19 @@ use crate::run::runtime::hooks::{EpisodeCompletedEvent, EpisodeStartedEvent, Run
 use crate::run::runtime::state::{RouteState, StartedEpisode};
 use crate::run::runtime::telemetry::{Aggregator, Sample, metrics};
 
-fn success_from_final_info(
-    keys: &[String],
-    final_info: Option<&rlmesh_proto::spaces::v1::MetaMap>,
-) -> Option<bool> {
-    use rlmesh_proto::spaces::v1::meta_value::Kind;
-    let entries = &final_info?.entries;
-    keys.iter()
-        .find_map(|key| match entries.get(key)?.kind.as_ref()? {
-            Kind::Bool(value) => Some(*value),
-            Kind::Integer(value) => Some(*value != 0),
-            Kind::Number(value) => Some(*value != 0.0),
-            _ => None,
-        })
+/// What an env's `info` says about success: the truth of the first of `keys` that has one.
+pub(crate) fn success_from_info(keys: &[String], info: Option<&MetaMap>) -> Option<bool> {
+    let info = info?;
+    keys.iter().find_map(|key| info.get(key)?.truth())
 }
+
 impl<E, M> RuntimeDriver<E, M>
 where
     E: RuntimeEnv + Clone + 'static,
     M: ModelHandler,
 {
     pub(super) async fn invoke_started_episodes(
-        &self,
+        &mut self,
         state: &RouteState,
         context: &RuntimeEnvContext,
         episodes: Vec<StartedEpisode>,
@@ -58,6 +51,9 @@ where
                 seed: state.seed_for_episode(&episode.episode_id),
                 trial_index: state.trial_for_episode(&episode.episode_id),
             };
+            if self.renders.is_some() && !self.hooks.wants_renders(&event) {
+                self.unwanted_renders.insert(event.episode_id.clone());
+            }
             if self.instruction_leaf.is_some() {
                 instruction_starts.push(event.clone());
             }
@@ -71,8 +67,7 @@ where
         state: &RouteState,
         group: &Group<E>,
         response: &RuntimeEnvStep,
-    ) -> Vec<EpisodeMetadata> {
-        let now_ns = crate::run::runtime::state::now_unix_ns();
+    ) -> Vec<CompletedEpisode> {
         let width = group.lanes.len();
         state
             .slots_at(&group.positions)
@@ -86,43 +81,48 @@ where
                     return None;
                 }
                 let episode = slot.episode.as_ref()?;
-                Some(EpisodeMetadata {
+                Some(CompletedEpisode {
                     episode_id: episode.episode_id.clone(),
-                    seed: None,
                     env_index: *env_index,
                     step_count: slot.step,
                     cumulative_reward: slot.cumulative_reward,
                     terminated,
                     truncated,
-                    start_timestamp_ns: slot.started_at_ns,
-                    end_timestamp_ns: now_ns,
-                    final_info: rlmesh_proto::lane_final_info(response.infos.as_ref(), lane, width),
+                    duration: slot.started_at.elapsed(),
+                    final_info: lane_final_info(response.infos.as_ref(), lane, width),
                 })
             })
             .collect()
+    }
+
+    /// The step the driver truncates an episode at: `max_episode_steps`, else the default bound
+    /// when the driver owns resets.
+    pub(super) fn episode_step_cap(&self) -> Option<i64> {
+        self.spec.max_episode_steps.or_else(|| {
+            self.driver_owns_resets()
+                .then_some(self.spec.driver_defaults.default_max_episode_steps)
+        })
     }
 
     pub(super) fn capped_completions(
         &self,
         state: &RouteState,
         positions: &[usize],
-        env_completed: &[EpisodeMetadata],
-        infos: Option<&rlmesh_proto::spaces::v1::MetaMap>,
-        ended: bool,
-    ) -> Vec<EpisodeMetadata> {
-        let step_cap = self.spec.max_episode_steps.or_else(|| {
-            self.driver_owns_resets()
-                .then_some(self.spec.driver_defaults.default_max_episode_steps)
-        });
-        let time_cap = self.spec.max_episode_seconds;
-        if step_cap.is_none() && time_cap.is_none() && !ended {
+        env_completed: &[CompletedEpisode],
+        infos: Option<&MetaMap>,
+        ended: Option<&[bool]>,
+    ) -> Vec<CompletedEpisode> {
+        let (step_cap, time_cap) = match ended {
+            Some(_) => (None, None),
+            None => (self.episode_step_cap(), self.spec.max_episode_seconds),
+        };
+        if step_cap.is_none() && time_cap.is_none() && ended.is_none() {
             return Vec::new();
         }
         let env_done: Vec<u32> = env_completed
             .iter()
             .map(|metadata| metadata.env_index)
             .collect();
-        let now_ns = crate::run::runtime::state::now_unix_ns();
         state
             .slots_at(positions)
             .into_iter()
@@ -134,19 +134,18 @@ where
                     return None;
                 }
                 let steps_capped = step_cap.is_some_and(|cap| slot.step >= cap);
-                let elapsed_seconds = (now_ns - slot.started_at_ns).max(0) as f64 / 1e9;
-                let time_capped = time_cap.is_some_and(|cap| elapsed_seconds >= cap);
-                (ended || steps_capped || time_capped).then(|| EpisodeMetadata {
+                let time_capped =
+                    time_cap.is_some_and(|cap| slot.started_at.elapsed().as_secs_f64() >= cap);
+                let forced = ended.is_some_and(|lanes| lanes.get(lane).copied().unwrap_or(false));
+                (forced || steps_capped || time_capped).then(|| CompletedEpisode {
                     episode_id: episode.episode_id.clone(),
-                    seed: None,
                     env_index,
                     step_count: slot.step,
                     cumulative_reward: slot.cumulative_reward,
                     terminated: false,
                     truncated: true,
-                    start_timestamp_ns: slot.started_at_ns,
-                    end_timestamp_ns: now_ns,
-                    final_info: rlmesh_proto::lane_final_info(infos, lane, positions.len()),
+                    duration: slot.started_at.elapsed(),
+                    final_info: lane_final_info(infos, lane, positions.len()),
                 })
             })
             .collect()
@@ -156,7 +155,7 @@ where
         &self,
         state: &mut RouteState,
         context: &RuntimeEnvContext,
-        episodes: &[EpisodeMetadata],
+        episodes: &[CompletedEpisode],
     ) -> Vec<EpisodeCompletedEvent> {
         let mut events = Vec::with_capacity(episodes.len());
         for completed in episodes {
@@ -182,9 +181,8 @@ where
                     cumulative_reward: completed.cumulative_reward,
                     terminated: completed.terminated,
                     truncated: completed.truncated,
-                    duration_ms: (completed.end_timestamp_ns - completed.start_timestamp_ns).max(0)
-                        / 1_000_000,
-                    success: success_from_final_info(
+                    duration_ms: completed.duration.as_millis() as i64,
+                    success: success_from_info(
                         &self.spec.driver_defaults.success_info_keys,
                         completed.final_info.as_ref(),
                     ),
@@ -203,9 +201,8 @@ where
                 cumulative_reward: completed.cumulative_reward,
                 terminated: completed.terminated,
                 truncated: completed.truncated,
-                duration_ms: (completed.end_timestamp_ns - completed.start_timestamp_ns).max(0)
-                    / 1_000_000,
-                success: success_from_final_info(
+                duration_ms: completed.duration.as_millis() as i64,
+                success: success_from_info(
                     &self.spec.driver_defaults.success_info_keys,
                     completed.final_info.as_ref(),
                 ),
@@ -233,7 +230,7 @@ where
         env_indices: impl Iterator<Item = u32>,
     ) {
         let ids = env_indices.filter_map(|env_index| state.end_episode_at(env_index));
-        if matches!(group.predict, PredictState::InFlight { .. }) {
+        if matches!(group.predict, PredictState::InFlight) {
             self.held_evictions.extend(ids.map(|id| (gid, id)));
         } else {
             self.pending_evictions.extend(ids);
@@ -307,44 +304,213 @@ pub(super) fn episode_ids_with_roll(
     ids
 }
 
+/// A lane's finished episode, as the driver accounts for it.
+pub(super) struct CompletedEpisode {
+    pub(super) episode_id: String,
+    pub(super) env_index: u32,
+    pub(super) step_count: i64,
+    pub(super) cumulative_reward: f64,
+    pub(super) terminated: bool,
+    pub(super) truncated: bool,
+    pub(super) duration: std::time::Duration,
+    pub(super) final_info: Option<MetaMap>,
+}
+
+/// A completing lane's final info from a step's `infos`, `lane` being its
+/// position among the `width` lanes the step covered.
+pub(crate) fn lane_final_info(
+    info: Option<&MetaMap>,
+    lane: usize,
+    width: usize,
+) -> Option<MetaMap> {
+    let info = info?;
+    let Some(final_info) = info.get("final_info") else {
+        if width == 1 {
+            return Some(info.clone());
+        }
+        let sliced = vector_info_lane(info, lane, width, false);
+        return (!sliced.is_empty()).then_some(sliced);
+    };
+    let is_present = match info.get("_final_info") {
+        Some(mask) => meta_bool_at(mask, lane).unwrap_or(false),
+        None => width == 1,
+    };
+    if !is_present {
+        return None;
+    }
+    match final_info {
+        MetaValue::Map(map) => Some(map.clone()),
+        MetaValue::List(items) => match items.get(lane)? {
+            MetaValue::Map(map) => Some(map.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `info` as the lane at position `lane` of the `width` lanes it covers has it: its own entries,
+/// and whatever is not one entry per lane.
+pub(crate) fn lane_info(info: &MetaMap, lane: usize, width: usize) -> MetaMap {
+    match width {
+        0 | 1 => info.clone(),
+        _ => vector_info_lane(info, lane, width, true),
+    }
+}
+
+/// The lane's entries of `info`, with the values all lanes share when `shared`.
+fn vector_info_lane(info: &MetaMap, lane: usize, width: usize, shared: bool) -> MetaMap {
+    let masks = |value: &MetaValue| !shared || is_mask(value, width);
+    info.iter()
+        .filter(|(key, value)| {
+            !key.strip_prefix('_')
+                .is_some_and(|masked| info.contains_key(masked) && masks(value))
+        })
+        .filter(|(key, _)| {
+            info.get(&format!("_{key}"))
+                .filter(|mask| masks(mask))
+                .is_none_or(|mask| meta_bool_at(mask, lane) == Some(true))
+        })
+        .filter_map(|(key, value)| {
+            let lane_value = match value {
+                MetaValue::Map(map) => MetaValue::Map(vector_info_lane(map, lane, width, shared)),
+                MetaValue::List(items) if items.len() == width => items[lane].clone(),
+                value if shared => value.clone(),
+                _ => return None,
+            };
+            Some((key.clone(), lane_value))
+        })
+        .collect()
+}
+
+fn is_mask(value: &MetaValue, width: usize) -> bool {
+    matches!(value, MetaValue::List(items)
+        if items.len() == width && items.iter().all(|item| matches!(item, MetaValue::Bool(_))))
+}
+
+fn meta_bool_at(value: &MetaValue, lane: usize) -> Option<bool> {
+    match value {
+        MetaValue::List(items) => match items.get(lane)? {
+            MetaValue::Bool(flag) => Some(*flag),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::success_from_final_info;
-    use rlmesh_proto::spaces::v1::{MetaMap, MetaValue, meta_value::Kind};
+    use super::{lane_final_info, lane_info, success_from_info};
+    use rlmesh_spaces::{MetaMap, MetaValue};
 
     fn keys() -> Vec<String> {
         crate::editions::DriverDefaults::unpublished().success_info_keys
     }
 
-    fn info(entries: &[(&str, Option<Kind>)]) -> MetaMap {
-        MetaMap {
-            entries: entries
-                .iter()
-                .map(|(key, kind)| (key.to_string(), MetaValue { kind: kind.clone() }))
-                .collect(),
-        }
+    fn info(entries: &[(&str, MetaValue)]) -> MetaMap {
+        entries
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.clone()))
+            .collect()
     }
 
     #[test]
     fn success_skips_keys_whose_kind_carries_no_outcome() {
         let skipped = info(&[
-            ("is_success", Some(Kind::Text("False".into()))),
-            ("success", None),
-            ("task_success", Some(Kind::Integer(1))),
+            ("is_success", MetaValue::String("False".into())),
+            ("success", MetaValue::Null),
+            ("task_success", MetaValue::Int(1)),
         ]);
-        assert_eq!(success_from_final_info(&keys(), Some(&skipped)), Some(true));
+        assert_eq!(success_from_info(&keys(), Some(&skipped)), Some(true));
 
-        let undecided = info(&[("is_success", Some(Kind::Text("True".into())))]);
-        assert_eq!(success_from_final_info(&keys(), Some(&undecided)), None);
-        assert_eq!(success_from_final_info(&keys(), None), None);
+        let undecided = info(&[("is_success", MetaValue::String("True".into()))]);
+        assert_eq!(success_from_info(&keys(), Some(&undecided)), None);
+        assert_eq!(success_from_info(&keys(), None), None);
     }
 
     #[test]
     fn success_takes_the_first_deciding_key_by_priority() {
         let both = info(&[
-            ("is_success", Some(Kind::Number(0.0))),
-            ("success", Some(Kind::Bool(true))),
+            ("is_success", MetaValue::Float(0.0)),
+            ("success", MetaValue::Bool(true)),
         ]);
-        assert_eq!(success_from_final_info(&keys(), Some(&both)), Some(false));
+        assert_eq!(success_from_info(&keys(), Some(&both)), Some(false));
+    }
+
+    #[test]
+    fn lane_final_info_reads_each_gymnasium_info_layout() {
+        use MetaValue::{Bool, List, Map};
+        let success = |flag: bool| info(&[("is_success", Bool(flag))]);
+
+        let scalar = success(false);
+        assert_eq!(lane_final_info(Some(&scalar), 0, 1), Some(success(false)));
+        assert_eq!(lane_final_info(None, 0, 2), None);
+
+        let explicit = info(&[
+            (
+                "final_info",
+                List(vec![Map(success(true)), Map(MetaMap::default())]),
+            ),
+            ("_final_info", List(vec![Bool(true), Bool(false)])),
+        ]);
+        assert_eq!(lane_final_info(Some(&explicit), 0, 2), Some(success(true)));
+        assert_eq!(lane_final_info(Some(&explicit), 1, 2), None);
+
+        let unmasked = info(&[("is_success", List(vec![Bool(false), Bool(true)]))]);
+        assert_eq!(lane_final_info(Some(&unmasked), 1, 2), Some(success(true)));
+
+        let masked_out = info(&[
+            ("is_success", List(vec![Bool(true), Bool(false)])),
+            ("_is_success", List(vec![Bool(true), Bool(false)])),
+        ]);
+        assert_eq!(lane_final_info(Some(&masked_out), 1, 2), None);
+    }
+
+    #[test]
+    fn a_lane_s_info_is_its_own_entries_and_what_all_lanes_share() {
+        use MetaValue::{Bool, Float, Int, List, Map, String};
+        let step = info(&[
+            ("tick", List(vec![Int(4), Int(7)])),
+            (
+                "scores",
+                Map(info(&[
+                    ("grip", List(vec![Float(0.5), Float(0.0)])),
+                    ("_grip", List(vec![Bool(true), Bool(false)])),
+                    ("unit", String("newton".into())),
+                ])),
+            ),
+            ("_scores", List(vec![Bool(true), Bool(true)])),
+            (
+                "tool",
+                List(vec![List(vec![Int(1), Int(2)]), List(vec![Int(3), Int(4)])]),
+            ),
+            ("limits", List(vec![Int(1), Int(2), Int(3)])),
+            ("success", Bool(true)),
+            ("_success", Int(3)),
+        ]);
+        let own = |tick, tool, scores: &[(&str, MetaValue)]| {
+            info(&[
+                ("tick", Int(tick)),
+                ("scores", Map(info(scores))),
+                ("tool", List(tool)),
+                ("limits", List(vec![Int(1), Int(2), Int(3)])),
+                ("success", Bool(true)),
+                ("_success", Int(3)),
+            ])
+        };
+        let unit = ("unit", String("newton".into()));
+        let first = own(
+            4,
+            vec![Int(1), Int(2)],
+            &[("grip", Float(0.5)), unit.clone()],
+        );
+        assert_eq!(lane_info(&step, 0, 2), first);
+        assert_eq!(
+            lane_info(&step, 1, 2),
+            own(7, vec![Int(3), Int(4)], &[unit])
+        );
+        assert_eq!(lane_info(&step, 0, 1), step);
+
+        let result = lane_final_info(Some(&step), 0, 2);
+        assert_eq!(success_from_info(&keys(), result.as_ref()), None);
     }
 }

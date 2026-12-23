@@ -1,16 +1,25 @@
 //! How a participant attaches: [`ParticipantConfig`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::wire::version::LEASE_HANDBACK;
 use crate::wire::{ParticipantId, PriorityClass, Reason, Role, SessionId, TenantId};
-use rlmesh_session_core::auth::Credential;
+use rlmesh_protocol::auth::Credential;
 
 use crate::clock::{Clock, MonotonicClock};
 #[cfg(doc)]
 use crate::participant::Participant;
 use crate::participant::edge::LocalLatch;
+
+/// A host instance and the generation it issued.
+pub(crate) type Seat = (u64, u32);
+
+/// What a program that joins again held under its name: first the seat it was attached with, then
+/// one for each handshake since, whose attach may never have taken effect. With it, a
+/// refusal by another program's participant is [`SessionError::TakenOver`](crate::SessionError),
+/// and one by its own, which the host has yet to drop, is not.
+pub(crate) type OwnSeats = Arc<Mutex<Vec<Seat>>>;
 
 /// How a participant attaches.
 #[derive(Clone)]
@@ -49,6 +58,7 @@ pub struct ParticipantConfig {
     /// starts in ESTOP.
     pub estop: Option<Reason>,
     pub(crate) latch: Option<Arc<LocalLatch>>,
+    pub(crate) own: Option<OwnSeats>,
     /// What it attaches with: its device's key and the host's static key
     /// (`SessionHost::credential` in-process; a session address's key
     /// otherwise). Required.
@@ -87,6 +97,7 @@ impl ParticipantConfig {
             workflow_edition: String::new(),
             estop: None,
             latch: None,
+            own: None,
             credential: None,
         }
     }

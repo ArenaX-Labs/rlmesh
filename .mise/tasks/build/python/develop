@@ -10,5 +10,5 @@ if [ "${usage_debug:-false}" != true ]; then
   maturin_args+=(--release)
 fi
 
-cd python/rlmesh
+cd python
 maturin "${maturin_args[@]}"

@@ -4,16 +4,16 @@
 //! Every observation leaf lands in exactly one part, so the v1 bytes of an observation are
 //! recoverable bit for bit from the parts. A tagged leaf whose role has no core kind, or whose
 //! leaf does not fit the kind's layout, keeps the custom kind of its space at its key path,
-//! with the tag in `env_tags`. Each part carries its original space (`gym_space`), keys
-//! (`gym_key`) and tag (`env_tags`) in `attrs`; the robot's first part carries the whole
-//! contract and handshake (`gym_env`), from which the driver rebuilds the exact spaces and this
-//! same map.
+//! with the tag in `env_tags`. Each part carries its original keys (`gym_key`) and tag
+//! (`env_tags`) in `attrs`; the robot's first part carries the whole contract and handshake
+//! (`gym_env`), from which the driver rebuilds the spaces and this same map.
 
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
-use rlmesh_adapters::v1::{EnvTags, ObsLeaf, ObsNode, space_spec_from_json, space_spec_to_json};
-use rlmesh_session::wire::{ChannelId, DType, Layout, PartSpec, ParticipantId};
+use rlmesh_adapters::v1::{EnvTags, ObsLeaf, ObsNode, read_peer_tags};
+use rlmesh_session::wire::codec::MAX_DESCRIPTION_BYTES;
+use rlmesh_session::wire::{ChannelId, DType, Layout, PartLimits, PartSpec, ParticipantId};
 use rlmesh_spaces::{AutoresetMode, EnvContract, SpaceKind, SpaceSpec};
 use serde_json::{Value, json};
 
@@ -22,9 +22,11 @@ use crate::lockstep::error::GymError;
 use crate::lockstep::escape::{self, KeySeg};
 use crate::lockstep::meta_json;
 use crate::lockstep::part_roles as roles;
+use crate::lockstep::space_json;
 
 /// What a driver needs to drive a Gym env it cannot handshake with: the
 /// contract and the handshake answers, carried in `gym_env` as plain JSON
+/// (spaces in their describe form with a Box's bounds by value, metadata as tagged meta JSON).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GymEnvInfo {
     /// The v1 env contract (spaces, metadata and tags, `num_envs`,
@@ -39,6 +41,15 @@ pub struct GymEnvInfo {
     pub driver_defaults: Option<DriverDefaults>,
 }
 
+/// The most bytes one lane's observation and action take together: what one message carries.
+const MAX_LANE_BYTES: usize = 1 << 30;
+/// The most bytes of the keys that lead to one array: every part repeats its own.
+const MAX_KEY_BYTES: usize = 4096;
+/// The most levels one metadata value nests: `serde_json` opens 127 containers, and three hold it.
+const MAX_METADATA_LEVELS: usize = 124;
+/// The most lanes a served env has.
+const MAX_LANES: u32 = 1 << 20;
+
 /// The handshake capability of an env whose lanes step and reset
 /// individually (v1's `subset_step`).
 pub const SUBSET_STEP: &str = "subset_step";
@@ -47,6 +58,28 @@ impl GymEnvInfo {
     /// Whether lanes step and reset individually (`subset_step`).
     pub fn subset_step(&self) -> bool {
         self.capabilities.iter().any(|c| c == SUBSET_STEP)
+    }
+
+    /// The ticks the env plays per chunk, as it declares under
+    /// [`ENV_CHUNK_KEY`](crate::ENV_CHUNK_KEY): 1 when it declares none. Read the way
+    /// `Model.run` reads it, for a custom driver's
+    /// [`ChunkSchedule`](crate::binding::runtime::ChunkSchedule).
+    ///
+    /// # Errors
+    /// [`GymError::Config`] for a declaration that is not a whole number of actions from 1 to
+    /// [`MAX_REPLAN_EVERY`](crate::binding::runtime::MAX_REPLAN_EVERY).
+    pub fn env_chunk(&self) -> Result<u32, GymError> {
+        crate::clock::declared_env_chunk(&self.contract).map_err(GymError::Config)
+    }
+
+    /// The env's tick rate in steps per second, as it declares under
+    /// [`ENV_TICK_HZ_KEY`](crate::ENV_TICK_HZ_KEY) or describes on the pair: `None` when it
+    /// declares none. Read the way `Model.run` reads it.
+    ///
+    /// # Errors
+    /// [`GymError::Config`] for a declaration that is not a positive number.
+    pub fn tick_hz(&self) -> Result<Option<f64>, GymError> {
+        crate::clock::declared_tick_hz(&self.contract).map_err(GymError::Config)
     }
 
     fn to_json(&self) -> Value {
@@ -73,10 +106,13 @@ impl GymEnvInfo {
             .unwrap_or_else(DriverDefaults::unpublished)
     }
 
-    /// Parses a `gym_env` attribute.
+    /// Parses a `gym_env` attribute: JSON text in a JSON string, as an attribute's own numbers
+    /// are rounded to doubles and `1.0` there is `1`.
     pub fn from_attr(text: &str) -> Result<Self, GymError> {
         let bad = |why: String| GymError::Map(format!("gym_env: {why}"));
-        let value: Value = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+        let value: Value = serde_json::from_str::<String>(text)
+            .and_then(|text| serde_json::from_str(&text))
+            .map_err(|e| bad(e.to_string()))?;
         let field = |v: &'_ Value, name: &str| -> Result<Value, GymError> {
             v.get(name)
                 .cloned()
@@ -107,7 +143,11 @@ impl GymEnvInfo {
 /// An env contract as JSON: spaces, metadata and tags, `num_envs`,
 /// autoreset.
 pub fn contract_to_json(c: &EnvContract) -> Value {
-    let space = |spec: &Option<SpaceSpec>| spec.as_ref().map(space_json).unwrap_or(Value::Null);
+    let space = |spec: &Option<SpaceSpec>| {
+        spec.as_ref()
+            .map(space_json::to_json)
+            .unwrap_or(Value::Null)
+    };
     json!({
         "id": c.id,
         "render_mode": c.render_mode,
@@ -123,20 +163,15 @@ pub fn contract_to_json(c: &EnvContract) -> Value {
 /// builders' invariants, as a v1 handshake holds them.
 pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
     let bad = |why: String| GymError::Map(format!("env contract: {why}"));
+    let spaces = space_json::read_spaces(c).map_err(bad)?;
+    for space in spaces.iter().flatten() {
+        rlmesh_spaces::validate_space(space).map_err(|e| bad(e.to_string()))?;
+    }
+    let [observation_space, action_space] = spaces;
     let field = |name: &str| -> Result<Value, GymError> {
         c.get(name)
             .cloned()
             .ok_or_else(|| bad(format!("no {name}")))
-    };
-    let space = |v: Value| -> Result<Option<SpaceSpec>, GymError> {
-        match v {
-            Value::Null => Ok(None),
-            v => {
-                let spec = space_spec_from_json(&v).map_err(|e| bad(e.to_string()))?;
-                rlmesh_spaces::validate_space(&spec).map_err(|e| bad(e.to_string()))?;
-                Ok(Some(spec))
-            }
-        }
     };
     let number = |name: &str| field(name)?.as_i64().ok_or_else(|| bad(name.into()));
     Ok(EnvContract {
@@ -153,8 +188,8 @@ pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
             .ok()
             .and_then(|mode| AutoresetMode::try_from(mode).ok())
             .ok_or_else(|| bad("autoreset_mode".into()))?,
-        observation_space: space(field("observation_space")?)?,
-        action_space: space(field("action_space")?)?,
+        observation_space,
+        action_space,
         metadata: match field("metadata")? {
             Value::Null => None,
             v => Some(meta_json::map_from_value(v).map_err(bad)?),
@@ -162,28 +197,24 @@ pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
     })
 }
 
-fn space_json(spec: &SpaceSpec) -> Value {
-    let mut value = space_spec_to_json(spec).unwrap_or(Value::Null);
-    if let Some(SpaceKind::Dict(dict)) = &spec.spec
-        && let Some(details) = value.get_mut("details").and_then(Value::as_object_mut)
-    {
-        details.insert("keys".into(), json!(dict.keys));
-        let spaces: serde_json::Map<String, Value> = dict
-            .keys
-            .iter()
-            .zip(&dict.spaces)
-            .map(|(key, child)| (key.clone(), space_json(child)))
-            .collect();
-        details.insert("spaces".into(), Value::Object(spaces));
-    } else if let Some(SpaceKind::Tuple(tuple)) = &spec.spec
-        && let Some(details) = value.get_mut("details").and_then(Value::as_object_mut)
-    {
-        details.insert(
-            "spaces".into(),
-            Value::Array(tuple.spaces.iter().map(space_json).collect()),
-        );
+fn check_metadata(metadata: &Value) -> Result<(), GymError> {
+    fn levels(value: &Value) -> usize {
+        match value {
+            Value::Array(items) => 1 + items.iter().map(levels).max().unwrap_or(0),
+            Value::Object(object) => 1 + object.values().map(levels).max().unwrap_or(0),
+            _ => 0,
+        }
     }
-    value
+    for (key, value) in metadata.as_object().into_iter().flatten() {
+        let levels = levels(value);
+        if levels > MAX_METADATA_LEVELS {
+            return Err(bad(format!(
+                "the env's metadata {key:?} nests {levels} levels deep (at most \
+                 {MAX_METADATA_LEVELS})"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// One fundamental leaf of a Gym space.
@@ -191,7 +222,7 @@ fn space_json(spec: &SpaceSpec) -> Value {
 pub struct Leaf {
     /// Its keys from the root.
     pub keys: Vec<KeySeg>,
-    /// Its space.
+    /// Its space, a Box without its bounds.
     pub spec: SpaceSpec,
     /// Bytes per lane (`None`: text, variable).
     pub lane_bytes: Option<usize>,
@@ -217,7 +248,8 @@ pub struct PartMap {
     pub layout: Layout,
     /// One source per field, in payload order.
     pub sources: Vec<FieldSource>,
-    /// The slab is the leaf's own bytes (one whole leaf, 8-aligned lanes):
+    /// The slab is the leaf's own bytes (one whole leaf, 8-aligned lanes),
+    /// so it is not copied either way.
     pub zero_copy: bool,
 }
 
@@ -310,11 +342,21 @@ fn walk(spec: &SpaceSpec, keys: &mut Vec<KeySeg>, out: &mut Vec<Leaf>) -> Result
                 keys.pop();
             }
         }
-        _ => out.push(Leaf {
-            keys: keys.clone(),
-            spec: spec.clone(),
-            lane_bytes: lane_bytes(spec)?,
-        }),
+        _ => {
+            let key_bytes: usize = keys.iter().map(KeySeg::len).sum();
+            if key_bytes > MAX_KEY_BYTES || out.len() == PartLimits::ENV.parts {
+                return Err(bad(format!(
+                    "the env has more than {} arrays in one space, or one under keys of more \
+                     than {MAX_KEY_BYTES} bytes",
+                    PartLimits::ENV.parts
+                )));
+            }
+            out.push(Leaf {
+                keys: keys.clone(),
+                spec: space_json::bare(spec),
+                lane_bytes: lane_bytes(spec)?,
+            });
+        }
     }
     Ok(())
 }
@@ -335,13 +377,28 @@ fn tag_at<'t>(node: &'t ObsNode, keys: &[KeySeg]) -> Option<&'t ObsLeaf> {
     }
 }
 
-/// The v1 tags a contract publishes (`None`: untagged, or unreadable).
-pub fn contract_tags(contract: &EnvContract) -> Option<EnvTags> {
-    let value = contract
+/// The v1 tags a contract publishes, and each key of them this build does not know and skipped;
+/// `None` when it is untagged.
+///
+/// # Errors
+/// [`GymError::Map`] for a value it cannot read, naming the tag.
+pub fn contract_tags(contract: &EnvContract) -> Result<Option<(EnvTags, Vec<String>)>, GymError> {
+    let published = contract
         .metadata
-        .as_ref()?
-        .get(rlmesh_adapters::v1::ENV_METADATA_KEY)?;
-    serde_json::from_value(native_json(value)).ok()
+        .as_ref()
+        .and_then(|metadata| metadata.get(rlmesh_adapters::v1::ENV_METADATA_KEY));
+    let Some(value) = published else {
+        return Ok(None);
+    };
+    let tags = read_peer_tags(native_json(value), contract.observation_space.as_ref());
+    tags.map(Some).map_err(|why| {
+        bad(format!(
+            "the tags of env {:?} hold a value this rlmesh ({}) cannot read: {why}. A newer rlmesh \
+             may know it: upgrade this side",
+            contract.id,
+            env!("CARGO_PKG_VERSION")
+        ))
+    })
 }
 
 fn native_json(value: &rlmesh_spaces::MetaValue) -> Value {
@@ -418,6 +475,12 @@ impl GymMap {
     /// The robot map of a Gym env with `info`'s contract, at a notional
     /// rate of `hz` (lockstep never paces).
     pub fn new(info: GymEnvInfo, hz: f64) -> Result<Self, GymError> {
+        if info.contract.num_envs > MAX_LANES {
+            return Err(bad(format!(
+                "the env has {} lanes (at most {MAX_LANES})",
+                info.contract.num_envs
+            )));
+        }
         let obs_space = info
             .contract
             .observation_space
@@ -430,7 +493,7 @@ impl GymMap {
             .ok_or_else(|| bad("the env has no action space"))?;
         let obs_leaves = leaves(obs_space)?;
         let act_leaves = leaves(act_space)?;
-        let tags = contract_tags(&info.contract);
+        let tags = contract_tags(&info.contract)?.map(|(tags, _)| tags);
 
         let mut drafts: Vec<Draft> = Vec::new();
         let mut by_path: BTreeMap<String, usize> = BTreeMap::new();
@@ -509,6 +572,10 @@ impl GymMap {
             )?;
         }
 
+        let published = info.to_json();
+        space_json::check(&published["contract"]).map_err(bad)?;
+        check_metadata(&published["contract"]["metadata"])?;
+        let published = crate::adapters::sorted(published);
         let mut entries = Vec::with_capacity(drafts.len());
         for (n, draft) in drafts.iter().enumerate() {
             let side_leaves = if n < obs_count {
@@ -519,18 +586,12 @@ impl GymMap {
             let mut keys = draft.keys.clone();
             let key_lists: Vec<&Vec<KeySeg>> =
                 draft.leaves.iter().map(|l| &side_leaves[*l].keys).collect();
-            let spaces: Vec<Value> = draft
-                .leaves
-                .iter()
-                .map(|l| space_spec_to_json(&side_leaves[*l].spec).unwrap_or(Value::Null))
-                .collect();
             keys.push(("gym_key", json_text(&json!(key_lists))));
-            keys.push(("gym_space", json_text(&json!(spaces))));
             if !draft.tags.is_empty() {
                 keys.push(("env_tags", json_text(&json!(draft.tags))));
             }
             if n == 0 {
-                keys.push(("gym_env", json_text(&info.to_json())));
+                keys.push(("gym_env", json_text(&json!(json_text(&published)))));
             }
             let body: Vec<String> = keys
                 .iter()
@@ -543,12 +604,21 @@ impl GymMap {
             ));
         }
         let robot_json = format!("{{{}}}", entries.join(","));
+        if robot_json.len() > MAX_DESCRIPTION_BYTES {
+            let why = space_json::largest_bounds(&published["contract"]);
+            return Err(bad(format!(
+                "the env describes itself in {} bytes (at most {MAX_DESCRIPTION_BYTES}){}",
+                robot_json.len(),
+                why.map(|why| format!("; {why}")).unwrap_or_default()
+            )));
+        }
 
         let robot = ParticipantId::new("gym").map_err(|e| bad(e.to_string()))?;
-        let specs = rlmesh_session::spec::normalise(
+        let specs = rlmesh_session::spec::normalise_within(
             &robot,
-            rlmesh_session::wire::version::SPEC_VERSION,
+            rlmesh_session::wire::version::ENV_SPEC_VERSION,
             &robot_json,
+            &PartLimits::ENV,
         )
         .map_err(|e| {
             bad(format!(
@@ -572,12 +642,19 @@ impl GymMap {
             };
             side.parts.push(part_map(draft, spec, &side.leaves)?);
         }
-        Ok(Self {
+        let map = Self {
             robot_json,
             observation,
             action,
             info,
-        })
+        };
+        let lane: usize = map.parts().filter_map(|p| p.layout.stride()).sum();
+        if lane > MAX_LANE_BYTES {
+            return Err(bad(format!(
+                "one lane's observation and action are {lane} bytes (at most {MAX_LANE_BYTES})"
+            )));
+        }
+        Ok(map)
     }
 
     fn push(
@@ -590,7 +667,7 @@ impl GymMap {
         if by_path.contains_key(&draft.path) || (under_action && !commanded) {
             draft.path = escape::distinct(&draft.path, &draft.origin);
         }
-        rlmesh_session::wire::PartPath::new(&draft.path).map_err(|e| {
+        rlmesh_session::wire::PartPath::within(&draft.path, &PartLimits::ENV).map_err(|e| {
             bad(format!(
                 "leaf {} maps to the path {:?}, which is refused: {}",
                 draft.origin, draft.path, e.reason
@@ -836,9 +913,14 @@ impl GymMap {
                 .iter()
                 .find(|d| d.path == part.spec.path)
                 .ok_or_else(|| bad(format!("the robot declares no part {}", part.spec.path)))?;
-            if found.fields != part.spec.fields {
+            let command = |spec: &PartSpec| spec.command.as_ref().map(|c| c.fields.clone());
+            if found.fields != part.spec.fields
+                || found.encoding != part.spec.encoding
+                || command(found) != command(&part.spec)
+            {
                 return Err(bad(format!(
-                    "part {} is declared with other fields than this env's map",
+                    "part {} is declared with other fields, commands or another encoding than \
+                     this env's map",
                     part.spec.path
                 )));
             }
@@ -863,7 +945,8 @@ impl GymMap {
 }
 
 fn part_map(draft: Draft, spec: PartSpec, leaves: &[Leaf]) -> Result<PartMap, GymError> {
-    let layout = Layout::of(&spec.fields).map_err(|e| bad(format!("{}: {e}", spec.path)))?;
+    let layout = Layout::within(&spec.fields, &PartLimits::ENV)
+        .map_err(|e| bad(format!("{}: {e}", spec.path)))?;
     let mut sources = Vec::with_capacity(spec.fields.len());
     for (i, field) in spec.fields.iter().enumerate() {
         let (_, source) = draft
@@ -955,20 +1038,23 @@ pub fn unpack(side: &Side, slabs: &[Bytes], lanes: usize) -> Result<Vec<Bytes>, 
             side.parts.len()
         )));
     }
+    // Every slab is as long as its part before any buffer is made for a leaf.
+    for (part, slab) in side.parts.iter().zip(slabs) {
+        if let Some(stride) = part.layout.stride()
+            && slab.len() != stride * lanes
+        {
+            return Err(GymError::Malformed(format!(
+                "part {} slab is {} bytes, {lanes} lanes of {stride} expected",
+                part.spec.path,
+                slab.len()
+            )));
+        }
+    }
     let mut out: Vec<Option<Bytes>> = vec![None; side.leaves.len()];
     let mut scratch: Vec<Option<Vec<u8>>> = vec![None; side.leaves.len()];
     for (part, slab) in side.parts.iter().zip(slabs) {
         match (&part.layout, part.zero_copy) {
             (Layout::Text, _) | (_, true) => {
-                if let Some(stride) = part.layout.stride()
-                    && slab.len() != stride * lanes
-                {
-                    return Err(GymError::Malformed(format!(
-                        "part {} slab is {} bytes, {lanes} lanes of {stride} expected",
-                        part.spec.path,
-                        slab.len()
-                    )));
-                }
                 out[part.sources[0].leaf] = Some(slab.clone());
             }
             (
@@ -977,13 +1063,6 @@ pub fn unpack(side: &Side, slabs: &[Bytes], lanes: usize) -> Result<Vec<Bytes>, 
                 },
                 false,
             ) => {
-                if slab.len() != stride * lanes {
-                    return Err(GymError::Malformed(format!(
-                        "part {} slab is {} bytes, {lanes} lanes of {stride} expected",
-                        part.spec.path,
-                        slab.len()
-                    )));
-                }
                 for (source, offset) in part.sources.iter().zip(offsets) {
                     let lb = side.leaves[source.leaf].lane_bytes.unwrap_or(0);
                     let buf = scratch[source.leaf].get_or_insert_with(|| vec![0_u8; lb * lanes]);

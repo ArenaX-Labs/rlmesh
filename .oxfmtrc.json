@@ -6,10 +6,10 @@
     ".zed/**",
     "target/**",
     "**/dist/**",
+    "javascript/src/managed/gen/**",
     "**/*.proto",
     "site/*",
-    "**/tests/api_surface/snapshots/**",
-    "**/tests/fixtures/runtime/2026.12/**",
-    "crates/rlmesh-cli/tests/fixtures/eyeball-rig.toml"
+    "python/surface/**",
+    "**/tests/fixtures/runtime/2026.12/**"
   ]
 }

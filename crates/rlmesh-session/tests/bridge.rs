@@ -13,9 +13,11 @@ use rlmesh_session::crypto::StaticKeypair;
 use rlmesh_session::crypto::sealed::unverified_body;
 use rlmesh_session::edge::{EdgeConfig, Robot};
 use rlmesh_session::gateway::security::{Origins, Policy, SUBPROTOCOL, TOKEN_PREFIX};
-use rlmesh_session::gateway::{AppState, Gateway, frame, router};
+use rlmesh_session::gateway::{
+    AppState, BrowserToken, Gateway, frame, new_token, router, token_hash,
+};
 use rlmesh_session::host::OsRng;
-use rlmesh_session::pairing::{BrowserToken, Paired, new_token, token_hash};
+use rlmesh_session::pairing::Paired;
 use rlmesh_session::transport::{open_local_listener, payload_bytes};
 use rlmesh_session::wire::codec;
 use rlmesh_session::wire::{

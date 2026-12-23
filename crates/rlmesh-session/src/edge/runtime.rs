@@ -50,7 +50,10 @@ struct Stall {
 }
 
 impl Stall {
-    fn listening(&mut self, now_ns: i64, hold_max_ns: i64) -> bool {
+    fn listening(&mut self, wall: bool, now_ns: i64, hold_max_ns: i64) -> bool {
+        if !wall {
+            return false;
+        }
         let gap = self.last_ns.map_or(0, |last| now_ns.saturating_sub(last));
         self.last_ns = Some(now_ns);
         match self.listening_until_ns {
@@ -164,7 +167,7 @@ impl Edge {
             report: participant.edge_report(),
             reporter: participant.safe_reporter(),
             latch: participant.estop_latch(),
-            latches_seen: AtomicU64::new(0),
+            latches_seen: AtomicU64::new(participant.estop_latch().latches()),
             on_accept,
             tick_ns: AtomicI64::new(0),
             stall: Mutex::default(),
@@ -215,27 +218,27 @@ impl Edge {
     /// to run. Call it at the embodiment's control rate; every timer runs on
     /// this edge's clock alone.
     pub fn tick(&self) -> EdgeTick {
-        let shared = &self.shared;
-        let now_ns = shared.clock.now_ns();
-        let wall = shared
-            .view
-            .with(|view| view.is_none_or(|v| v.clock_mode == ClockMode::Wall));
-        let listening = wall && {
-            let hold_max_ns = shared.core().hold_max_ns();
-            shared
-                .stall
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .listening(now_ns, hold_max_ns)
-        };
-        self.run(now_ns, listening)
+        self.tick_at(self.shared.clock.now_ns())
     }
 
     /// [`Self::tick`] at an explicit edge time (session time in virtual
-    /// mode: the tick × `tick_ns`). The caller owns the clock, so a gap
-    /// between times is never taken for a stall.
+    /// mode: the tick × `tick_ns`). On the wall clock a gap between two
+    /// consecutive times longer than half of `hold_max` is taken for a stall
+    /// of the control loop, whether the process paused or the caller jumped
+    /// its time: the edge listens for one `hold_max` before it judges the
+    /// controller lost. In virtual mode there is no such guard.
     pub fn tick_at(&self, now_ns: i64) -> EdgeTick {
-        self.run(now_ns, false)
+        let shared = &self.shared;
+        let wall = shared
+            .view
+            .with(|view| view.is_none_or(|v| v.clock_mode == ClockMode::Wall));
+        let hold_max_ns = shared.core().hold_max_ns();
+        let listening = shared
+            .stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .listening(wall, now_ns, hold_max_ns);
+        self.run(now_ns, listening)
     }
 
     fn run(&self, now_ns: i64, listening: bool) -> EdgeTick {
@@ -280,6 +283,40 @@ impl Edge {
         tick
     }
 
+    /// Hands the group's motors to `next`, the edge that replaces this one: this one dispatches
+    /// nothing more, and `next`'s first tick is the safe behaviour if this one ever drove a
+    /// part. An e-stop this one is behind holds `next` too, though it was cleared and the host
+    /// never heard of it. `part_of` maps a part of this edge to the same part of `next`.
+    pub(super) fn hand_to(&self, next: &Edge, part_of: impl Fn(ChannelId) -> Option<ChannelId>) {
+        let (driven, stopped) = {
+            let mut core = self.shared.core();
+            (core.retire(), core.stopped())
+        };
+        if let Some(code) = stopped {
+            next.shared.core().stop(code);
+        }
+        if let Some(part) = driven.and_then(part_of) {
+            next.shared.core().owe_safe(part);
+        }
+    }
+
+    pub(super) fn standing(&self) -> Option<ChannelId> {
+        self.shared.core().standing()
+    }
+
+    /// Whether its next tick still has a safe behaviour to give.
+    pub(super) fn owes_safe(&self) -> bool {
+        self.shared.core().owes_safe()
+    }
+
+    /// The robot is closing: dispatches nothing more, and says which part it last drove and the
+    /// group's safe behaviour, if it drove any.
+    pub(super) fn retire(&self) -> Option<(ChannelId, Arc<str>)> {
+        let mut core = self.shared.core();
+        core.retire()
+            .map(|part| (part, core.safe_behavior().clone()))
+    }
+
     /// The robot finished a handover between group members (it switched its
     /// control mode and neutralised the old member's target): the group may
     /// dispatch again.
@@ -294,20 +331,44 @@ mod tests {
 
     const MS: i64 = 1_000_000;
 
+    const WALL: bool = true;
+    const HOLD_MAX: i64 = 100 * MS;
+
     #[test]
     fn a_stalled_loop_listens_for_one_hold_max_and_then_judges() {
         let hold_max = 100 * MS;
         let mut stall = Stall::default();
-        assert!(!stall.listening(0, hold_max));
-        assert!(!stall.listening(MS, hold_max));
-        assert!(!stall.listening(40 * MS, hold_max));
+        assert!(!stall.listening(WALL, 0, hold_max));
+        assert!(!stall.listening(WALL, MS, hold_max));
+        assert!(!stall.listening(WALL, 40 * MS, hold_max));
         let back = 400 * MS;
-        assert!(stall.listening(back, hold_max));
-        assert!(stall.listening(back + MS, hold_max));
-        assert!(stall.listening(back + 99 * MS, hold_max));
-        assert!(!stall.listening(back + 500 * MS, hold_max));
+        assert!(stall.listening(WALL, back, hold_max));
+        assert!(stall.listening(WALL, back + MS, hold_max));
+        assert!(stall.listening(WALL, back + 99 * MS, hold_max));
+        assert!(!stall.listening(WALL, back + 500 * MS, hold_max));
         let mut none = Stall::default();
-        assert!(!none.listening(0, 0));
-        assert!(!none.listening(400 * MS, 0));
+        assert!(!none.listening(WALL, 0, 0));
+        assert!(!none.listening(WALL, 400 * MS, 0));
+    }
+
+    #[test]
+    fn a_jump_in_the_callers_time_past_half_of_hold_max_listens_for_one_hold_max() {
+        let mut stall = Stall::default();
+        assert!(!stall.listening(WALL, 0, HOLD_MAX));
+        assert!(!stall.listening(WALL, HOLD_MAX / 2, HOLD_MAX));
+        let jump = HOLD_MAX / 2 + HOLD_MAX / 2 + 1;
+        assert!(stall.listening(WALL, jump, HOLD_MAX));
+        assert!(stall.listening(WALL, jump + HOLD_MAX - 1, HOLD_MAX));
+        assert!(!stall.listening(WALL, jump + HOLD_MAX, HOLD_MAX));
+        assert!(!stall.listening(WALL, jump + HOLD_MAX + MS, HOLD_MAX));
+    }
+
+    #[test]
+    fn the_virtual_clock_has_no_stall_guard() {
+        let mut stall = Stall::default();
+        for now in [0, 400 * MS, 10_000 * MS, 10_001 * MS] {
+            assert!(!stall.listening(!WALL, now, HOLD_MAX));
+        }
+        assert!(!stall.listening(WALL, 10_002 * MS, HOLD_MAX));
     }
 }

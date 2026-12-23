@@ -30,6 +30,58 @@ pub struct RunFrame<'a> {
     pub elapsed_s: f64,
 }
 
+/// What a hook asks of the run after [`RunHooks::on_episode_start`] or
+/// [`RunHooks::on_step`].
+///
+/// [`EndEpisode`](Flow::EndEpisode) ends the hook's episode at that point, truncated, with
+/// the reason in [`EpisodeResult::end_reason`], and the run goes on to its next episode.
+/// [`Stop`](Flow::Stop) ends every running episode the same way, starts no further one, and
+/// the run returns its finished episodes with the reason in [`RunResult::stop_reason`] and no
+/// error. On a vector env, `EndEpisode` ends only the lane the event belongs to; an env that
+/// resets its own lanes (autoreset) cannot end one, and the run fails instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Flow {
+    /// Carry on.
+    #[default]
+    Continue,
+    /// End this episode, truncated, with an optional reason.
+    EndEpisode(Option<String>),
+    /// End the run cleanly after the running episodes, with an optional reason.
+    Stop(Option<String>),
+}
+
+impl Flow {
+    /// The reason a result records for this flow when a hook asked for it.
+    pub(crate) fn hook_reason(self) -> Option<String> {
+        match self {
+            Flow::Continue => None,
+            Flow::EndEpisode(reason) => {
+                Some(reason.unwrap_or_else(|| "ended by a run hook".into()))
+            }
+            Flow::Stop(reason) => Some(reason.unwrap_or_else(|| "stopped by a run hook".into())),
+        }
+    }
+
+    /// The reason an `EndEpisode` or `Stop` carries, if any.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Flow::EndEpisode(reason) | Flow::Stop(reason) => reason.as_deref(),
+            Flow::Continue => None,
+        }
+    }
+
+    /// [`Flow::EndEpisode`] with `reason`.
+    pub fn end_episode(reason: impl Into<String>) -> Flow {
+        Flow::EndEpisode(Some(reason.into()))
+    }
+
+    /// [`Flow::Stop`] with `reason`.
+    pub fn stop(reason: impl Into<String>) -> Flow {
+        Flow::Stop(Some(reason.into()))
+    }
+}
+
 /// Observer callbacks for a run. Every default is a no-op; implement any
 /// subset.
 ///
@@ -37,7 +89,9 @@ pub struct RunFrame<'a> {
 /// sync rlmesh calls; under an `_async` twin they run inside its future, where a blocking
 /// rlmesh call fails with the `RuntimeError` class. A hook error aborts the run;
 /// [`on_run_end`](RunHooks::on_run_end) still fires exactly once with the completed episodes,
-/// and the run's own error wins over the hook's.
+/// and the run's own error wins over the hook's. To end an episode or the run without an
+/// error, return a [`Flow`] from [`on_episode_start`](RunHooks::on_episode_start) or
+/// [`on_step`](RunHooks::on_step).
 pub trait RunHooks: Send {
     /// Once per run, before the first episode, with the run's context.
     fn on_run_start(&mut self, context: Arc<dyn RunContext>) -> Result<()> {
@@ -45,16 +99,17 @@ pub trait RunHooks: Send {
         Ok(())
     }
 
-    /// After each episode's reset returns (`episode` is 0-based).
-    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<()> {
+    /// After each episode's reset returns (`episode` is 0-based). A [`Flow`] other than
+    /// `Continue` ends the episode before its first step.
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<Flow> {
         let _ = (episode, seed);
-        Ok(())
+        Ok(Flow::Continue)
     }
 
-    /// After each env step.
-    fn on_step(&mut self, event: &StepEvent) -> Result<()> {
+    /// After each env step. A [`Flow`] other than `Continue` ends the episode at this step.
+    fn on_step(&mut self, event: &StepEvent) -> Result<Flow> {
         let _ = event;
-        Ok(())
+        Ok(Flow::Continue)
     }
 
     /// With each completed episode's result.
@@ -92,9 +147,30 @@ pub trait RunHooks: Send {
         Ok(None)
     }
 
+    /// What a language binding's hook asked from a callback that returns no [`Flow`] (a
+    /// transform, `on_run_start` or `on_episode_end`) since the last call, taken.
+    #[doc(hidden)]
+    fn take_flow(&mut self) -> Flow {
+        Flow::Continue
+    }
+
     #[doc(hidden)]
     fn artifacts(&mut self) -> Option<crate::recorder::artifacts::ArtifactTap> {
         None
+    }
+
+    /// The hook's name when it transforms actions ([`Self::transform_action`]); a binding's
+    /// hook object says so for the hook it wraps.
+    #[doc(hidden)]
+    fn transforms_actions(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether the hook reads anything of the run or may end an episode: a binding's hook
+    /// object that wraps no hook and no viewer does neither.
+    #[doc(hidden)]
+    fn observes(&self) -> bool {
+        true
     }
 }
 
@@ -139,17 +215,19 @@ impl LibraryContext {
     ) {
         *self.presentation.lock().unwrap_or_else(|e| e.into_inner()) = observer;
     }
-    pub(crate) fn frame(&self, frame: &RunFrame<'_>) -> Result<()> {
-        match &mut *self.presentation.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(observer) => observer.on_frame(frame),
-            None => Ok(()),
-        }
+    /// Calls the observer with the lock released: it may run a user's code.
+    fn present<R: Default>(
+        &self,
+        call: impl FnOnce(&mut dyn crate::binding::model::Presentation) -> Result<R>,
+    ) -> Result<R> {
+        crate::lock::lend(&self.presentation, |observer| call(&mut **observer))
+            .unwrap_or_else(|| Ok(R::default()))
     }
-    pub(crate) fn directive(&self) -> Result<super::runtime::RunDirective> {
-        match &mut *self.presentation.lock().unwrap_or_else(|e| e.into_inner()) {
-            Some(observer) => observer.directive(),
-            None => Ok(super::runtime::RunDirective::Continue),
-        }
+    pub(crate) fn frame(&self, frame: &RunFrame<'_>) -> Result<()> {
+        self.present(|observer| observer.on_frame(frame))
+    }
+    pub(crate) fn directive(&self) -> Result<Flow> {
+        self.present(|observer| observer.directive())
     }
 
     pub(crate) fn connect(&self, contract: EnvContract) {

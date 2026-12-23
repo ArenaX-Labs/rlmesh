@@ -20,7 +20,7 @@ use crate::wire::{
 };
 use crate::{HealthSubscription, Participant, SampleSubscriber, SessionError, SubscribeOptions};
 use bytes::Bytes;
-use rlmesh_session_core::crypto::sealed::unverified_body;
+use rlmesh_protocol::crypto::sealed::unverified_body;
 use tracing::{debug, warn};
 
 #[derive(Debug)]
@@ -179,7 +179,8 @@ impl Recorder {
     /// (an observer): segments of [`Rolling::segment`] under
     /// `{dir}/rolling/{session}/`, each opening with the newest authority
     /// snapshot so it replays on its own. The oldest segments of every session go
-    /// when the budgets are exceeded. Below the free-space floor it stops writing
+    /// when the budgets are exceeded. Below the free-space floor, or when a segment
+    /// cannot be written, it stops writing
     /// (counted in [`RecordStats::paused_drops`]), reports itself degraded in its
     /// heartbeats and retries every segment period.
     pub async fn start_rolling(
@@ -192,11 +193,12 @@ impl Recorder {
             path: dir.clone(),
             source,
         })?;
+        let reporter = participant.clone();
         let sink = RollingSink {
             rolling,
             dir,
             session,
-            participant: participant.clone(),
+            report: Box::new(move |health| reporter.set_health(health)),
             current: None,
             retry_at: i64::MIN,
             authority: None,
@@ -535,6 +537,8 @@ async fn watch_parts(
                         .callback(move |sample| {
                             let log_time = stamp.now();
                             // TODO: record verified chunks when the host
+                            // relays what its edges accepted (the heartbeat
+                            // relay above would carry it).
                             let data = payload_bytes(sample.payload());
                             if let Some(body) = unverified_body(&data) {
                                 on_chunk(&tx, &stamp, &topic, log_time, data.slice(body));
@@ -704,4 +708,119 @@ fn robot_metadata(snapshot: &AuthoritySnapshot) -> Metadata {
 
 pub(super) fn ns(t: i64) -> u64 {
     u64::try_from(t).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{Lease, LeaseToken, PriorityClass};
+
+    fn lease(holder: &str, priority: PriorityClass) -> Lease {
+        Lease {
+            channel: ChannelId(1),
+            holder: ParticipantId::new(holder).expect("id"),
+            priority,
+            token: LeaseToken(1),
+            ttl_ns: 1,
+            granted_ns: 0,
+            expires_ns: 1,
+            binding: Fingerprint::from(1),
+            key_id: 0,
+        }
+    }
+
+    #[test]
+    fn an_estop_a_safe_entry_or_a_preemption_cuts_an_incident() {
+        let base = {
+            let mut view = crate::authority::Authority::new(
+                crate::wire::SessionId::new(),
+                crate::authority::AuthorityConfig::default(),
+            )
+            .snapshot(Vec::new(), 0);
+            view.mode = Mode::Active;
+            view.leases = vec![lease("model", PriorityClass::Model)];
+            view
+        };
+        let with = |change: fn(&mut AuthoritySnapshot)| {
+            let mut view = base.clone();
+            change(&mut view);
+            view
+        };
+        let cases = [
+            ("nothing", base.clone(), base.clone(), None),
+            (
+                "latched",
+                base.clone(),
+                with(|v| v.estop_latched = true),
+                Some("estop"),
+            ),
+            (
+                "estop",
+                base.clone(),
+                with(|v| v.mode = Mode::Estop),
+                Some("estop"),
+            ),
+            (
+                "safe",
+                base.clone(),
+                with(|v| v.mode = Mode::Safe),
+                Some("safe"),
+            ),
+            (
+                "still safe",
+                with(|v| v.mode = Mode::Safe),
+                with(|v| v.mode = Mode::Safe),
+                None,
+            ),
+            (
+                "preempted",
+                base.clone(),
+                with(|v| v.leases = vec![lease("operator", PriorityClass::Operator)]),
+                Some("preempted"),
+            ),
+            (
+                "taken by a lower class",
+                base.clone(),
+                with(|v| v.leases = vec![lease("script", PriorityClass::Scripted)]),
+                None,
+            ),
+            (
+                "renewed",
+                base.clone(),
+                with(|v| v.leases = vec![lease("model", PriorityClass::Operator)]),
+                None,
+            ),
+        ];
+        for (case, previous, now, label) in cases {
+            assert_eq!(incident(&previous, &now), label, "{case}");
+        }
+    }
+    #[test]
+    fn the_writer_queue_takes_messages_up_to_its_byte_budget_and_counts_the_rest() {
+        let (tx, rx) = mpsc::channel();
+        let tx = Tx {
+            tx,
+            queued: Arc::new(AtomicUsize::new(QUEUE_BYTES - 10)),
+            dropped: Arc::default(),
+        };
+        let topic = Arc::new(Topic {
+            key: TopicKey::Authority,
+            name: "/authority".into(),
+            schema: schema::AUTHORITY_STATE,
+            metadata: BTreeMap::new(),
+        });
+        let message = |len| Entry::Message {
+            topic: topic.clone(),
+            log_time: 0,
+            publish_time: 0,
+            sequence: 0,
+            data: vec![0; len],
+        };
+        for len in [10, 1] {
+            tx.send(message(len)).expect("sent");
+        }
+        assert_eq!(rx.try_iter().count(), 1);
+        assert_eq!(tx.queued.load(Ordering::Relaxed), QUEUE_BYTES);
+        assert_eq!(tx.dropped.load(Ordering::Relaxed), 1);
+    }
 }

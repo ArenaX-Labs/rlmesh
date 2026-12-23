@@ -8,6 +8,7 @@ use rlmesh::lockstep::{ConnectOptions, GymError, LockstepHandler, Request};
 use rlmesh_session::spec::ControllerSpec;
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::wire::{DType, LockstepReply, PartSpec};
+use tokio::sync::Semaphore;
 
 const UR10E: &str = r#"{
     "arm": {"kind": "joints", "count": 6, "fields": ["pos", "vel"], "hz": 100,
@@ -38,8 +39,13 @@ fn floats(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+/// The seed whose reset the arm fails.
+const REFUSED_SEED: u64 = 13;
+
 struct Arm {
     parts: Vec<PartSpec>,
+    /// One permit per step it may run.
+    steps: Arc<Semaphore>,
     state: Mutex<([f32; 6], u64, Vec<f32>)>,
 }
 
@@ -64,8 +70,16 @@ impl Arm {
 #[async_trait]
 impl LockstepHandler for Arm {
     async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
+        if matches!(request, Request::Step(_)) {
+            self.steps.acquire().await.unwrap().forget();
+        }
         let mut state = self.state.lock().unwrap();
         match request {
+            Request::Reset(reset) if reset.seeds == [REFUSED_SEED] => Err(GymError::env(
+                rlmesh::ErrorCode::Unsupported,
+                "no such start",
+                true,
+            )),
             Request::Reset(reset) => {
                 *state = ([0.0; 6], 0, vec![0.0; 6]);
                 Ok(self.frame(&state.0, 0, &state.2)?.reply(reset.epoch, 0))
@@ -89,6 +103,10 @@ impl LockstepHandler for Arm {
 }
 
 async fn serve() -> (String, tokio_util::sync::CancellationToken) {
+    serve_gated(Arc::new(Semaphore::new(Semaphore::MAX_PERMITS))).await
+}
+
+async fn serve_gated(steps: Arc<Semaphore>) -> (String, tokio_util::sync::CancellationToken) {
     let binding = rlmesh::lockstep::bind(":0/ur10e").await.unwrap();
     let address = binding.address();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -96,9 +114,10 @@ async fn serve() -> (String, tokio_util::sync::CancellationToken) {
         UR10E,
         rlmesh::lockstep::ServeOptions::default(),
         cancel.clone(),
-        |declared| {
+        move |declared| {
             Ok(Arc::new(Arm {
                 parts: declared.parts,
+                steps,
                 state: Mutex::new(([0.0; 6], 0, vec![0.0; 6])),
             }) as Arc<dyn LockstepHandler>)
         },
@@ -221,6 +240,92 @@ async fn through_a_controller_one_view_step_plays_the_whole_chunk() {
     assert_eq!(last.steps, 2);
     assert!(last.truncated);
     cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_env_driving_a_robot_counts_the_step_that_ends_its_episode() {
+    let (address, cancel) = serve().await;
+    let mut remote =
+        rlmesh::RemoteEnv::new_async(rlmesh::RemoteEnvOptions::default().address(&address))
+            .await
+            .unwrap();
+    remote.reset_async(None, None).await.unwrap();
+    let mut counted = Vec::new();
+    for _ in 0..10 {
+        let (_, _, _, truncated, info) = remote.step_async(arm_action()).await.unwrap();
+        counted.push((truncated, info.get("completed_episodes").cloned()));
+    }
+    assert_eq!(
+        counted[8..],
+        [
+            (false, Some(rlmesh::Value::Int(0))),
+            (true, Some(rlmesh::Value::Int(1))),
+        ]
+    );
+    drop(remote);
+    cancel.cancel();
+}
+
+fn arm_action() -> rlmesh::Value {
+    let mut action = rlmesh::Metadata::new();
+    action.insert(
+        "arm",
+        rlmesh::Tensor::new(&f32s(&[1.0; 6]), &[6], rlmesh::DType::Float32).unwrap(),
+    );
+    rlmesh::Value::Dict(action)
+}
+
+/// A reset may move a robot, so a client that attaches while it runs steps on from where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_env_attached_to_a_running_robot_steps_on_without_a_reset() {
+    let (address, cancel) = serve().await;
+    for at in 1..=3_i64 {
+        let options = rlmesh::RemoteEnvOptions::default().address(&address);
+        let mut remote = rlmesh::RemoteEnv::new_async(options).await.unwrap();
+        let (_, _, _, _, info) = remote.step_async(arm_action()).await.unwrap();
+        assert_eq!(info.get("t"), Some(&rlmesh::Value::Int(at)));
+        remote.close_async().await.unwrap();
+    }
+    cancel.cancel();
+}
+
+/// A served env starts nowhere, so its first step needs a reset. A robot is already somewhere, and
+/// a reset may move it: it needs one only once this client no longer knows where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_robot_needs_a_reset_only_after_one_that_failed_or_a_step_that_may_have_run() {
+    let steps = Arc::new(Semaphore::new(1));
+    let (address, cancel) = serve_gated(steps.clone()).await;
+    let options = rlmesh::RemoteEnvOptions::default()
+        .address(&address)
+        .request_timeout(std::time::Duration::from_secs(1));
+    let mut remote = rlmesh::RemoteEnv::new_async(options).await.unwrap();
+    remote.step_async(arm_action()).await.unwrap();
+
+    let failed = remote.reset_async(Some(REFUSED_SEED as i64), None).await;
+    let failed = failed.unwrap_err().to_string();
+    assert!(failed.contains("no such start"), "{failed}");
+    steps.add_permits(1);
+    steps_only_after_a_reset(&mut remote).await;
+
+    let lost = remote.step_async(arm_action()).await.unwrap_err();
+    assert_eq!(lost.class(), rlmesh::ErrorClass::TimeoutError, "{lost}");
+    steps.add_permits(8);
+    steps_only_after_a_reset(&mut remote).await;
+    cancel.cancel();
+}
+
+async fn steps_only_after_a_reset(remote: &mut rlmesh::RemoteEnv) {
+    for _ in 0..2 {
+        let refused = remote.step_async(arm_action()).await.unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("needs a reset before it can step"),
+            "{refused}"
+        );
+    }
+    remote.reset_async(None, None).await.unwrap();
+    remote.step_async(arm_action()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

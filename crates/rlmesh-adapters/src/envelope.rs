@@ -311,6 +311,39 @@ mod tests {
     }
 
     #[test]
+    fn generated_at_follows_the_rfc_3339_date_time_grammar() {
+        let fraction = |digits: usize| format!("2026-06-28T19:30:00.{}Z", "1".repeat(digits));
+        let (longest, too_long) = (fraction(43), fraction(44));
+        assert_eq!((longest.len(), too_long.len()), (64, 65));
+        for (ts, accepted) in [
+            ("1985-04-12T23:20:50.52Z", true),
+            ("1996-12-19T16:39:57-08:00", true),
+            ("1990-12-31T23:59:60Z", true),
+            ("1937-01-01T12:00:27.87+00:20", true),
+            ("2026-06-28T19:30:00-00:00", true),
+            (longest.as_str(), true),
+            (too_long.as_str(), false),
+            ("2026/06/28T19:30:00Z", false),
+            ("2026-06-28T19:30.00Z", false),
+            ("2026-06-28T19:30Z", false),
+            ("26-06-28T19:30:00Z", false),
+            ("2026-0x-28T19:30:00Z", false),
+            ("2026-06-x8T19:30:00Z", false),
+            ("2026-06-28T19:3x:00Z", false),
+            ("2026-06-28T19:30:00.123", false),
+            ("2026-06-28T19:30:00+01:x0", false),
+            ("2026-06-28T19:30:00+01-00", false),
+            ("2026-06-28T19:30:00+x1:00", false),
+            ("2026-06-28T19:30:00+0100", false),
+            ("2026-06-28T19:30:00+01:00:00", false),
+            ("2026-06-28T19:30:00Zjunk", false),
+        ] {
+            let built = build_describe_envelope("env", "{}", Some(ts));
+            assert_eq!(built.is_ok(), accepted, "{ts}: {built:?}");
+        }
+    }
+
+    #[test]
     fn rejects_unknown_kind() {
         let err = build_describe_envelope("widget", "{}", None).unwrap_err();
         assert!(matches!(err, EnvelopeError::UnknownKind(k) if k == "widget"));
@@ -324,21 +357,23 @@ mod tests {
 
     #[test]
     fn enforces_env_vs_model_invariant() {
-        let err = build_describe_envelope("env", r#"{"model_spec":{"x":1}}"#, None).unwrap_err();
-        assert!(matches!(
-            err,
-            EnvelopeError::KindMismatch {
-                kind: Kind::Env,
-                field: "model_spec"
-            }
-        ));
-        assert!(matches!(
-            build_describe_envelope("model", r#"{"env_spec":{}}"#, None).unwrap_err(),
-            EnvelopeError::KindMismatch {
-                kind: Kind::Model,
-                field: "env_spec"
-            }
-        ));
+        for (kind, wrong) in [
+            (Kind::Env, "model_spec"),
+            (Kind::Env, "corners"),
+            (Kind::Env, "native_chunk"),
+            (Kind::Env, "execution_horizon"),
+            (Kind::Model, "env_spec"),
+            (Kind::Model, "env_tags"),
+            (Kind::Model, "env_contracts"),
+        ] {
+            let name = if kind == Kind::Env { "env" } else { "model" };
+            let pieces = format!(r#"{{"{wrong}": {{"x": 1}}}}"#);
+            let err = build_describe_envelope(name, &pieces, None).unwrap_err();
+            assert!(
+                matches!(err, EnvelopeError::KindMismatch { kind: k, field } if k == kind && field == wrong),
+                "{name} {wrong}: {err:?}"
+            );
+        }
     }
 
     #[test]
@@ -408,11 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_pieces() {
-        let big = format!(r#"{{"params":"{}"}}"#, "x".repeat(MAX_PIECES_BYTES));
+    fn pieces_up_to_the_limit_build_and_one_byte_more_is_refused() {
+        let pieces = |len: usize| format!(r#"{{"params":"{}"}}"#, "x".repeat(len - 13));
+        assert!(build_describe_envelope("env", &pieces(MAX_PIECES_BYTES), None).is_ok());
         assert!(matches!(
-            build_describe_envelope("env", &big, None).unwrap_err(),
-            EnvelopeError::TooLarge(_)
+            build_describe_envelope("env", &pieces(MAX_PIECES_BYTES + 1), None).unwrap_err(),
+            EnvelopeError::TooLarge(len) if len == MAX_PIECES_BYTES + 1
         ));
     }
 }

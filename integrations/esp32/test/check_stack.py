@@ -19,13 +19,12 @@ JOIN_BUDGET = 4096
 FRAME_BUDGET = 1024
 
 TASKS = (
-    ("verify_task", "rlmesh_zenoh_verify_stack"),
     ("tx_task", "rlmesh_zenoh_tx_stack"),
     ("rx_task", "rlmesh_zenoh_rx_stack"),
 )
 
 ROOT = "loopTask(void*)"
-JOIN = "rlmesh::Robot::start(rlmesh_device_robot_config_t const&)"
+JOIN = "rlmesh::Robot::start("
 ABI_PREFIX = "rlmesh_device_"
 STACK_SIZE = "getArduinoLoopTaskStackSize()"
 
@@ -231,7 +230,11 @@ def check(functions: dict[int, Function], elf: Path) -> list[str]:
     if total > LOOP_BUDGET:
         show(functions, root)
         problems.append(f"the deepest call takes {total} bytes, over its {LOOP_BUDGET}")
-    join = by_name.get(JOIN)
+    join = next((f for name, f in by_name.items() if name.startswith(JOIN)), None)
+    if join is None and any(
+        name.startswith("rlmesh::Robot::poll(") for name in by_name
+    ):
+        problems.append(f"no {JOIN}...) in {elf}: its stack is not checked")
     if join is not None:
         total, _ = deepest(functions, join.address)
         print(f"{elf.name}: Robot::start down {total} bytes")

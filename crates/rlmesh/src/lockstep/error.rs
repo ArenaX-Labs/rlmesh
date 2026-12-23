@@ -36,6 +36,9 @@ pub enum GymError {
     /// The link is gone.
     #[error("the lockstep link is closed: {0}")]
     Closed(String),
+    /// The env's server was told to stop, so the call never reached the env.
+    #[error("the env stopped serving")]
+    Stopped,
     /// A bad address or configuration.
     #[error("{0}")]
     Config(String),
@@ -68,12 +71,14 @@ impl GymError {
             Self::Env(error) => error.clone(),
             Self::Refused(message) => failure(ErrorCode::NotReady, message.clone()),
             Self::Malformed(message) => failure(ErrorCode::InvalidAction, message.clone()),
+            Self::Stopped => failure(ErrorCode::Closed, self.to_string()),
             other => failure(ErrorCode::Internal, other.to_string()),
         }
     }
 
     /// Whether the env stays usable after this failure: its own
-    /// recoverable flag, or a reply that did not come in time. What the
+    /// recoverable flag, or a reply that did not come in time. See
+    /// [`is_transient`](Self::is_transient) for whether to retry a call.
     pub fn is_recoverable(&self) -> bool {
         match self {
             Self::Env(error) => error.is_recoverable,
@@ -94,7 +99,7 @@ impl GymError {
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Env(error) => error.is_recoverable,
-            Self::Timeout(_) | Self::Closed(_) | Self::Unreachable(_) => true,
+            Self::Timeout(_) | Self::Closed(_) | Self::Stopped | Self::Unreachable(_) => true,
             Self::Session(error) => session_transient(error),
             Self::Map(_)
             | Self::Malformed(_)
@@ -112,6 +117,7 @@ fn session_transient(error: &SessionError) -> bool {
         SessionError::Zenoh(_)
         | SessionError::NoReply(_)
         | SessionError::Pending { .. }
+        | SessionError::Ended(_)
         | SessionError::Timeout(..)
         | SessionError::Io(_)
         | SessionError::Closed => true,
@@ -122,7 +128,6 @@ fn session_transient(error: &SessionError) -> bool {
                 | CtlStatus::InvalidTransition
                 | CtlStatus::LeaseBusy
                 | CtlStatus::GroupBusy
-                | CtlStatus::RobotBusy
                 | CtlStatus::NotReady
                 | CtlStatus::NotPresent
         ),
@@ -158,12 +163,16 @@ pub fn failure_to_json(failure: &EnvironmentError) -> Vec<u8> {
 }
 
 /// The inverse of [`failure_to_json`]; `None` for anything else (a
-/// transport-level error reply).
+/// transport-level error reply). A code this build does not know, a later
+/// one's, reads as [`ErrorCode::Internal`]; the rest of the failure is kept.
 pub fn failure_from_json(bytes: &[u8]) -> Option<EnvironmentError> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let code = value.get("code")?.as_str()?;
     Some(EnvironmentError {
-        code: CODES.into_iter().find(|c| c.as_str() == code)?,
+        code: CODES
+            .into_iter()
+            .find(|c| c.as_str() == code)
+            .unwrap_or(ErrorCode::Internal),
         message: value.get("message")?.as_str()?.to_string(),
         is_recoverable: value.get("recoverable")?.as_bool()?,
         class: value
