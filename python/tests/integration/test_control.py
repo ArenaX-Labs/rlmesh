@@ -1048,7 +1048,8 @@ def test_a_signal_still_stops_a_loop_beside_which_something_else_ended(
     program: Callable[..., Program], first: str
 ) -> None:
     run = (
-        f"loop = threading.Thread(target=main); loop.start()\n{first}\n"
+        "loop = threading.Thread(target=main); loop.start()\n"
+        f"while not turns: time.sleep(0.01)\n{first}\n"
         "say('it ended', signal.getsignal(signal.SIGTERM)); loop.join()"
     )
     cart = program("say('here'); turns = -10**9", setup=IN_A_SECOND_THREAD, run=run)
