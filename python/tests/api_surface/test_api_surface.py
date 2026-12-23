@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-def test_root_namespace_is_small() -> None:
+def test_the_root_lacks_names_that_are_gone_or_live_elsewhere() -> None:
     import rlmesh
 
     for name in (
