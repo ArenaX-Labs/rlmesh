@@ -105,24 +105,6 @@ impl TextTag {
     }
 }
 
-impl Default for Field {
-    fn default() -> Self {
-        Self {
-            role: None,
-            dim: 0,
-            encoding: None,
-            range: None,
-            frame: None,
-            provenance: None,
-            part: None,
-            labels: None,
-            polarity: None,
-            unit: None,
-            unknown: BTreeMap::new(),
-        }
-    }
-}
-
 impl Field {
     pub fn new(role: impl Into<String>, dim: u32) -> Self {
         Self {
@@ -211,7 +193,7 @@ impl TryFrom<FieldWire> for Field {
 }
 
 /// One slice of a [`SplitLayout`], placed by the widths before it. Without a role it is a skip.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "FieldWire")]
 pub struct Field {
     #[serde(default)]
