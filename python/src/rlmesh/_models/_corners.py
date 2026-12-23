@@ -18,12 +18,7 @@ Corner = Callable[..., object]
 
 
 class Split:
-    """A corner split into a preprocess stage and a forward.
-
-    Called whole it is ``forward(preprocess(observation), *rest)``; the native
-    runtime instead calls the two halves apart, so ``preprocess`` runs outside the
-    model's lock while another batch is in its forward.
-    """
+    """A corner whose ``preprocess`` runs outside the model's lock, while another batch is in its forward."""
 
     __slots__ = ("forward", "preprocess")
 
@@ -40,14 +35,7 @@ def _forward_of(fn: Corner) -> Corner:
 
 
 def accepts_context(fn: Corner, base_arity: int) -> bool:
-    """Whether ``fn``'s ``base_arity``-th positional parameter is a trailing ``context``.
-
-    E.g. ``predict(obs)`` has base_arity 1, ``predict_chunk(obs, horizon)`` has
-    base_arity 2 -- both may additionally accept a trailing context, but only
-    when that extra parameter is actually named ``context``: an unrelated extra
-    optional positional must NOT be mistaken for it. A genuinely variadic
-    ``*args`` is assumed to accept anything, including a context.
-    """
+    """Whether ``fn`` takes a trailing ``context``; by name, so another optional parameter is not taken for it."""
     try:
         params = list(inspect.signature(_forward_of(fn)).parameters.values())
     except (TypeError, ValueError):
@@ -67,16 +55,7 @@ def _with_episode_state(  # pyright: ignore[reportUnusedFunction]
     arity: Literal[1, 2],
     batched: bool,
 ) -> Corner | None:
-    """Enrich a corner's raw episode context from the model's episode store.
-
-    The engine hands each corner the raw ``{"episode_id", "episode_seed"}`` it
-    knows -- one dict for a per-lane corner, one per row for a batched one. This
-    turns each into the full :class:`~rlmesh.types.PredictContext`
-    (``predict_index`` / ``predict_seed`` / ``state``), which is the only place
-    per-episode bookkeeping lives. A corner that never declared a ``context``
-    parameter is returned untouched, so a model that never asked pays nothing --
-    not even a store entry.
-    """
+    """A corner that declares no ``context`` comes back as it is and costs no store entry."""
     if fn is None or not accepts_context(fn, arity):
         return fn
     corner = fn
@@ -125,16 +104,7 @@ def _refusing_coroutines(predict: Corner, owner: str) -> Corner:  # pyright: ign
 def _debatch(
     bridge: ValueBridge, batched_fn: Corner, *, arity: Literal[1, 2]
 ) -> Corner:
-    """Single-lane corner from a batched one: run a batch of one and unwrap.
-
-    Wraps the lone observation into a 1-lane batch (``tree_stack``), calls the
-    batched corner, and peels lane 0 back off (``tree_unstack``). ``arity`` is
-    the derived corner's own fixed positional arity -- 1 turns ``predict_batch``
-    into ``predict(observation)``, 2 turns ``predict_chunk_batch`` into
-    ``predict_chunk(observation, horizon)``. A batched corner's context is a
-    LIST (one per row), so the single lane's own context is handed down as a
-    one-element list -- the batch of one it is being run as.
-    """
+    """A single-lane corner from a batched one; the lane's context goes down as a list of one."""
     takes_context = accepts_context(batched_fn, arity)
     if isinstance(batched_fn, Split):
         return _debatch_split(
@@ -171,7 +141,6 @@ def _debatch(
 def _debatch_split(
     bridge: ValueBridge, batched: Split, *, arity: Literal[1, 2], takes_context: bool
 ) -> Split:
-    """:func:`_debatch` of a split corner: the batch of one is built before its preprocess."""
     preprocess_batch = batched.preprocess
     forward = batched.forward
 
@@ -204,14 +173,7 @@ def _debatch_split(
 
 
 def _first_frame(chunk: object) -> object:
-    """The first action of a single chunk, matching the engine's ``split_chunk``.
-
-    A ``Mapping`` (Dict-space action) carries the chunk axis INSIDE each leaf, so
-    recurse per value; a ``list`` is itself the frame axis; an array's
-    leading axis is the frame axis; a tuple, a scalar or text is a single-frame
-    chunk and stands as its own action. Keeps local de-chunking byte-consistent
-    with the served path (``stateful.rs::split_chunk``).
-    """
+    """The first action of a chunk, by the rule of the engine's ``split_chunk``."""
     if isinstance(chunk, Mapping):
         items = cast("Mapping[Any, Any]", chunk)
         return {k: _first_frame(v) for k, v in items.items()}
@@ -254,18 +216,7 @@ def _chunk_len(chunk: object, *, batched: bool) -> int | None:
 def _dechunk(
     chunk_fn: Corner, *, batched: bool, native_chunk: Callable[[], int | None]
 ) -> Corner:
-    """Single-action corner from a chunk one: run horizon 1 and take the first action.
-
-    Single: take the first frame (``_first_frame``, ``split_chunk`` semantics).
-    Batched: the chunk leaves are ``[B, horizon, ...]``, so take frame 0 past the
-    batch axis (``leaf[:, 0]``), leaving non-array leaves (text) untouched. The
-    derived corner's own arity is always 1 (``observation`` [, ``context``]);
-    ``chunk_fn`` is the normalized ``(observation, horizon)`` contract, and a
-    trailing context (see :func:`accepts_context`) only reaches it when its
-    own signature asks for one -- most catalog models author only
-    ``predict_chunk``, so this is the path their un-chunked ``predict()``
-    actually runs through.
-    """
+    """A single-action corner from a chunk one: ask for one action and take the first."""
     takes_context = accepts_context(chunk_fn, 2)
     if isinstance(chunk_fn, Split):
         return Split(
@@ -302,17 +253,7 @@ def _dechunk(
 
 
 def _horizon_mode(fn: Corner) -> Literal["positional", "keyword"] | None:
-    """How a chunk corner declared it receives the execution horizon, if at all.
-
-    A policy returns its *native* chunk and usually ignores the horizon -- its length
-    is fixed by the trained weights. An autoregressive decoder that can stop early
-    declares an optional parameter (``execution_horizon``), either as a second
-    positional parameter (``"positional"``) or keyword-only (``"keyword"``);
-    detecting that once here keeps the common corner a clean ``predict_chunk(obs)``
-    while the rare one is handed how many actions the runtime will execute.
-    ``None`` means the corner takes no horizon. A trailing ``context`` parameter
-    is never the horizon (see :func:`accepts_context`), so it does not count.
-    """
+    """How a chunk corner takes the execution horizon; ``None`` when it takes none. ``context`` never is it."""
     try:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
@@ -329,15 +270,7 @@ def _horizon_mode(fn: Corner) -> Literal["positional", "keyword"] | None:
 
 
 def _normalize_chunk(fn: Corner | None) -> Corner | None:  # pyright: ignore[reportUnusedFunction]
-    """Adapt a chunk corner to the internal ``(obs, horizon)`` contract.
-
-    Every internal caller -- :func:`_synthesize_corners`, :func:`_dechunk`, the native
-    neutral wrappers -- passes ``(obs, horizon)`` positionally. A
-    corner that didn't ask for the horizon is wrapped to swallow it, and one that
-    declared a keyword-only ``execution_horizon`` is called by keyword, so the rest
-    of the pipeline is uniform and the author writes whichever signature their
-    model needs.
-    """
+    """A chunk corner as ``(observation, horizon)``, whichever signature its author wrote."""
     if fn is None:
         return None
     mode = _horizon_mode(fn)
@@ -375,20 +308,9 @@ def _synthesize_corners(  # pyright: ignore[reportUnusedFunction]
     predict_chunk_batch: Corner | None,
     native_chunk: Callable[[], int | None] = lambda: None,
 ) -> tuple[Corner | None, Corner | None, Corner | None, Corner | None]:
-    """Fill missing predict corners by deriving downward from the most general one.
+    """Derive the missing corners from the more general ones; a chunk corner is never made up.
 
-    The corners form a 2x2 lattice over a batch axis and a chunk axis. A less
-    general corner always derives from a more general one: *debatch* drops the
-    batch axis, *de-chunk* (horizon 1, take the first action) drops the chunk axis.
-    Going *up* the chunk axis is impossible -- chunking is a model capability, not
-    glue -- and going up the batch axis is left to the engine's per-lane loop. So a
-    model that defines ``predict_chunk_batch`` gets all four for free, and
-    ``predict()`` is available unless only a chunk corner exists on the raw Value
-    bridge (de-chunk needs array leaves; surfaced as a clear error by the caller).
-
-    The ambiguous ``predict`` (derivable from either ``predict_batch`` or
-    ``predict_chunk``) prefers the un-chunked ``predict_batch`` so a single-step
-    call stays un-chunked instead of paying for a chunk decode it would discard.
+    ``predict`` comes from ``predict_batch`` before ``predict_chunk``, whose other actions it would discard.
     """
     p, pc, pb, pcb = predict, predict_chunk, predict_batch, predict_chunk_batch
     can_dechunk = bridge.name != identity_bridge.name

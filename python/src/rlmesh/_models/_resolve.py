@@ -1,9 +1,3 @@
-"""Adapter resolution from an env contract and a model spec.
-
-``resolve_adapter`` is the shared core the served path uses (resolved once
-per route at ``ResolveAdapter``).
-"""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -20,21 +14,9 @@ __all__ = ["resolve_adapter"]
 def resolve_adapter(
     spec: object | None, contract: EnvContract | None, trust_entrypoints: bool
 ) -> Adapter | None:
-    """Resolve the adapter from a model ``spec`` and an env contract.
+    """``None`` for a model that takes the env's observations as they are.
 
-    On the serve path a model receives the
-    env contract once per route (the ``ResolveAdapter`` RPC), so it resolves the
-    adapter there rather than at connect. Returns ``None`` for a ``NO_ADAPTER`` or
-    spec-less model on an untagged env (no transform). Raises on a spec/env
-    mismatch, a non-:class:`~rlmesh.adapters.ModelSpec` spec, or a tagged env paired
-    with ``spec=None`` -- so route configuration fails loudly instead of predicting
-    wrongly.
-
-    Frame-stacking state is episode-keyed in the native serving engine, so a
-    stateful (frame-stacking) adapter serves correctly against a vectorized route.
-    (Model-*internal* state, which the
-    engine cannot key by episode, is gated to single-lane by a registration-time
-    probe instead.)
+    A tagged env with ``spec=None`` is refused: that model would predict on observations it does not expect.
     """
     from ..adapters import (
         ENV_METADATA_KEY,

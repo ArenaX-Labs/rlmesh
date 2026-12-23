@@ -1,11 +1,7 @@
-"""Model adapter-mode sentinels."""
-
 from __future__ import annotations
 
 
 class _NoAdapter:
-    """Sentinel: the model handles raw env observations/actions itself."""
-
     def __repr__(self) -> str:
         return "NO_ADAPTER"
 

@@ -10,12 +10,10 @@ import threading
 from collections.abc import Callable, Coroutine, Sequence
 from typing import Any
 
-#: The cap an ``async def predict`` runs under when the model sets no ``concurrency``.
 DEFAULT_ASYNC_CONCURRENCY = 32
 
 
 def is_async(fn: object) -> bool:
-    """Whether ``fn`` is an ``async def`` function, method or ``__call__``."""
     if inspect.iscoroutinefunction(fn):
         return True
     call = inspect.getattr_static(fn, "__call__", None)
@@ -23,7 +21,6 @@ def is_async(fn: object) -> bool:
 
 
 def check_limit(declared: object, *, owner: str) -> int | None:
-    """``declared`` as a concurrency, refusing anything but ``None`` or a positive int."""
     if declared is None:
         return None
     if isinstance(declared, bool) or not isinstance(declared, int) or declared < 1:
@@ -34,7 +31,6 @@ def check_limit(declared: object, *, owner: str) -> int | None:
 
 
 def resolve_limit(declared: object, *, asynchronous: bool, owner: str) -> int:
-    """The number of predicts that may overlap: ``declared``, else the async default or 1."""
     limit = check_limit(declared, owner=owner)
     if limit is None:
         return DEFAULT_ASYNC_CONCURRENCY if asynchronous else 1
@@ -58,8 +54,6 @@ async def _contained(awaitable: Coroutine[Any, Any, Any]) -> Any:
 
 
 class Concurrency:
-    """Runs one model's predicts, up to ``limit`` at a time."""
-
     def __init__(self, limit: int, *, asynchronous: bool, name: str) -> None:
         self.limit = limit
         self.asynchronous = asynchronous
@@ -71,15 +65,12 @@ class Concurrency:
         self._local = threading.local()
 
     def owns_current_thread(self) -> bool:
-        """Whether the calling thread is one this model runs its predicts on."""
         return getattr(self._local, "owned", False)
 
     def _own(self) -> None:
         self._local.owned = True
 
     def sync(self, fn: Callable[..., Coroutine[Any, Any, Any]]) -> Callable[..., Any]:
-        """``fn`` as a blocking call: one predict, awaited on the model's loop."""
-
         @functools.wraps(fn)
         def call(*args: Any) -> Any:
             result = asyncio.run_coroutine_threadsafe(

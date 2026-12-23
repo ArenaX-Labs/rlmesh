@@ -1,11 +1,3 @@
-"""Role-addressed, read-only views over an env's observations.
-
-:class:`Reader` (built by a run context's ``read``) maps a raw
-observation to a ``{role: value}`` dict through the same adapter pipeline a model
-uses, pointed at the consumer. Plus the read-item normalization and the
-read-adapter resolution that reuse the model adapter pipeline.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -22,16 +14,10 @@ __all__ = ["Reader", "env_image_roles", "resolve_read_adapter"]
 
 
 class Reader:
-    """A resolved, role-addressed read over an env's observations (read-only).
+    """Reads an env's observations by role: ``{role: value}``, built by a run context's ``read``.
 
-    Built by a run context's ``read``. Calling it maps one raw env observation to a
-    ``{role: value}`` dict, each value in the encoding its read item declared -- a
-    bare role keeps the env's native encoding; an :class:`~rlmesh.adapters.Image` /
-    :class:`~rlmesh.adapters.State` leaf converts (``Image(IMAGE_PRIMARY,
-    layout="hwc")`` yields an HWC image whatever the env stores). It is the same
-    adapter pipeline a model uses, pointed at the consumer: resolved once, reused
-    every step, and identical in the native core. Values come back in the env's own
-    framework (numpy for a gym env, torch for a torch route).
+    A bare role keeps the env's own encoding; an :class:`~rlmesh.adapters.Image` or
+    :class:`~rlmesh.adapters.State` converts. Values are in the env's framework.
     """
 
     def __init__(
@@ -47,7 +33,7 @@ class Reader:
         return self._roles
 
     def __call__(self, observation: object) -> dict[str, Any]:
-        """Extract ``{role: value}`` from one raw env observation (never mutated)."""
+        """``{role: value}`` of one observation, which it does not change."""
         value = self._adapter.transform_obs_value(
             observation, input_bridge=self._bridge, custom_bridge=self._bridge
         )
@@ -55,13 +41,6 @@ class Reader:
 
 
 def _obs_tag_node(node: Any, role: str) -> Any:
-    """The env obs tag node (ImageTag/StateTag/TextTag/Split) carrying ``role``.
-
-    Walks the env's published observation tags -- authoritative, so a custom or
-    prefix-less role (e.g. ``INSTRUCTION``) resolves correctly -- and returns None
-    if no leaf carries the role. Returns the node itself (not just a kind) so a
-    bare-role read can honor the env's declared image layout.
-    """
     from ..adapters import ImageTag, Split, StateTag, TextTag
 
     if isinstance(node, Mapping):
@@ -82,11 +61,6 @@ def _obs_tag_node(node: Any, role: str) -> Any:
 
 
 def _read_leaf(item: object, env_tags: Any) -> tuple[str, Any]:
-    """Normalize a read item to ``(role, model-input leaf)``.
-
-    A single-role model-input leaf (Image/State/Text) is taken as-is; a bare role
-    string is desugared to the env-native leaf matching the env's tag for that role.
-    """
     from ..adapters import (
         AdapterResolutionError,
         Image,
@@ -122,14 +96,6 @@ def _read_leaf(item: object, env_tags: Any) -> tuple[str, Any]:
 
 
 def env_image_roles(contract: Any) -> list[str]:
-    """The image roles an env declares, in observation-tag declaration order.
-
-    Reads the env's published adapter tags (the same :class:`~rlmesh.adapters.EnvTags`
-    the reader resolves against) and returns the ``images`` group of the public
-    :attr:`~rlmesh.adapters.EnvTags.observation_roles` walk. Returns ``[]`` when the
-    env publishes no tags. Unlike probing a fixed role list, this finds custom image
-    roles too, and only the ones this env actually declares.
-    """
     from ..adapters import EnvTags
 
     env_tags = EnvTags.from_metadata(getattr(contract, "metadata", None) or {})
@@ -139,17 +105,7 @@ def env_image_roles(contract: Any) -> list[str]:
 
 
 def _read_only_action(action: Action) -> Action:
-    """The env action with its env-side-only clamps dropped, fit to ride a read along.
-
-    A read reuses the model adapter pipeline with the env's own action as a *no-op*
-    output (a read emits no action). But ``clip`` -- the global :attr:`Action.clip`
-    and a per-:class:`~rlmesh.adapters.Actuator` ``clip`` alike -- stays env-side
-    only: the resolver forbids a *model* action declaration from setting it. Echoing
-    the env action verbatim therefore makes resolution reject *every* read against a
-    clip-declaring env (the live viewer and ``record`` both read by role, so both go
-    blank). Dropping the clamps is sound -- no action is written on a read -- and
-    leaves the actuator layout the read genuinely needs untouched.
-    """
+    """The env's action without its clips, which a model's spec may not carry and a read does not need."""
     components = tuple(
         replace(c, clip=False) if c.clip else c for c in action.components
     )
@@ -159,15 +115,7 @@ def _read_only_action(action: Action) -> Action:
 def resolve_read_adapter(
     contract: Any, items: tuple[object, ...], trust: bool
 ) -> tuple[Any, tuple[str, ...]]:
-    """Resolve a read-only adapter for ``items`` against the env contract.
-
-    Reuses the model adapter pipeline: the read items become an obs-only
-    :class:`~rlmesh.adapters.ModelSpec` input, the env's own action layout rides
-    along as a no-op output (so the obs-only intent satisfies ModelSpec without
-    inventing an action -- see :func:`_read_only_action` for why its env-side clamps
-    are stripped first), and :func:`~rlmesh.adapters.resolve_from_contract` derives
-    the same plan a model would.
-    """
+    """The env's own action rides along, since a spec needs an output; nothing is written on a read."""
     from ..adapters import (
         AdapterResolutionError,
         EnvTags,

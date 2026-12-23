@@ -1,12 +1,3 @@
-"""Model-side runtime: the eval loop and result types.
-
-The kept neutral core a framework ``Model`` runs against. ``Model(predict).run(env)``
-connects a predict callable to an env.
-
-* :class:`RunResult` -- the typed result of a ``Model.run`` eval.
-* :data:`NO_ADAPTER` -- explicitly skip RLMesh adapter resolution.
-"""
-
 from __future__ import annotations
 
 from .._upgrade import session

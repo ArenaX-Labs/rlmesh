@@ -1,5 +1,3 @@
-"""Idiomatic Python values over the Rust facade's manual binding."""
-
 from __future__ import annotations
 
 import contextlib
@@ -20,9 +18,7 @@ __all__ = ["Binding"]
 class Binding(Generic[ObsT, ActT]):
     """A model bound to one env, stepped by hand: :meth:`Model.bind` returns one.
 
-    ``reset`` starts an episode; ``step()`` uses the model's action and
-    ``step(action)`` uses yours. The shared Rust facade owns episode state,
-    hooks, results and resource release. Closing leaves the model reusable.
+    ``step()`` takes the model's action and ``step(action)`` yours. Closing it leaves the model usable.
     """
 
     _native: PyBinding
@@ -131,8 +127,7 @@ class Binding(Generic[ObsT, ActT]):
     ) -> tuple[ObsT, Mapping[str, Any]]:
         """Start the next episode: its first observation and the reset's info.
 
-        ``options`` reach the env's ``reset(options=...)`` over the model's own
-        :meth:`~rlmesh.Model.reset_options`.
+        ``options`` win over the model's own :meth:`~rlmesh.Model.reset_options`.
         """
         self._require_open()
         with self._failing():
@@ -158,7 +153,7 @@ class Binding(Generic[ObsT, ActT]):
         )
 
     def close(self) -> None:
-        """End the episode, release the env, and fire ``on_run_end`` (idempotent)."""
+        """End the episode, release the env, and fire ``on_run_end``, once."""
         if self._closed:
             return
         try:

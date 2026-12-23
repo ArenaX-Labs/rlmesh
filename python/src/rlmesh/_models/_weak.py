@@ -1,8 +1,6 @@
-"""What a model keeps that points back at it, held so that it does not keep the model alive.
+"""What a model keeps that points back at it, held weakly.
 
-A model stores its own corners and hands them to its native worker. Held as bound methods they
-would be reference cycles, and the model's weights would stay until a garbage collection, long
-after the last name for the model is gone.
+As bound methods its corners would be cycles, and its weights would stay until a garbage collection.
 """
 
 from __future__ import annotations
@@ -20,7 +18,6 @@ _T = TypeVar("_T")
 
 
 def weak_self(owner: _T) -> Callable[[], _T]:
-    """A call that returns ``owner`` for as long as something else keeps it."""
     ref = weakref.ref(owner)
 
     def alive() -> _T:
@@ -35,10 +32,7 @@ def weak_self(owner: _T) -> Callable[[], _T]:
 
 
 def weakly(owner: object, method: Callable[..., Any]) -> Callable[..., Any]:
-    """``method`` with ``owner``, when it is bound to it, held weakly.
-
-    It keeps the method's signature and whether it is ``async``, which decide how it is called.
-    """
+    """``method`` holding ``owner`` weakly, with its signature and whether it is ``async`` kept."""
     if not (inspect.ismethod(method) and method.__self__ is owner):
         return method
     function = method.__func__

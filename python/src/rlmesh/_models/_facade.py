@@ -1,5 +1,3 @@
-"""Python target, framework and presentation conversion for the Rust facade."""
-
 from __future__ import annotations
 
 import contextlib
@@ -40,8 +38,6 @@ def _flow(signal: EndEpisode | StopRun) -> Flow:
 
 
 class FacadeHookRelay:
-    """Convert shared facade events; never count steps or reconstruct results."""
-
     def __init__(
         self,
         hooks: RunHooks | None,
@@ -96,11 +92,9 @@ class FacadeHookRelay:
         return self.hooks is not None and overrides_transforms(self.hooks)
 
     def observes(self) -> bool:
-        """Whether a hook or the viewer reads the run: neither means nothing observes it."""
         return self.hooks is not None or self._viewer() is not None
 
     def transforms_actions(self) -> str | None:
-        """The name of the hook that transforms actions, if one does."""
         return action_transformer(self.hooks) if self.hooks is not None else None
 
     def artifacts(self) -> Any:
@@ -210,8 +204,6 @@ class FacadeHookRelay:
 
 
 class EnvTarget:
-    """Convert Python env/server/Docker objects when the core opens its target."""
-
     def __init__(
         self,
         model: Any,
@@ -239,7 +231,7 @@ class EnvTarget:
 
     @property
     def robot_address(self) -> str | None:
-        """The address given as the target, which a wall-clock run dials; an env has none."""
+        """The address a wall-clock run dials; an env has none."""
         return cast(str, self.payload) if self.kind == "address" else None
 
     def open(self) -> tuple[str, bool, bool]:
