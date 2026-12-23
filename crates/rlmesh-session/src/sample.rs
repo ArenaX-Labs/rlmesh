@@ -390,13 +390,6 @@ pub struct Received {
     pub capture_local_ns: i64,
 }
 
-impl Received {
-    /// Receipt minus capture: the one-way delay estimate.
-    pub fn delay_ns(&self) -> i64 {
-        self.receive_ns.saturating_sub(self.capture_local_ns)
-    }
-}
-
 /// The latest sample, judged against the stream's `max_age`.
 #[derive(Clone, Debug)]
 pub struct Fresh {

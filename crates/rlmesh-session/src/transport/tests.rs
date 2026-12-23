@@ -131,7 +131,11 @@ fn every_class_dials_the_one_port_the_host_listens_on() {
         assert!(class.listen.is_empty());
     }
     assert_eq!(TrafficClass::of(ChannelPriority::Bulk), TrafficClass::Bulk);
-    assert_eq!(zenoh_priority(ChannelPriority::Control), Priority::RealTime);
+    assert_eq!(
+        TrafficClass::of(ChannelPriority::Control),
+        TrafficClass::Control
+    );
+    assert_eq!(TrafficClass::Control.qos().priority, Priority::RealTime);
 }
 
 #[test]
@@ -203,13 +207,11 @@ fn payloads_become_bytes_without_a_copy_when_contiguous() {
         one.slices().next().expect("slice").as_ptr(),
         "shares the buffer"
     );
-    let gathered = frame_zbytes(Encoded {
-        segments: vec![
-            Bytes::from_static(&[1, 2]),
-            Bytes::from_static(&[3, 4]),
-            Bytes::from_static(&[5]),
-        ],
-    });
+    let gathered = segmented_payload(vec![
+        Bytes::from_static(&[1, 2]),
+        Bytes::from_static(&[3, 4]),
+        Bytes::from_static(&[5]),
+    ]);
     assert_eq!(gathered.slices().count(), 3, "segments are not merged");
     assert_eq!(&payload_bytes(&gathered)[..], &[1, 2, 3, 4, 5]);
     assert!(payload_bytes(&ZBytes::new()).is_empty());

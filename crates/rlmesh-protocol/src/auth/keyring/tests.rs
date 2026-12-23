@@ -511,16 +511,11 @@ fn a_two_phase_open_checks_the_stream_key_against_its_robot_and_part() {
     reader.install(&stream_key(9, 1, false, Security::Mac), 0);
     let msg = robot.seal_sample(KEY, &sample(1), false).expect("seal");
     let windows = StreamWindows::default();
-    let sample_of = |who: &str, channel| reader.begin_open_sample(&msg, &pid(who), channel, false);
     let stream_of =
         |who: &str, channel| reader.begin_open_stream(&msg, &pid(who), channel, false, &windows);
-    assert!(sample_of("arm", ChannelId(3)).is_ok());
+    assert!(stream_of("arm", ChannelId(3)).is_ok());
     assert!(stream_of("arm", ChannelId(4)).is_ok());
     for (who, channel) in [("gripper", ChannelId(3)), ("arm", ChannelId(5))] {
-        assert!(
-            matches!(sample_of(who, channel), Err(KeyError::Scope(_))),
-            "{who} {channel}"
-        );
         assert!(
             matches!(stream_of(who, channel), Err(KeyError::Scope(_))),
             "{who} {channel}"

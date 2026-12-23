@@ -17,9 +17,7 @@ pub struct StepRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CloseRequest {
-    pub wait_for_episodes: bool,
-}
+pub struct CloseRequest;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResetResult {

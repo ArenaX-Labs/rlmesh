@@ -122,12 +122,6 @@ impl Robot {
         self.datagram.as_ref().map(DatagramLink::stats)
     }
 
-    /// Times its parts went back to the session's links from the datagram path, over every
-    /// attach.
-    pub fn datagram_fallbacks(&self) -> u32 {
-        self.path_time.fallbacks
-    }
-
     /// Its realtime parts' time on each path, over every attach.
     pub fn path_time(&self) -> PathTime {
         self.path_time

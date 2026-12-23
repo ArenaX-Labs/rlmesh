@@ -837,15 +837,19 @@ fn a_sealed_view_opens_only_for_its_robot_generation_key_and_expression() {
             .expect("seal")
     };
 
+    let open = |link: &mut Link, key: &str, msg: &mut [u8]| {
+        let mut into = DeviceView::of(&snapshot, &pid("other"));
+        link.open_sealed_view_into(key, msg, &mut into)?;
+        Ok::<_, LinkError>(into)
+    };
+
     let generation = first.generation;
     let mut msg = seal(&mut first, &view("robot", generation, 3));
     let replay = msg.clone();
-    let opened = link.open_sealed_view(key, &mut msg).expect("open");
+    let opened = open(&mut link, key, &mut msg).expect("open");
     assert_eq!((opened.revision, opened.generation), (3, generation));
     let mut again = replay;
-    let err = link
-        .open_sealed_view(key, &mut again)
-        .expect_err("replayed");
+    let err = open(&mut link, key, &mut again).expect_err("replayed");
     assert!(
         matches!(err, LinkError::Open(OpenError::Replayed(_))),
         "{err:?}"
@@ -860,15 +864,13 @@ fn a_sealed_view_opens_only_for_its_robot_generation_key_and_expression() {
         )
     };
     let mut other = seal(&mut first, &view("eyes", generation, 4));
-    let err = link.open_sealed_view(key, &mut other).expect_err("eyes");
+    let err = open(&mut link, key, &mut other).expect_err("eyes");
     assert!(not_ours(err), "another robot's");
     let mut later = seal(&mut first, &view("robot", generation + 1, 5));
-    let err = link.open_sealed_view(key, &mut later).expect_err("later");
+    let err = open(&mut link, key, &mut later).expect_err("later");
     assert!(not_ours(err), "another generation's");
     let mut moved = seal(&mut first, &view("robot", generation, 6));
-    let err = link
-        .open_sealed_view("rlmesh/v2/local/s/demo/p/eyes/view", &mut moved)
-        .expect_err("moved");
+    let err = open(&mut link, "rlmesh/v2/local/s/demo/p/eyes/view", &mut moved).expect_err("moved");
     assert!(matches!(err, LinkError::Open(OpenError::Auth)), "{err:?}");
     let mut reply = first
         .down
@@ -878,7 +880,7 @@ fn a_sealed_view_opens_only_for_its_robot_generation_key_and_expression() {
             &codec::encode_view(&view("robot", generation, 7)),
         )
         .expect("seal");
-    let err = link.open_sealed_view(key, &mut reply).expect_err("a reply");
+    let err = open(&mut link, key, &mut reply).expect_err("a reply");
     assert!(
         matches!(err, LinkError::Open(OpenError::WrongKind(Kind::CtlReply))),
         "{err:?}"
@@ -887,9 +889,7 @@ fn a_sealed_view_opens_only_for_its_robot_generation_key_and_expression() {
     let (attached, mut second) = handshake(&identity, &mut auth, &local, "robot").expect("second");
     let mut relinked = Link::new(pid("robot"), attached);
     let mut stale = seal(&mut first, &view("robot", generation, 8));
-    let err = relinked
-        .open_sealed_view(key, &mut stale)
-        .expect_err("an old generation's key");
+    let err = open(&mut relinked, key, &mut stale).expect_err("an old generation's key");
     assert!(
         matches!(err, LinkError::Open(OpenError::WrongKey(_))),
         "{err:?}"
@@ -897,8 +897,7 @@ fn a_sealed_view_opens_only_for_its_robot_generation_key_and_expression() {
     let renewed = second.generation;
     let mut fresh = seal(&mut second, &view("robot", renewed, 9));
     assert_eq!(
-        relinked
-            .open_sealed_view(key, &mut fresh)
+        open(&mut relinked, key, &mut fresh)
             .expect("fresh")
             .revision,
         9

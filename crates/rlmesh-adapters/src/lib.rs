@@ -77,6 +77,6 @@ pub mod v1 {
     pub use crate::stateful::{
         EncodingTransform, FrameBuffers, MAX_EXECUTION_HORIZON, NoEncodings, apply_actions,
         assemble_obs, convert_action, observe_obs, record_action, space_value_to_obs_map,
-        space_value_to_value, split_chunk, value_max_abs_diff,
+        space_value_to_value, split_chunk,
     };
 }

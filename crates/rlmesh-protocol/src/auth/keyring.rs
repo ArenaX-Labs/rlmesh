@@ -479,32 +479,9 @@ impl Keyring {
         })
     }
 
-    /// Checks a sample of `robot`'s stream `channel` against its stream key and replay window,
-    /// to verify without the caller's lock (then [`Self::commit_open`]): the two-phase
-    /// [`Self::open_sample`].
-    ///
-    /// # Errors
-    /// [`KeyError`]: it is dropped.
-    pub fn begin_open_sample(
-        &self,
-        msg: &[u8],
-        robot: &ParticipantId,
-        channel: ChannelId,
-        applied: bool,
-    ) -> Result<Opening, KeyError> {
-        let kind = if applied { Kind::Applied } else { Kind::Sample };
-        let (opening, scope) = self.opening(msg, kind)?;
-        if scope.purpose != KeyPurpose::Stream
-            || scope.robot.as_ref() != Some(robot)
-            || !scope.channels.contains(&channel)
-        {
-            return Err(KeyError::Scope("not this stream's key"));
-        }
-        Ok(opening)
-    }
-
-    /// [`Self::begin_open_sample`] for one subscription, which keeps its own replay windows
-    /// (`windows`): several subscriptions to one stream in one process each get every sample,
+    /// Checks a sample of `robot`'s stream `channel` against its stream key, to verify without the
+    /// caller's lock: the two-phase [`Self::open_sample`]. The subscription keeps its own replay
+    /// windows (`windows`): several subscriptions to one stream in one process each get every sample,
     /// and each refuses a repeat.
     ///
     /// # Errors

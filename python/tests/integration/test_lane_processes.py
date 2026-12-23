@@ -173,10 +173,10 @@ def test_process_lanes_run_a_driver_to_completion(serve: Any) -> None:
     import rlmesh.numpy as rlmesh_numpy
 
     served = serve(2, "process", work=1000)
-    result = rlmesh_numpy.Model(lambda _obs: 0)._run_local_for_episodes(
+    result = rlmesh_numpy.Model(lambda _obs: 0).run(
         served.address, episodes=4, seeds=[11, 12, 13, 14]
     )
-    assert len(result["episodes"]) == 4
+    assert len(result.episodes) == 4
 
 
 def test_a_lane_whose_process_dies_stops_the_endpoint(serve: Any) -> None:

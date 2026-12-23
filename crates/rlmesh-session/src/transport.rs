@@ -33,7 +33,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use crate::wire::codec::Encoded;
 use crate::wire::{ChannelPriority, ClockMode, StreamSpec};
 use bytes::Bytes;
 use tracing::{debug, warn};
@@ -174,11 +173,6 @@ pub(crate) const HEARTBEAT_CONGESTION: CongestionControl = CongestionControl::Dr
 pub(crate) const CONTROL_CONGESTION: CongestionControl = CongestionControl::Block;
 pub(crate) const RESENT_CONGESTION: CongestionControl = CongestionControl::Drop;
 pub(crate) const CONTROL_PRIORITY: Priority = Priority::RealTime;
-
-/// The Zenoh priority a stream's class maps to.
-pub fn zenoh_priority(priority: ChannelPriority) -> Priority {
-    TrafficClass::of(priority).qos().priority
-}
 
 /// Where one session listens and what it dials.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1052,12 +1046,6 @@ pub async fn open_local_listener(ip: IpAddr) -> Result<(Transport, SocketAddr), 
         }
     }
     Err(last)
-}
-
-/// An encoded message as one `ZBytes`, gathering its segments without
-/// copying them.
-pub fn frame_zbytes(encoded: Encoded) -> ZBytes {
-    segmented_payload(encoded.segments)
 }
 
 struct ZOwner(ZBytes);

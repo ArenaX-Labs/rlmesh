@@ -173,7 +173,7 @@ fn payloads_are_checked_against_the_stream() {
     let arm = arm();
     let stream = arm.stream().expect("stream");
     assert_eq!(stream.qualified(), "ur10e:arm");
-    assert!(stream.batchable() && !is_applied_path(&stream.path));
+    assert!(stream.batchable());
     assert!(stream.check_payload(&[0; 48]).is_ok());
     assert!(stream.check_payload(&[0; 44]).is_err());
     let applied = arm.applied_stream().expect("commandable").expect("layout");
@@ -185,7 +185,7 @@ fn payloads_are_checked_against_the_stream() {
         ),
         (ChannelId(2), "arm/_applied", Some(24))
     );
-    assert!(applied.applied && is_applied_path(&applied.path));
+    assert!(applied.applied);
     let camera = camera().stream().expect("stream");
     assert!(!camera.batchable());
     assert!(camera.check_payload(&[0; 60_000]).is_ok());

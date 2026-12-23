@@ -159,7 +159,7 @@ impl Link {
     }
 
     /// The keys, for two-phase sealing and opening of large samples ([`Keyring::begin_sample`],
-    /// [`Keyring::begin_open_sample`]).
+    /// [`Keyring::begin_open_stream`]).
     pub fn keyring_mut(&mut self) -> &mut Keyring {
         &mut self.keyring
     }
@@ -672,24 +672,8 @@ impl Link {
     /// with the generation, and a replayed seq is refused. The view must name this robot at this
     /// generation; checking that it is newer than the one held is the caller's.
     ///
-    /// # Errors
-    /// [`LinkError`]: it is dropped.
-    pub fn open_sealed_view(
-        &mut self,
-        keyexpr: &str,
-        msg: &mut [u8],
-    ) -> Result<DeviceView, LinkError> {
-        let opened = self.down.open(keyexpr, msg)?;
-        if opened.header.kind != Kind::DeviceView {
-            return Err(OpenError::WrongKind(opened.header.kind).into());
-        }
-        let view = codec::decode_view(opened.body)?;
-        self.own_view(&view)?;
-        Ok(view)
-    }
-
-    /// [`Self::open_sealed_view`] into `into`, its parts skipped ([`codec::decode_view_into`]):
-    /// nothing is allocated once `into` has held a view of the same members.
+    /// It lands in `into`, its parts skipped ([`codec::decode_view_into`]): nothing is allocated
+    /// once `into` has held a view of the same members.
     ///
     /// # Errors
     /// [`LinkError`]: it is dropped, and `into` is unspecified.

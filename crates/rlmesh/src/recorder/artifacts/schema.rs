@@ -19,15 +19,6 @@ pub fn episode_dir(episode_index: u32) -> String {
     format!("{EPISODES_PREFIX}ep{episode_index:06}")
 }
 
-pub fn episode_video(episode_index: u32, camera: &str, stream: RecordStream) -> String {
-    format!(
-        "{}/{EPISODE_VIDEO_DIR}/{}.{}.mp4",
-        episode_dir(episode_index),
-        sanitize_path_part(camera),
-        stream.as_str()
-    )
-}
-
 pub fn sanitize_path_part(value: &str) -> String {
     let sanitized = value
         .chars()

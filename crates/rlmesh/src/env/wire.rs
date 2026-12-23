@@ -371,9 +371,7 @@ impl<E: VectorEnv> WireEnvAdapter<E> {
         self.inner
             .lock()
             .await
-            .close(CloseRequest {
-                wait_for_episodes: false,
-            })
+            .close(CloseRequest)
             .await
             .map_err(gym_error_to_env_error)
     }
@@ -579,9 +577,7 @@ impl WireLaneAdapter {
 
     async fn close_native(&self) -> Result<(), EnvError> {
         self.lanes
-            .close(CloseRequest {
-                wait_for_episodes: false,
-            })
+            .close(CloseRequest)
             .await
             .map_err(gym_error_to_env_error)
     }
