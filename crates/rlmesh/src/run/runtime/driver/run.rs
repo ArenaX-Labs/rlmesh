@@ -381,17 +381,15 @@ where
         let reason = error.to_string();
         self.shutdown_terminal_route(state, &reason).await;
 
-        if let Err(err) = self
-            .hooks
-            .session_failed(SessionFailedEvent {
+        fan_out_event!(
+            self,
+            session_failed,
+            SessionFailedEvent {
                 session_id: state.session_id().to_string(),
                 route: state.env_context(),
                 reason,
-            })
-            .await
-        {
-            tracing::warn!("runtime hook session_failed failed: {err}");
-        }
+            }
+        );
     }
 
     async fn shutdown_terminal_route(&mut self, state: &RouteState, reason: &str) {
