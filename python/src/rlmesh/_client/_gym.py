@@ -86,7 +86,7 @@ def observation_converter(space: Any, batched: bool = False) -> Convert | None:
 
 
 def _refuse(where: str, what: str) -> TypeError:
-    return TypeError(f"action{where}: {what}")
+    return TypeError(f"{where}: {what}")
 
 
 def _cast(value: Any, dtype: Any, where: str) -> Any:
@@ -96,14 +96,23 @@ def _cast(value: Any, dtype: Any, where: str) -> Any:
     if array.dtype == dtype:
         return array
     if array.dtype.kind in "biuf" and np.can_cast(array.dtype, dtype, "same_kind"):
-        return array.astype(dtype)
+        cast_array: Any = array.astype(dtype)
+        if dtype.kind in "iu" and not np.array_equal(cast_array, array):
+            outside: Any = array[cast_array != array]
+            number = outside.flat[0]
+            held = np.iinfo(dtype)
+            raise ValueError(
+                f"{where}: {number} does not fit the space's {dtype}, "
+                f"which holds {held.min} to {held.max}"
+            )
+        return cast_array
     raise _refuse(where, f"a {array.dtype} value does not cast to the space's {dtype}")
 
 
 def action_converter(
-    space: Any, spec: SpaceSpec, batch: int | None = None, where: str = ""
+    space: Any, spec: SpaceSpec, batch: int | None = None, where: str = "$"
 ) -> Convert:
-    """Gymnasium actions to the wire's leaf dtypes; the native codec checks shapes and keys.
+    """Gymnasium actions to arrays; the native codec checks shapes, keys and integers.
 
     ``batch`` is the leading lane count of a vector env's actions.
     """
@@ -116,7 +125,7 @@ def action_converter(
     if isinstance(space, spaces.Dict):
         dict_specs: Any = spec_details(spec)["spaces"]
         children = {
-            key: action_converter(child, dict_specs[key], batch, f"{where}[{key!r}]")
+            key: action_converter(child, dict_specs[key], batch, f"{where}.{key}")
             for key, child in space.spaces.items()
         }
 
@@ -143,17 +152,15 @@ def action_converter(
         return _identity
     dtype = np.dtype(spec.dtype)
     discrete = isinstance(space, spaces.Discrete)
-    multi_binary = isinstance(space, spaces.MultiBinary)
+    integral = discrete or isinstance(space, (spaces.MultiBinary, spaces.MultiDiscrete))
 
     def leaf(value: Any) -> Any:
         array: Any
-        if multi_binary:
-            array = np.asarray(value)
-            if array.dtype.kind not in "biu":
-                raise _refuse(where, f"a {array.dtype} value is not binary")
-            array = array.astype(dtype)
-        else:
-            array = _cast(value, dtype, where)
+        array = np.asarray(value)
+        if not integral or array.dtype.kind not in "biu":
+            array = _cast(array, dtype, where)
+        elif not array.dtype.isnative:
+            array = array.astype(array.dtype.newbyteorder("="))
         if (
             discrete
             and array.size == math.prod(lead)

@@ -708,6 +708,7 @@ fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeEr
         GymError::Env(error) => Error::Environment(error),
         GymError::Timeout(t) => Error::Timeout(t, None),
         GymError::Closed(why) => Error::Connection(why),
+        GymError::Stopped => Error::Connection(error.to_string()),
         other => Error::Protocol(other.to_string()),
     };
     RuntimeError::env_rpc_with_recoverability(operation, 0, recoverable, source)

@@ -77,11 +77,40 @@ pub fn set_warning_handler(handler: Option<WarningHandler>) {
     drop(previous);
 }
 
+thread_local! {
+    static HELD: std::cell::RefCell<Option<Vec<Warning>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` and returns what it warned of, for the caller to [`send`] once it holds no lock: a
+/// handler may run a user's code, and wait for a thread that wants that lock.
+pub(crate) fn held_back<R>(f: impl FnOnce() -> R) -> (R, Vec<Warning>) {
+    struct Restore(Option<Vec<Warning>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HELD.with(|held| *held.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(HELD.with(|held| held.replace(Some(Vec::new()))));
+    let out = f();
+    (out, HELD.with(|held| held.take()).unwrap_or_default())
+}
+
 pub(crate) fn warn(category: WarningCategory, message: impl Into<String>) -> Result<()> {
     let warning = Warning {
         category,
         message: message.into(),
     };
+    let warning = HELD.with(|held| match &mut *held.borrow_mut() {
+        Some(held) => {
+            held.push(warning);
+            None
+        }
+        None => Some(warning),
+    });
+    warning.map_or(Ok(()), send)
+}
+
+pub(crate) fn send(warning: Warning) -> Result<()> {
     if let Some(work) = work_context() {
         check_cancelled()?;
         let (reply, result) = std::sync::mpsc::sync_channel(1);
@@ -212,6 +241,23 @@ pub(crate) mod tests {
             message: "short chunk".into(),
         };
         assert_eq!(warning.to_string(), "RuntimeWarning: short chunk");
+    }
+
+    #[test]
+    fn a_warning_held_back_reaches_its_handler_only_when_it_is_sent() {
+        let _guard = HANDLER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let seen = Arc::new(Mutex::new(0));
+        let sink = seen.clone();
+        set_warning_handler(Some(Box::new(move |_| {
+            *sink.lock().unwrap() += 1;
+            Ok(())
+        })));
+        let ((), held) = held_back(|| warn(WarningCategory::UserWarning, "later").unwrap());
+        assert_eq!((held.len(), *seen.lock().unwrap()), (1, 0));
+        held.into_iter().try_for_each(send).unwrap();
+        warn(WarningCategory::UserWarning, "now").unwrap();
+        set_warning_handler(None);
+        assert_eq!(*seen.lock().unwrap(), 2);
     }
 
     #[test]

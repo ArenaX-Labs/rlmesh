@@ -18,7 +18,7 @@ use crate::spaces::{
 impl PyPredict {
     pub(super) fn internal(&self, err: PyErr) -> RLMeshError {
         let error = crate::types::model_callback_error(&err);
-        *self.last_error.lock().expect("last_error lock poisoned") = Some(err);
+        self.last_error.keep(err);
         error
     }
 
@@ -567,7 +567,7 @@ mod tests {
                     panic!()
                 };
                 assert_eq!(error.message, "batch refused");
-                let original = predict.last_error.lock().unwrap().take().unwrap();
+                let original = predict.last_error.take().unwrap();
                 assert!(original.value(py).is(exception.value(py)));
             }
         });

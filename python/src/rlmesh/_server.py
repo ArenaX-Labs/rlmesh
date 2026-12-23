@@ -317,7 +317,11 @@ class EnvServer:
         return self._server.wait(timeout)
 
     def shutdown(self) -> None:
-        """Stop the server if it is running."""
+        """Stop the server if it is running.
+
+        The env finishes the reset or step it is in and gets no other, also when that
+        step made this call.
+        """
         self._finalizer.detach()
         self._server.shutdown()
 

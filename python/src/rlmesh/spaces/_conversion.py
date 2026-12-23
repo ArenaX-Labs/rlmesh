@@ -70,6 +70,10 @@ def from_gymnasium_space(space: object) -> Space[Value]:
 def to_gymnasium_space(space: Space[Any] | SpaceSpec) -> object:
     """Convert an RLMesh space or native spec into a Gymnasium space.
 
+    A ``Text`` of Gymnasium's default characters, letters and digits, comes back
+    with every printable ASCII character: RLMesh reads the default as "any text",
+    since an instruction such as "pick the cube" has spaces.
+
     Args:
         space: RLMesh space wrapper or native space specification.
 

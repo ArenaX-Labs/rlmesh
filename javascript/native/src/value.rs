@@ -221,7 +221,8 @@ pub fn difference(path: &str, written: &SpaceSpec, actual: &SpaceSpec) -> Option
             }
         });
     }
-    let shape = |s: &SpaceSpec| (s.kind(), s.shape().to_vec(), s.dtype());
+    let dtype = |s: &SpaceSpec| (s.kind() == SpaceKind::Box).then(|| s.dtype());
+    let shape = |s: &SpaceSpec| (s.kind(), s.shape().to_vec(), dtype(s));
     let choices = |s: &SpaceSpec| s.to_space().as_discrete().map(|d| (d.n(), d.start()));
     (shape(written) != shape(actual) || choices(written) != choices(actual))
         .then(|| format!("{path} is {actual} in the environment, and {written} in the model"))

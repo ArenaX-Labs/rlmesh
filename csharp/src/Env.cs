@@ -12,6 +12,9 @@ namespace RLMesh;
 /// </remarks>
 public abstract class Env
 {
+    /// <summary>The server that serves it, once that was asked to stop.</summary>
+    internal volatile Interop.ServerHandle? Stopping;
+
     /// <summary>What an observation looks like.</summary>
     public abstract EnvSpace ObservationSpace { get; }
 

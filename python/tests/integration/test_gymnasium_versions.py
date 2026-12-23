@@ -10,6 +10,7 @@ import pytest
 import rlmesh
 import rlmesh.numpy
 from gymnasium import spaces
+from rlmesh.spaces import from_gymnasium_space
 
 SPACES = {
     "discrete": spaces.Discrete(3),
@@ -63,3 +64,8 @@ def test_copies_are_stepped_as_one_gymnasium_vector_env(name: str) -> None:
             assert list(rewards) == [0.0, 0.0]
     finally:
         server.shutdown()
+
+
+@pytest.mark.parametrize("name", sorted(SPACES))
+def test_a_spec_gives_back_the_gymnasium_space_it_was_read_from(name: str) -> None:
+    assert from_gymnasium_space(SPACES[name]).spec.to_gym_space() == SPACES[name]

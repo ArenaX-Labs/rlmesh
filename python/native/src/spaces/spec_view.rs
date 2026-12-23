@@ -257,8 +257,7 @@ impl PySpace {
 
     #[gen_stub(override_return_type(type_repr = "object", imports = ()))]
     fn sample<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let mut rng = self.rng.lock().unwrap_or_else(|err| err.into_inner());
-        sample_space_value(py, &self.spec, &mut rng)
+        sample_space_value(py, &self.spec, &self.rng)
     }
 
     fn contains(

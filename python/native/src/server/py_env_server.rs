@@ -58,6 +58,8 @@ enum ServerState {
     StartingBackground,
     RunningForeground,
     RunningBackground(JoinHandle<ServeResult>),
+    /// Told to stop, and its env not closed yet.
+    Stopping,
     Stopped,
 }
 
@@ -276,9 +278,9 @@ impl PyEnvServer {
         self.refuse_inherited()?;
         let resources = take_resources(&self.state, "serve", ServerState::RunningForeground)?;
         let address = self.address.clone();
-        let shutdown = self.shutdown.clone();
+        let (id, shutdown) = (self.id, self.shutdown.clone());
 
-        let result = py.detach(move || run_server(resources, address, shutdown, true));
+        let result = py.detach(move || run_server(id, resources, address, shutdown, true));
 
         let mut state = self.state.lock().expect("server state mutex poisoned");
         *state = ServerState::Stopped;
@@ -294,11 +296,11 @@ impl PyEnvServer {
         self.refuse_inherited()?;
         let resources = take_resources(&self.state, "start", ServerState::StartingBackground)?;
         let address = self.address.clone();
-        let shutdown = self.shutdown.clone();
+        let (id, shutdown) = (self.id, self.shutdown.clone());
 
         let handle = std::thread::Builder::new()
             .name("rlmesh-env-server".to_string())
-            .spawn(move || run_server(resources, address, shutdown, false))
+            .spawn(move || run_server(id, resources, address, shutdown, false))
             .map_err(|e| {
                 PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(format!(
                     "failed to spawn server thread: {}",
@@ -313,7 +315,7 @@ impl PyEnvServer {
                     *state = ServerState::RunningBackground(handle);
                     None
                 }
-                ServerState::Stopped => Some(handle),
+                ServerState::Stopping => Some(handle),
                 previous => {
                     *state = previous;
                     None
@@ -322,7 +324,7 @@ impl PyEnvServer {
         };
 
         if let Some(handle) = action {
-            py.detach(|| join_background_server(handle))?;
+            return self.closed(py.detach(|| join_background_server(handle)));
         }
 
         Ok(())
@@ -333,6 +335,13 @@ impl PyEnvServer {
     fn wait(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
         let timeout = parse_wait_timeout(timeout)?;
         self.refuse_inherited()?;
+        if super::py_environment::in_server_callback(self.id) {
+            match *self.state.lock().expect("server state mutex poisoned") {
+                ServerState::Stopping => return Ok(true),
+                ServerState::RunningBackground(_) => return Ok(false),
+                _ => {}
+            }
+        }
         py.detach(|| wait_background_server(&self.state, timeout))
     }
 
@@ -346,7 +355,7 @@ impl PyEnvServer {
         if super::py_environment::in_server_callback(self.id) {
             let mut state = self.state.lock().expect("server state mutex poisoned");
             if matches!(*state, ServerState::RunningForeground) {
-                *state = ServerState::Stopped;
+                *state = ServerState::Stopping;
             }
             return Ok(());
         }
@@ -359,21 +368,28 @@ impl PyEnvServer {
 
         let action = {
             let mut state = self.state.lock().expect("server state mutex poisoned");
-            match std::mem::replace(&mut *state, ServerState::Stopped) {
+            match std::mem::replace(&mut *state, ServerState::Stopping) {
                 ServerState::Ready(resources) => ShutdownAction::Cleanup(resources),
                 ServerState::RunningBackground(handle) => ShutdownAction::Join(handle),
                 ServerState::StartingBackground
                 | ServerState::RunningForeground
-                | ServerState::Stopped => ShutdownAction::None,
+                | ServerState::Stopping => ShutdownAction::None,
+                ServerState::Stopped => {
+                    *state = ServerState::Stopped;
+                    ShutdownAction::None
+                }
             }
         };
 
         match action {
             ShutdownAction::None => Ok(()),
-            ShutdownAction::Cleanup(resources) => py
-                .detach(|| cleanup_ready_resources(*resources))
-                .map_err(serve_failed),
-            ShutdownAction::Join(handle) => py.detach(|| join_background_server(handle)),
+            ShutdownAction::Cleanup(resources) => self.closed(
+                py.detach(|| cleanup_ready_resources(*resources))
+                    .map_err(serve_failed),
+            ),
+            ShutdownAction::Join(handle) => {
+                self.closed(py.detach(|| join_background_server(handle)))
+            }
         }
     }
 }
@@ -394,6 +410,12 @@ pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) {
 }
 
 impl PyEnvServer {
+    /// Ends every [`Self::wait`]: the env has closed, with `result`.
+    fn closed(&self, result: PyResult<()>) -> PyResult<()> {
+        *self.state.lock().expect("server state mutex poisoned") = ServerState::Stopped;
+        result
+    }
+
     /// Whether a forked process inherited this server: the threads that serve and close it are its
     /// parent's, and nothing here could wait for them.
     fn inherited(&self) -> bool {
@@ -470,7 +492,9 @@ fn wait_background_server(
                         _ => unreachable!("server state changed while locked"),
                     }
                 }
-                ServerState::RunningBackground(_) | ServerState::StartingBackground => None,
+                ServerState::RunningBackground(_)
+                | ServerState::StartingBackground
+                | ServerState::Stopping => None,
                 ServerState::Stopped => return Ok(true),
                 ServerState::Ready(_) => {
                     return Err(py_runtime_err("wait() called before start()"));
@@ -533,8 +557,8 @@ fn take_resources(
                 "{action}() called while server is already running in the background"
             )))
         }
-        ServerState::Stopped => {
-            *guard = ServerState::Stopped;
+        previous @ (ServerState::Stopping | ServerState::Stopped) => {
+            *guard = previous;
             Err(py_runtime_err(format!(
                 "{action}() called after the server has been stopped"
             )))
@@ -542,7 +566,22 @@ fn take_resources(
     }
 }
 
+/// Serves on a thread that counts as one of the server's own: waiting for the server there would
+/// wait for itself.
 fn run_server(
+    id: u64,
+    resources: ServerResources,
+    address: String,
+    shutdown: ShutdownTrigger,
+    foreground: bool,
+) -> ServeResult {
+    super::py_environment::as_server_callback(id, || {
+        run_marked(id, resources, address, shutdown, foreground)
+    })
+}
+
+fn run_marked(
+    id: u64,
     resources: ServerResources,
     address: String,
     shutdown: ShutdownTrigger,
@@ -619,7 +658,7 @@ fn run_server(
     };
     let server = std::thread::Builder::new()
         .name("rlmesh-env-server".to_string())
-        .spawn(serve)
+        .spawn(move || super::py_environment::as_server_callback(id, serve))
         .map_err(|e| format!("failed to spawn server thread: {e}"))?;
     run_foreground(jobs, || {
         if let Err(err) = crate::client::check_signals() {
@@ -648,17 +687,6 @@ where
 {
     let grace = options.close_timeout.unwrap_or(DEFAULT_SHUTDOWN_GRACE);
     let env = Arc::new(env);
-    let stopping = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let stop = {
-        let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
-        let stopping = Arc::clone(&stopping);
-        tokio::spawn(async move {
-            shutdown.cancelled().await;
-            let _ = stopping.set(std::time::Instant::now());
-            cancel.cancel();
-        })
-    };
     let serve_result = binding
         .serve(
             Arc::clone(&env) as _,
@@ -671,20 +699,15 @@ where
                 announce,
                 stop_timeout: Some(grace),
             },
-            cancel,
+            shutdown.token(),
         )
         .await
         .map_err(|err| match err {
             rlmesh::lockstep::GymError::Unreachable(why) => ServeError::HostLost(why),
             other => ServeError::Failed(other.to_string()),
         });
-    stop.abort();
     // One budget from the shutdown on: the serve's stop spent part of it.
-    let close_timeout = Some(
-        stopping
-            .get()
-            .map_or(grace, |at| grace.saturating_sub(at.elapsed())),
-    );
+    let close_timeout = Some(shutdown.left_of(grace));
     let close_result = if close_env_on_shutdown {
         close_env(env, close_timeout).await
     } else {

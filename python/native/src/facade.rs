@@ -226,10 +226,7 @@ impl PyFacadeHooks {
     ) -> rlmesh::Result<()> {
         Python::attach(|py| call(py, self.relay.bind(py))).map_err(|err| {
             let native = rlmesh::Error::Internal(err.to_string());
-            self.error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert(err);
+            self.error.keep_first(err);
             native
         })
     }
@@ -453,10 +450,7 @@ impl PyEnvTarget {
     }
     fn failed(&self, err: PyErr) -> rlmesh::Error {
         let error = rlmesh::Error::Internal(err.to_string());
-        self.error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert(err);
+        self.error.keep_first(err);
         error
     }
 }
@@ -497,10 +491,7 @@ pub(crate) fn signal_poll(
 ) -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(move || {
         if let Err(err) = crate::client::check_signals() {
-            error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert(err);
+            error.keep_first(err);
             cancel();
         }
     })

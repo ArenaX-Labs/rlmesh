@@ -172,6 +172,8 @@ pub mod env;
 mod error;
 pub mod ext;
 mod lifecycle;
+#[doc(hidden)]
+pub mod lock;
 /// The v2 session protocol engine the bindings drive; hidden and semver-exempt.
 #[doc(hidden)]
 pub mod lockstep;

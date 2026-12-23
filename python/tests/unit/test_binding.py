@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import _thread
+import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from typing import Any, cast
@@ -970,3 +972,119 @@ def test_the_0_1_session_shapes_name_bind() -> None:
     ):
         with pytest.raises(TypeError, match=r"bind\(target\)"):
             call()
+
+
+@pytest.mark.parametrize("second", ["the same binding", "another binding"])
+def test_two_calls_that_fail_at_once_each_raise_their_own_error(second: str) -> None:
+    class MineError(Exception):
+        pass
+
+    class TheirsError(Exception):
+        pass
+
+    class Raises(rlmesh.RunHooks):
+        def __init__(self, error: type[Exception]) -> None:
+            self.error = error
+
+        def transform_action(self, action: Any, *, episode: int, step: int) -> Any:
+            if self.error is TheirsError:
+                answered.set()
+            raise self.error
+
+    kept, answered = threading.Event(), threading.Event()
+
+    class Slow(rlmesh.Model):
+        def predict(self, observation: Any) -> Any:
+            return 0
+
+        def on_episode_end(self, episode_id: str = "") -> None:
+            # A failed step ends the episode before it raises.
+            if stepping and not kept.is_set():
+                kept.set()
+                answered.wait(20)
+
+    stepping = False
+    model = Slow()
+    mine = model.bind(_TinyEnv(), hooks=Raises(MineError))
+    theirs = model.bind(_TinyEnv(), hooks=Raises(TheirsError))
+    mine.reset()
+    theirs.reset()
+    raised: list[BaseException] = []
+
+    def call() -> None:
+        assert kept.wait(20)
+        try:
+            (mine if second == "the same binding" else theirs).step(0)
+        except Exception as error:
+            raised.append(error)
+        answered.set()
+
+    thread = threading.Thread(target=call)
+    thread.start()
+    stepping = True
+    try:
+        with pytest.raises(MineError):
+            mine.step()
+        thread.join()
+    finally:
+        mine.close()
+        theirs.close()
+    refused = second == "the same binding"
+    assert type(raised[0]) is (RuntimeError if refused else TheirsError)
+    assert not refused or "already in progress" in str(raised[0])
+
+
+@pytest.mark.parametrize("call", ["step", "run", "routes"])
+def test_a_binding_is_called_while_another_call_makes_its_error(call: str) -> None:
+    program = """
+import builtins, sys, threading
+import gymnasium as gym
+import rlmesh
+
+class Oops(Exception):
+    # Runs while the error an env's Oops arrives as is made.
+    def __init_subclass__(cls):
+        making.set()
+        assert called.wait(20)
+Oops.__module__ = "builtins"
+builtins.Oops = Oops
+making, called = threading.Event(), threading.Event()
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(3)
+    def __init__(self, fails):
+        self.fails = fails
+    def reset(self, **_):
+        return 0, {}
+    def step(self, action):
+        if self.fails:
+            raise Oops
+        return 0, 0.0, False, False, {}
+
+failing, fine = (rlmesh.EnvServer(Env(fails), "127.0.0.1:0") for fails in (True, False))
+failing.start()
+fine.start()
+model = rlmesh.Model(lambda _: 1)
+other = model.bind(fine.address)
+other.reset()
+def call_other():
+    making.wait()
+    other.step(1)
+    called.set()
+threading.Thread(target=call_other, daemon=True).start()
+try:
+    if sys.argv[1] == "step":
+        binding = model.bind(failing.address)
+        binding.reset()
+        binding.step(1)
+    elif sys.argv[1] == "run":
+        model.run(failing.address, episodes=1)
+    else:
+        raise model.run_routes([failing.address], episodes=1)[0]
+except Oops:
+    assert called.is_set()
+else:
+    raise AssertionError("no error")
+"""
+    # A process of its own: a deadlock over Python's lock could not be timed out from within.
+    subprocess.run([sys.executable, "-c", program, call], check=True, timeout=60)

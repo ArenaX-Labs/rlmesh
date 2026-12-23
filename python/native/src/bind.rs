@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyBinding {
+    /// `None` while a call is using it.
     inner: Mutex<Option<rlmesh::Binding<'static>>>,
     /// The process it was made in.
     process: u32,
@@ -65,6 +66,7 @@ impl PyBinding {
             last_error,
         })
     }
+
     fn with<R: Send>(
         &self,
         py: Python<'_>,
@@ -73,28 +75,20 @@ impl PyBinding {
         if self.process != std::process::id() {
             return Err(crate::types::inherited("Binding"));
         }
-        self.last_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
         let outcome = py.detach(|| {
-            let mut guard = self.inner.try_lock().map_err(|_| {
-                rlmesh::Error::Runtime("a binding operation is already in progress".into())
-            })?;
-            let binding = guard
-                .as_mut()
-                .ok_or_else(|| rlmesh::Error::Runtime("the binding is closed".into()))?;
-            let cancel = rlmesh::binding::model::binding_cancellation(binding);
-            let poll = crate::facade::signal_poll(self.last_error.clone(), move || cancel.cancel());
-            rlmesh::binding::model::with_caller_poll(poll, || call(binding))
+            rlmesh::binding::lock::lend(&self.inner, |binding| {
+                self.last_error.take();
+                let cancel = rlmesh::binding::model::binding_cancellation(binding);
+                let error = self.last_error.clone();
+                let poll = crate::facade::signal_poll(error, move || cancel.cancel());
+                let out = rlmesh::binding::model::with_caller_poll(poll, || call(binding));
+                (out, self.last_error.take())
+            })
         });
-        outcome.map_err(|err| {
-            self.last_error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .unwrap_or_else(|| to_py_err(err))
-        })
+        let (out, kept) = outcome.ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("a binding operation is already in progress")
+        })?;
+        out.map_err(|err| kept.unwrap_or_else(|| to_py_err(err)))
     }
 }
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]

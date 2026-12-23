@@ -41,6 +41,8 @@ _log = logging.getLogger("rlmesh")
 _LIMIT_S = 1.0
 #: How often the guard looks whether the program is over.
 _LOOK_S = 0.1
+#: How long the end of the program waits for a loop that does not leave its block.
+_CLOSE_S = 5.0
 
 
 class UnsafeError(RLMeshException):
@@ -434,7 +436,11 @@ class Control:
         main = threading.current_thread() is threading.main_thread()
         if main:
             _signals.take(self)
-        self._finish(again=not self._idle)
+        try:
+            self._finish(again=not self._idle)
+        finally:
+            # Does nothing, unless something was raised into the first.
+            self._finish(again=False)
         self._out.set()
         if not main:
             _signals.look()
@@ -454,9 +460,9 @@ class Control:
             # At Python's very end no other thread runs, not even one the driver may need.
             if self._done and (not again or sys.is_finalizing()):
                 return
-            self._done = True
             self._over.set()
             self._make_safe([*self._native.standing(), *self._unsafe], back=True)
+            self._done = True
 
     def _disown(self) -> None:
         """Make this block do nothing more, in a forked child: a lock may be held for ever there."""
@@ -612,6 +618,30 @@ class Control:
         return UnsafeError(why)
 
     def _guard(self, over: threading.Event) -> None:
+        self._watch(over)
+        main = threading.main_thread()
+        began, warned = time.monotonic(), False
+        # The program ends, and the loop's thread may still be closing its drivers. Python does not
+        # wait for it: up to 3.12 it takes a thread for over once a `join` of it was interrupted.
+        while (
+            self._thread is not main
+            and not self._thread.daemon
+            and self._thread in threading.enumerate()
+            and (
+                _signals.status is not None
+                or not (main.is_alive() and self._thread.is_alive())
+            )
+            and (self._out.is_set() or time.monotonic() < began + _CLOSE_S)
+        ):
+            if not (warned or self._out.is_set()) and time.monotonic() > began + 1:
+                warned = True
+                self._warn(
+                    f"the program ends, and waits up to {_CLOSE_S:g} s for its control loop, "
+                    "which does not come back"
+                )
+            time.sleep(0.01)
+
+    def _watch(self, over: threading.Event) -> None:
         """Make safe what the loop left standing: when it is not back in time, or is gone."""
         wait = 0.0
         while not over.wait(wait):

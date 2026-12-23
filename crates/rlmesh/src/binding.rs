@@ -7,6 +7,7 @@ pub mod dlpack {
 }
 
 pub mod env;
+pub use crate::lock;
 pub mod model;
 pub mod spaces;
 
@@ -120,7 +121,7 @@ pub fn value_to_space(
     crate::value::space_codec::value_to_space(spec, value)
 }
 
-pub use crate::value::place::{Edge, Fit, Place};
+pub use crate::value::place::{Edge, Fit, Place, range};
 
 /// A [`Metadata`] encoded for the wire.
 pub fn metadata_to_wire(map: &Metadata) -> Result<rlmesh_spaces::MetaMap> {
@@ -347,6 +348,11 @@ pub fn env_server_in_callback(server: &crate::EnvServer) -> bool {
 pub fn interruptible<R>(token: &crate::ext::CancelToken, run: impl FnOnce() -> R) -> R {
     let _signals = crate::env::signals::enter_run(token.clone());
     run()
+}
+
+/// Tells `server` to stop, and does not wait for it.
+pub fn env_server_ask_to_stop(server: &crate::EnvServer) {
+    server.shutdown_handle().trigger("local shutdown");
 }
 
 /// C free joins threads abandoned by bounded Rust shutdown, after finish().

@@ -56,7 +56,10 @@ internal static unsafe class Callbacks
         Inside = true;
         try
         {
-            var result = Target(env).Reset(seed == null ? null : *seed, options == null ? NoOptions : Value.Copy(options).AsDict());
+            var target = Target(env);
+            ResetResult result;
+            try { result = target.Reset(seed == null ? null : *seed, options == null ? NoOptions : Value.Copy(options).AsDict()); }
+            finally { target.Stopping?.PassOn(); }
             Write(result.Observation, result.Info, observation, info);
             return RLMeshStatus.RLMESH_OK;
         }
@@ -70,7 +73,10 @@ internal static unsafe class Callbacks
         Inside = true;
         try
         {
-            var result = Target(env).Step(action == null ? Value.None : Value.Copy(action));
+            var target = Target(env);
+            StepResult result;
+            try { result = target.Step(action == null ? Value.None : Value.Copy(action)); }
+            finally { target.Stopping?.PassOn(); }
             Write(result.Observation, result.Info, observation, info);
             *reward = result.Reward;
             *terminated = (byte)(result.Terminated ? 1 : 0);
@@ -89,7 +95,9 @@ internal static unsafe class Callbacks
         {
             var plan = new Value[(int)count];
             for (int i = 0; i < plan.Length; i++) plan[i] = Value.Copy(actions[i]);
-            Target(env).Plan(plan);
+            var target = Target(env);
+            try { target.Plan(plan); }
+            finally { target.Stopping?.PassOn(); }
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
@@ -102,7 +110,11 @@ internal static unsafe class Callbacks
         Inside = true;
         try
         {
-            if (Target(env).Render() is { } image) *frame = image.Share();
+            var target = Target(env);
+            Value? frameNow;
+            try { frameNow = target.Render(); }
+            finally { target.Stopping?.PassOn(); }
+            if (frameNow is { } image) *frame = image.Share();
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }

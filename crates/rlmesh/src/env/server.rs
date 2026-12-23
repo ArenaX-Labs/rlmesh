@@ -132,6 +132,8 @@ enum State {
     Starting,
     Foreground,
     Background(Arc<Drain>),
+    /// Told to stop, and its env not closed yet.
+    Stopping,
     Stopped,
 }
 
@@ -312,33 +314,10 @@ impl EnvServer {
         next: State,
         subscription: Option<crate::ext::CancelSubscription>,
     ) -> Result<JoinHandle<Result<()>>> {
-        self.spawn_background_with_watcher(action, next, subscription, BackgroundCancel::start)
-    }
-
-    fn spawn_background_with_watcher(
-        &self,
-        action: &str,
-        next: State,
-        subscription: Option<crate::ext::CancelSubscription>,
-        start_watcher: impl FnOnce(
-            crate::ext::CancelSubscription,
-            ShutdownTrigger,
-        ) -> Result<BackgroundCancel>,
-    ) -> Result<JoinHandle<Result<()>>> {
         let resources = self.take_resources(action, next)?;
-        let watcher = match subscription
-            .map(|subscription| start_watcher(subscription, self.shared.shutdown.clone()))
-            .transpose()
-        {
-            Ok(watcher) => watcher,
-            Err(error) => {
-                self.shared.shutdown.trigger("watcher startup failed");
-                self.set_stopped();
-                let _ = cleanup_ready(*resources, &self.shared);
-                self.shared.done.send_replace(true);
-                return Err(error);
-            }
-        };
+        let watcher = subscription.map(|subscription| {
+            BackgroundCancel::start(subscription, self.shared.shutdown.clone())
+        });
         if let Some(watcher) = &watcher {
             *lock(&self.shared.background_cancel) = Arc::downgrade(&watcher.probe);
         }
@@ -384,17 +363,19 @@ impl EnvServer {
 
     fn poll_wait(&self) -> Result<Option<Result<()>>> {
         if self.in_own_callback() {
-            return Ok(if matches!(*lock(&self.shared.state), State::Stopped) {
-                Some(Ok(()))
-            } else {
-                None
-            });
+            return Ok(
+                if matches!(*lock(&self.shared.state), State::Stopping | State::Stopped) {
+                    Some(Ok(()))
+                } else {
+                    None
+                },
+            );
         }
         let drain = {
             let state = lock(&self.shared.state);
             match &*state {
                 State::Background(drain) => Arc::clone(drain),
-                State::Starting => return Ok(None),
+                State::Starting | State::Stopping => return Ok(None),
                 State::Stopped => match lock(&self.shared.detached).clone() {
                     Some(drain) => drain,
                     None => return Ok(Some(Ok(()))),
@@ -425,13 +406,14 @@ impl EnvServer {
     /// `close_env_on_shutdown`), or trigger the drain and join a started one,
     /// returning its serve error unless a `wait()` already returned it. Called
     /// from one of this server's own env callbacks, it only triggers the drain.
+    /// Either way the env finishes the reset or step it is in and gets no other.
     pub fn shutdown(&self) -> Result<()> {
         refuse_in_async_context("shutdown")?;
         self.shared.trigger_shutdown("local shutdown");
         if self.in_own_callback() {
             let mut state = lock(&self.shared.state);
             if matches!(*state, State::Foreground) {
-                *state = State::Stopped;
+                *state = State::Stopping;
             }
             return Ok(());
         }
@@ -463,7 +445,10 @@ impl EnvServer {
                     .clone()
                     .filter(|drain| !drain.serve_owned.load(Ordering::Acquire));
             }
-            State::Foreground | State::Starting => return None,
+            State::Foreground | State::Starting | State::Stopping => {
+                *state = State::Stopping;
+                return None;
+            }
         };
         *lock(&self.shared.detached) = drain.clone();
         drain
@@ -575,6 +560,7 @@ impl EnvServer {
 
     fn set_stopped(&self) {
         *lock(&self.shared.state) = State::Stopped;
+        self.shared.done.send_replace(true);
     }
 }
 

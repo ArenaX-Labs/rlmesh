@@ -134,7 +134,7 @@ public sealed class EnvServer : IDisposable
 
     /// <summary>
     /// Finishes the call in progress, stops, and closes the environment. Inside an environment's own call it returns at once, and
-    /// the server stops after that call. A failed close then comes from the next <see cref="Wait"/> or <see cref="Shutdown"/>.
+    /// that call is the environment's last before it closes. A failed close then comes from the next <see cref="Wait"/> or <see cref="Shutdown"/>.
     /// </summary>
     /// <exception cref="RLMeshException">The environment failed to close.</exception>
     public void Shutdown() => handle.Shutdown();

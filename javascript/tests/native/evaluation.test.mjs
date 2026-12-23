@@ -395,6 +395,17 @@ test("an aborted run rejects with the reason, whatever it was waiting for", asyn
   );
 });
 
+test("a choice is one whatever integers the environment keeps it in", async (t) => {
+  const address = await python(t, "choose", FREE).line;
+  const repeat = defineModel({
+    observationSpace: { which: spaces.discrete(5) },
+    actionSpace: spaces.discrete(5),
+    predict: ({ which }) => which,
+  });
+  const { episodes } = await run(repeat, address, { seeds: [3], maxEpisodeSteps: 7 });
+  assert.deepEqual([episodes[0].steps, episodes[0].reward], [7, 7]);
+});
+
 test("an action that is a list keeps the shape of the box in it, alone and in a chunk", async () => {
   const space = {
     observationSpace: spaces.box(0, 1, [1]),
@@ -431,6 +442,18 @@ test("a server whose step never settles still closes, and closes its environment
   await ran;
   await server.closed;
   assert.equal(closed, 1);
+});
+
+test("a step that closes its server is its environment's last, also within a chunk", async () => {
+  const calls = [];
+  const step = () => (calls.push("step"), void server.close(), here);
+  const server = await serve(still(step, { close: () => void calls.push("close") }), FREE);
+  const mind = defineModel({ ...POINT, chunk: 4, predict: () => Array(4).fill([0, 0]) });
+  await assert.rejects(run(mind, server.address, { maxEpisodeSteps: 8 }), {
+    code: "DISCONNECTED",
+  });
+  await server.closed;
+  assert.deepEqual(calls, ["step", "close"]);
 });
 
 test("a served environment's key is in its address, never in what inspecting shows", async () => {

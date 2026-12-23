@@ -1,18 +1,18 @@
 use std::collections::BTreeMap;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyList, PyString, PyTuple};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{Conformance, DType, Scalar, SpaceValue, Tensor, conform};
 
-use rlmesh::binding::{Edge, Fit, Place};
+use rlmesh::binding::{Edge, Fit, Place, range};
 
 use super::ValueBackend;
 use super::normalization::normalize_space_value_input;
 use crate::spaces::tensor::{
     extract_tensor, make_tensor, with_contiguous_bytes, wrap_native_tensor,
 };
-use crate::spaces::utils::dtype_name;
+use crate::spaces::utils::{dtype_name, extract_dtype};
 use crate::types::to_py_err;
 
 pub(crate) fn space_value_to_py_with_backend<'py>(
@@ -173,44 +173,16 @@ pub(super) fn py_any_to_space_value_unchecked(
 ) -> PyResult<SpaceValue> {
     Ok(match space.spec.as_ref() {
         Some(SpaceKind::Box(_)) => SpaceValue::Box(box_tensor(py, value, space, backend, place)?),
-        Some(SpaceKind::Discrete(_)) => {
-            let unwrapped = scalar_from_native_tensor(value)?;
-            let normalized = normalize_space_value_input(unwrapped.as_ref().unwrap_or(value))?;
-            if normalized.is_instance_of::<PyList>() || normalized.is_instance_of::<PyTuple>() {
-                let mut shape = Nested::default();
-                flatten_scalars(&normalized, 0, &mut shape, &mut Vec::new())?;
-                shape.fit(place, space)?;
-            } else if let Some(tensor) = extract_tensor(value)? {
-                fit(place, &shape_to_usize(tensor.inner.shape())?, space)?;
-            }
-            let value = if let Ok(flag) = normalized.extract::<bool>() {
-                i64::from(flag)
-            } else if let Ok(number) = normalized.extract::<i64>() {
-                number
-            } else {
-                let number = normalized.extract::<f64>()?;
-                if !number.is_finite() || number.fract() != 0.0 {
-                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                        "Discrete value must be an integer, got {number}"
-                    )));
-                }
-                number as i64
-            };
-            SpaceValue::Discrete(value)
-        }
+        Some(SpaceKind::Discrete(_)) => SpaceValue::Discrete(discrete(value, space, place)?),
         Some(SpaceKind::MultiBinary(_)) => {
-            let bytes = encode_array_like_value_with_backend(py, value, space, backend, place)?;
+            let numbers = integers(py, value, space, backend, place)?;
             SpaceValue::MultiBinary(
-                rlmesh_spaces::spaces::multi_binary_bits(decode_i64_sequence_bytes(
-                    &bytes,
-                    space.dtype,
-                )?)
-                .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?,
+                rlmesh_spaces::spaces::multi_binary_bits(numbers)
+                    .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?,
             )
         }
         Some(SpaceKind::MultiDiscrete(_)) => {
-            let bytes = encode_array_like_value_with_backend(py, value, space, backend, place)?;
-            SpaceValue::MultiDiscrete(decode_i64_sequence_bytes(&bytes, space.dtype)?)
+            SpaceValue::MultiDiscrete(integers(py, value, space, backend, place)?)
         }
         Some(SpaceKind::Text(_)) => {
             SpaceValue::Text(normalize_space_value_input(value)?.extract::<String>()?)
@@ -274,6 +246,112 @@ pub(super) fn py_any_to_space_value_unchecked(
     })
 }
 
+fn whole_number(value: &Bound<'_, PyAny>) -> PyResult<i128> {
+    value.extract::<i128>().map_err(|err| {
+        if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(value.py()) {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "{value} does not fit an integer space"
+            ))
+        } else {
+            err
+        }
+    })
+}
+
+fn discrete(value: &Bound<'_, PyAny>, space: &SpaceSpec, place: &Place<'_>) -> PyResult<i64> {
+    let tensor = extract_tensor(value)?;
+    if let Some(tensor) = &tensor
+        && (tensor.inner.dtype().is_integer() || tensor.inner.dtype() == DType::Bool)
+    {
+        let numbers = place.integers(&tensor.inner, &space.shape, space.dtype);
+        return Ok(numbers.map_err(to_py_err)?[0]);
+    }
+    if let Some(tensor) = &tensor {
+        fit(place, &shape_to_usize(tensor.inner.shape())?, space)?;
+    }
+    drop(tensor);
+    let unwrapped = scalar_from_native_tensor(value)?;
+    let normalized = normalize_space_value_input(unwrapped.as_ref().unwrap_or(value))?;
+    if normalized.is_instance_of::<PyList>() || normalized.is_instance_of::<PyTuple>() {
+        let mut shape = Nested::default();
+        flatten_scalars(&normalized, 0, &mut shape, &mut Vec::new())?;
+        shape.fit(place, space)?;
+    }
+    let number = if normalized.is_instance_of::<PyInt>() {
+        whole_number(&normalized)?
+    } else {
+        let number = normalized.extract::<f64>()?;
+        if !number.is_finite() || number.fract() != 0.0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "Discrete value must be an integer, got {number}"
+            )));
+        }
+        number as i128
+    };
+    place.integer(number, space.dtype).map_err(to_py_err)
+}
+
+fn integers(
+    py: Python<'_>,
+    value: &Bound<'_, PyAny>,
+    space: &SpaceSpec,
+    backend: ValueBackend,
+    place: &Place<'_>,
+) -> PyResult<Vec<i64>> {
+    let of = |tensor: &Tensor| {
+        place
+            .integers(tensor, &space.shape, space.dtype)
+            .map_err(to_py_err)
+    };
+    if let Some(tensor) = extract_tensor(value)? {
+        return of(&tensor.inner);
+    }
+    if backend.prefers_numpy(py)? {
+        return of(&integer_tensor(py, value, place)?);
+    }
+    let mut flattened = Vec::new();
+    let mut shape = Nested::default();
+    flatten_scalars(value, 0, &mut shape, &mut flattened)?;
+    let numbers = flattened
+        .iter()
+        .map(|item| {
+            place
+                .integer(whole_number(item.bind(py))?, space.dtype)
+                .map_err(to_py_err)
+        })
+        .collect::<PyResult<_>>()?;
+    shape.fit(place, space)?;
+    Ok(numbers)
+}
+
+fn integer_tensor(py: Python<'_>, value: &Bound<'_, PyAny>, place: &Place<'_>) -> PyResult<Tensor> {
+    let numpy = py.import("numpy")?;
+    let source = as_numpy(&numpy, value)?;
+    let declared = source.getattr("dtype")?;
+    let array = match declared.getattr("kind")?.extract::<String>()?.as_str() {
+        "b" | "i" | "u" => {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("order", "C")?;
+            let native = (&source, declared.getattr("name")?);
+            numpy.call_method("asarray", native, Some(&kwargs))?
+        }
+        "f" | "O" => numpy_array(py, &source, DType::Int64, place)?,
+        _ => {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "a {declared} value is not an integer"
+            )));
+        }
+    };
+    let dtype = extract_dtype(&array.getattr("dtype")?)?;
+    let shape: Vec<i64> = array.getattr("shape")?.extract()?;
+    let bytes = match with_contiguous_bytes(&array, |_, bytes| bytes.to_vec()) {
+        Some(bytes) => bytes,
+        None => array.call_method0("tobytes")?.extract()?,
+    };
+    Tensor::from_vec(bytes, shape, dtype)
+        .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
+}
+
 pub(super) fn note_undeclared(
     dict: &Bound<'_, PyDict>,
     declared: &[String],
@@ -304,7 +382,7 @@ fn box_tensor(
             return Ok(shared);
         }
     } else if backend.prefers_numpy(py)? {
-        let array = numpy_array(py, value, space)?;
+        let array = numpy_array(py, value, space.dtype, place)?;
         let copied = with_contiguous_bytes(&array, |buffer, bytes| {
             match fit(place, buffer.shape(), space)? {
                 Fit::AsIs => Tensor::from_slice(bytes, &space.shape, space.dtype),
@@ -374,7 +452,7 @@ pub(crate) fn encode_array_like_value_with_backend(
         return Ok(bytes);
     }
     if backend.prefers_numpy(py)? {
-        return numpy_bytes(&numpy_array(py, value, space)?, space, place);
+        return numpy_bytes(&numpy_array(py, value, space.dtype, place)?, space, place);
     }
     encode_scalars(value, space, place)
 }
@@ -398,13 +476,6 @@ pub(crate) fn decode_array_like_value_with_backend<'py>(
 pub(crate) fn encode_i64_sequence_bytes(values: &[i64], dtype: DType) -> PyResult<Vec<u8>> {
     rlmesh_spaces::encode_i64_scalars(values, normalize_dtype(dtype))
         .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))
-}
-
-pub(crate) fn decode_i64_sequence_bytes(bytes: &[u8], dtype: DType) -> PyResult<Vec<i64>> {
-    Ok(decode_scalars(bytes, dtype)?
-        .into_iter()
-        .map(Scalar::as_i64)
-        .collect())
 }
 
 fn to_host_arraylike<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -441,42 +512,53 @@ fn numpy_bytes(
     }
 }
 
-/// `value` as a NumPy array of the space's dtype, refused when the cast would lose a value.
+fn as_numpy<'py>(
+    numpy: &Bound<'py, PyModule>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match numpy.getattr("asarray")?.call1((value,)) {
+        Ok(source) => Ok(source),
+        Err(original) => match to_host_arraylike(value)? {
+            Some(host) => numpy.getattr("asarray")?.call1((&host,)),
+            None => Err(original),
+        },
+    }
+}
+
+/// `value` as a NumPy array of `dtype`, refused when the cast would lose a value.
 fn numpy_array<'py>(
     py: Python<'py>,
     value: &Bound<'py, PyAny>,
-    space: &SpaceSpec,
+    dtype: DType,
+    place: &Place<'_>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let numpy = py.import("numpy")?;
-    let dtype_name = dtype_name(space.dtype as i32);
-
-    let source = match numpy.getattr("asarray")?.call1((value,)) {
-        Ok(source) => source,
-        Err(original) => match to_host_arraylike(value)? {
-            Some(host) => numpy.getattr("asarray")?.call1((&host,))?,
-            None => return Err(original),
-        },
-    };
+    let dtype_name = dtype_name(dtype as i32);
+    let source = as_numpy(&numpy, value)?;
     let kind = source
         .getattr("dtype")?
         .getattr("kind")?
         .extract::<String>()?;
-    // Reject out-of-range integers: the asarray cast would silently wrap (300 -> 44 for uint8).
-    if resolve_dtype(space.dtype).is_integer()
-        && matches!(kind.as_str(), "f" | "i" | "u" | "b")
+    let first_but = |held: &Bound<'py, PyAny>| -> PyResult<Option<Bound<'py, PyAny>>> {
+        if numpy.getattr("all")?.call1((held,))?.is_truthy()? {
+            return Ok(None);
+        }
+        let others = held.call_method1("__eq__", (false,))?;
+        let found = numpy.call_method1("extract", (others, &source))?;
+        found.get_item(0).map(Some)
+    };
+    let integral = resolve_dtype(dtype).is_integer();
+    // The cast would wrap a number out of range (300 -> 44 for uint8) and cut a fraction.
+    if integral
+        && matches!(kind.as_str(), "f" | "i" | "u" | "b" | "O")
         && !casts_exactly(&numpy, &source, &kind, dtype_name)?
     {
-        // A float for an integer dtype coerces only when every element is finite,
-        // exactly integral and in range: never truncate or wrap silently.
         if kind == "f" {
             let rint = numpy.getattr("rint")?.call1((&source,))?;
-            let integral = source.call_method1("__eq__", (&rint,))?;
+            let whole = source.call_method1("__eq__", (&rint,))?;
             let finite = numpy.getattr("isfinite")?.call1((&source,))?;
-            let clean = integral.call_method1("__and__", (finite,))?;
-            if !numpy.getattr("all")?.call1((&clean,))?.is_truthy()? {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "float value supplied for integer dtype {dtype_name} is not integral"
-                )));
+            if let Some(number) = first_but(&whole.call_method1("__and__", (finite,))?)? {
+                return Err(to_py_err(place.fraction(number)));
             }
         }
 
@@ -488,14 +570,19 @@ fn numpy_array<'py>(
                 "__and__",
                 (source.call_method1("__lt__", (max_exclusive,))?,),
             )?;
-        if !numpy.getattr("all")?.call1((in_range,))?.is_truthy()? {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "value supplied for integer dtype {dtype_name} is not representable in its range"
-            )));
+        if let Some(number) = first_but(&in_range)? {
+            return Err(to_py_err(place.beyond(number, dtype, range(dtype))));
         }
     }
 
-    numpy.getattr("asarray")?.call1((&source, dtype_name))
+    let array = numpy.getattr("asarray")?.call1((&source, dtype_name))?;
+    if integral
+        && kind == "O"
+        && let Some(number) = first_but(&numpy.call_method1("equal", (&source, &array))?)?
+    {
+        return Err(to_py_err(place.fraction(number)));
+    }
+    Ok(array)
 }
 
 /// Whether every value an integer or bool array can hold fits `dtype_name`.
@@ -505,7 +592,7 @@ fn casts_exactly(
     kind: &str,
     dtype_name: &str,
 ) -> PyResult<bool> {
-    if kind == "f" {
+    if kind == "f" || kind == "O" {
         return Ok(false);
     }
     numpy
@@ -567,7 +654,7 @@ fn encode_scalars(
     let dtype = resolve_dtype(space.dtype);
     let mut bytes = Vec::with_capacity(flattened.len() * dtype_size(dtype));
     for item in flattened {
-        pack_scalar_bytes(item.bind(value.py()), dtype, &mut bytes)?;
+        pack_scalar_bytes(item.bind(value.py()), dtype, place, &mut bytes)?;
     }
     let fit = shape.fit(place, space)?;
     Ok(fit.arrange(bytes.into(), dtype_size(dtype)).into_owned())
@@ -661,7 +748,12 @@ fn flatten_scalars(
     Ok(())
 }
 
-fn pack_scalar_bytes(value: &Bound<'_, PyAny>, dtype: DType, out: &mut Vec<u8>) -> PyResult<()> {
+fn pack_scalar_bytes(
+    value: &Bound<'_, PyAny>,
+    dtype: DType,
+    place: &Place<'_>,
+    out: &mut Vec<u8>,
+) -> PyResult<()> {
     match dtype {
         DType::Bool => {
             let flag = if let Ok(flag) = value.extract::<bool>() {
@@ -673,14 +765,6 @@ fn pack_scalar_bytes(value: &Bound<'_, PyAny>, dtype: DType, out: &mut Vec<u8>) 
             };
             out.push(if flag { 1 } else { 0 });
         }
-        DType::Uint8 => out.push(value.extract::<u8>()?),
-        DType::Int8 => out.extend(value.extract::<i8>()?.to_le_bytes()),
-        DType::Int16 => out.extend(value.extract::<i16>()?.to_le_bytes()),
-        DType::Int32 => out.extend(value.extract::<i32>()?.to_le_bytes()),
-        DType::Int64 => out.extend(value.extract::<i64>()?.to_le_bytes()),
-        DType::Uint16 => out.extend(value.extract::<u16>()?.to_le_bytes()),
-        DType::Uint32 => out.extend(value.extract::<u32>()?.to_le_bytes()),
-        DType::Uint64 => out.extend(value.extract::<u64>()?.to_le_bytes()),
         DType::Float32 | DType::Unspecified => {
             out.extend((value.extract::<f64>()? as f32).to_le_bytes());
         }
@@ -688,6 +772,9 @@ fn pack_scalar_bytes(value: &Bound<'_, PyAny>, dtype: DType, out: &mut Vec<u8>) 
         DType::Float16 => {
             out.extend(rlmesh_spaces::f64_to_f16_bits(value.extract::<f64>()?).to_le_bytes())
         }
+        _ => place
+            .packed(whole_number(value)?, dtype, out)
+            .map_err(to_py_err)?,
     }
     Ok(())
 }

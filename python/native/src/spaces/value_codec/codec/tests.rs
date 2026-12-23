@@ -33,7 +33,13 @@ fn f16_pack_single_rounds_not_double_rounds() {
         let dr = 1.0_f64 + 1.0 / 2048.0 + 1.0 / 33_554_432.0;
         let value = pyo3::types::PyFloat::new(py, dr);
         let mut out = Vec::new();
-        super::pack_scalar_bytes(value.as_any(), rlmesh_spaces::DType::Float16, &mut out).unwrap();
+        super::pack_scalar_bytes(
+            value.as_any(),
+            rlmesh_spaces::DType::Float16,
+            &Place::root(None),
+            &mut out,
+        )
+        .unwrap();
         assert_eq!(
             out,
             vec![0x01, 0x3C],
@@ -161,7 +167,7 @@ fn encode_rejects_non_integral_float_for_integer_dtype() {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains("not representable"),
+            err.to_string().contains("does not fit the space's"),
             "unexpected error: {err}"
         );
     });
@@ -190,7 +196,7 @@ fn encode_rejects_out_of_range_integer_array() {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains("not representable"),
+            err.to_string().contains("does not fit the space's"),
             "unexpected error: {err}"
         );
 
@@ -235,7 +241,7 @@ fn encode_rejects_float_at_int64_max_boundary() {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains("not representable"),
+            err.to_string().contains("does not fit the space's"),
             "unexpected error: {err}"
         );
 

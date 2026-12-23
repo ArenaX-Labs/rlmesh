@@ -53,7 +53,44 @@ struct PyPredict {
     name: Option<String>,
 }
 
-pub(crate) type LastPyError = Arc<std::sync::Mutex<Option<PyErr>>>;
+/// The Python error a callback raised, kept for the one call or binding it belongs to. The lock is
+/// never held while an error is made or dropped, as both run Python code and Python's lock may
+/// change hands.
+#[derive(Clone, Default)]
+pub(crate) struct LastPyError(Arc<std::sync::Mutex<Option<PyErr>>>);
+
+impl LastPyError {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<PyErr>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn take(&self) -> Option<PyErr> {
+        self.slot().take()
+    }
+
+    pub(crate) fn keep(&self, err: PyErr) {
+        let _replaced = self.slot().replace(err);
+    }
+
+    pub(crate) fn keep_first(&self, err: PyErr) {
+        let mut slot = self.slot();
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+    }
+
+    pub(crate) fn interrupt(&self, py: Python<'_>) -> Option<PyErr> {
+        // The copy runs no Python code: whoever keeps an error has read it before.
+        let kept = self.slot().as_ref().map(|err| err.clone_ref(py));
+        kept.filter(|err| err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py))
+    }
+
+    /// The kept error, else `error`.
+    pub(crate) fn take_or(&self, error: rlmesh::Error) -> PyErr {
+        self.take()
+            .unwrap_or_else(|| crate::types::to_py_err(error))
+    }
+}
 
 struct ParsedRunOptions {
     options: rlmesh::RunOptions<'static>,
@@ -79,7 +116,6 @@ pub struct PyModel {
     on_close: Option<Py<PyAny>>,
     on_route_drop: Option<Py<PyAny>>,
     profiler: Arc<ProfileCollector>,
-    last_error: LastPyError,
     /// The running serves' shutdown triggers, and whether `stop_serving`
     /// fired (sticky: the model is closing, so no serve starts again).
     serving: Arc<std::sync::Mutex<Serving>>,

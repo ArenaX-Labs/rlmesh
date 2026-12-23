@@ -1,4 +1,4 @@
-use crate::spaces::utils::dtype_to_py;
+use crate::spaces::utils::{declared_dtype, dtype_to_py};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict};
 use rlmesh_spaces::spaces::*;
@@ -69,6 +69,7 @@ pub fn parse_multidiscrete<'py>(space: &Bound<'py, PyAny>) -> PyResult<SpaceSpec
         _ => builder,
     };
     builder
+        .dtype(declared_dtype(space)?)
         .build()
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }

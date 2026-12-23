@@ -32,6 +32,7 @@ internal sealed unsafe class ServerHandle : SafeHandle
         lock (Live)
         {
             if (authored.Any(env => HasServer(env))) { CloseAll(authored); throw new ArgumentException("another server already serves this environment"); }
+            foreach (var env in authored) env.Stopping = null;
             if (Live.Count == 0) AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
             Live.Add(this);
         }
@@ -141,6 +142,7 @@ internal sealed unsafe class ServerHandle : SafeHandle
             bool held = false;
             DangerousAddRef(ref held);
         }
+        foreach (var env in authored) env.Stopping = this;
         Go(() =>
         {
             try { Status.Check(Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)handle)); }
@@ -148,6 +150,8 @@ internal sealed unsafe class ServerHandle : SafeHandle
             finally { down.Set(); DangerousRelease(); }
         });
     }
+    /// <summary>Tells the native server to stop, from an environment's own call: there it returns at once.</summary>
+    internal void PassOn() => Native.rlmesh_env_server_shutdown((RLMeshEnvServer*)handle);
     private static void Go(ThreadStart work) => new Thread(work) { IsBackground = true, Name = "RLMesh stop" }.Start();
     private void Report()
     {
