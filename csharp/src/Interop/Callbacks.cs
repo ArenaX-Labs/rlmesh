@@ -45,18 +45,18 @@ internal static unsafe class Callbacks
         close = Marshal.GetFunctionPointerForDelegate(CloseDelegate),
     };
 
-    /// <summary>Whether this thread runs an environment's call. Stopping a server here would wait for itself.</summary>
-    [ThreadStatic] internal static bool Inside;
+    /// <summary>The environment whose call this thread runs. Waiting here for its server to stop would wait for itself.</summary>
+    [ThreadStatic] internal static Env? Running;
+    internal static bool Inside => Running != null;
 
     private static Env Target(IntPtr env) => (Env)GCHandle.FromIntPtr(env).Target!;
 
     [MonoPInvokeCallback(typeof(ResetFn))]
     private static RLMeshStatus Reset(IntPtr env, long* seed, RLMeshValue* options, RLMeshValue** observation, RLMeshValue** info)
     {
-        Inside = true;
+        var target = Running = Target(env);
         try
         {
-            var target = Target(env);
             ResetResult result;
             try { result = target.Reset(seed == null ? null : *seed, options == null ? NoOptions : Value.Copy(options).AsDict()); }
             finally { target.Stopping?.PassOn(); }
@@ -64,16 +64,15 @@ internal static unsafe class Callbacks
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Inside = false; }
+        finally { Running = null; }
     }
 
     [MonoPInvokeCallback(typeof(StepFn))]
     private static RLMeshStatus Step(IntPtr env, RLMeshValue* action, RLMeshValue** observation, double* reward, byte* terminated, byte* truncated, RLMeshValue** info)
     {
-        Inside = true;
+        var target = Running = Target(env);
         try
         {
-            var target = Target(env);
             StepResult result;
             try { result = target.Step(action == null ? Value.None : Value.Copy(action)); }
             finally { target.Stopping?.PassOn(); }
@@ -84,33 +83,31 @@ internal static unsafe class Callbacks
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Inside = false; }
+        finally { Running = null; }
     }
 
     [MonoPInvokeCallback(typeof(PlanFn))]
     private static RLMeshStatus Plan(IntPtr env, RLMeshValue** actions, UIntPtr count)
     {
-        Inside = true;
+        var target = Running = Target(env);
         try
         {
             var plan = new Value[(int)count];
             for (int i = 0; i < plan.Length; i++) plan[i] = Value.Copy(actions[i]);
-            var target = Target(env);
             try { target.Plan(plan); }
             finally { target.Stopping?.PassOn(); }
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Inside = false; }
+        finally { Running = null; }
     }
 
     [MonoPInvokeCallback(typeof(RenderFn))]
     private static RLMeshStatus Render(IntPtr env, RLMeshValue** frame)
     {
-        Inside = true;
+        var target = Running = Target(env);
         try
         {
-            var target = Target(env);
             Value? frameNow;
             try { frameNow = target.Render(); }
             finally { target.Stopping?.PassOn(); }
@@ -118,16 +115,16 @@ internal static unsafe class Callbacks
             return RLMeshStatus.RLMESH_OK;
         }
         catch (Exception error) { return Fail(error); }
-        finally { Inside = false; }
+        finally { Running = null; }
     }
 
     [MonoPInvokeCallback(typeof(CloseFn))]
     private static RLMeshStatus Close(IntPtr env)
     {
-        Inside = true;
-        try { Target(env).Close(); return RLMeshStatus.RLMESH_OK; }
+        var target = Running = Target(env);
+        try { target.Close(); return RLMeshStatus.RLMESH_OK; }
         catch (Exception error) { return Fail(error); }
-        finally { Inside = false; }
+        finally { Running = null; }
     }
 
     /// <summary>Sends the library's warnings somewhere else than to stderr. Null sends them back there, and must come before an unload.</summary>

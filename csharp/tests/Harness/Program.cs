@@ -11,7 +11,7 @@ using RLMesh.Tests;
 // Each check covers one way native code could reach a collected or closed environment.
 Action[] checks =
 {
-    Checks.CollectionDuringACall, Checks.DisposeWaitsForTheStepInProgress, Checks.StoppingInsideAStep, Checks.TwoServersShareAProcess,
+    Checks.CollectionDuringACall, Checks.DisposeWaitsForTheStepInProgress, Checks.StoppingInsideAStep, Checks.AStepWaitsForAnotherServer, Checks.TwoServersShareAProcess,
     Checks.AForgottenServerStops, Checks.AWaitKeepsItsServer, Checks.DisposeEndsAWait, Checks.AWaitReportsAFailedCloseThatAStepAskedFor, Checks.CloseRunsOnceWhereverTheServerFails, Checks.ShutdownAllEndsEverything, Checks.ACloseThatHangsHoldsUpNobody,
 };
 if (args.Length != 0)
@@ -106,6 +106,34 @@ static class Checks
             server.Dispose();
             Must(closed && env.Closes == 1 && env.Events[^1] == "closed", "Dispose returned after the one close, and that came after the steps: " + string.Join(", ", env.Events));
         }
+    }
+
+    internal static void AStepWaitsForAnotherServer()
+    {
+        using var closing = new ManualResetEventSlim();
+        using var close = new ManualResetEventSlim();
+        var other = new EnvServer(new Probe(what => { if (what == "closed") { closing.Set(); close.Wait(Deadline); } }));
+        other.Start();
+        bool own = true, early = true, stopped = false;
+        EnvServer? server = null;
+        server = new EnvServer(new Probe(null, step =>
+        {
+            if (step != 1) return;
+            own = server!.Wait();
+            var stop = Go(other.Shutdown);
+            closing.Wait(Deadline);
+            early = other.Wait(TimeSpan.Zero);
+            var release = Go(close.Set);
+            stopped = other.Wait();
+            stop.Join(Deadline);
+            release.Join(Deadline);
+        }));
+        server.Start();
+        NativeClient.Run(server.Address);
+        server.Dispose();
+        other.Dispose();
+        Must(!own, "a step does not wait for its own server");
+        Must(!early && stopped, "a step waits until another server has stopped");
     }
 
     internal static void TwoServersShareAProcess()

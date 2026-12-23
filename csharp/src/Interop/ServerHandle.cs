@@ -171,6 +171,9 @@ internal sealed unsafe class ServerHandle : SafeHandle
     internal bool Wait(TimeSpan? timeout)
     {
         if (timeout == Timeout.InfiniteTimeSpan) timeout = null;
+        // A server stops only after its environments' calls, and this may be one.
+        bool own = authored.Exists(env => ReferenceEquals(env, Callbacks.Running));
+        if (own) timeout = TimeSpan.Zero;
         bool stopped = false;
         try
         {
@@ -183,7 +186,7 @@ internal sealed unsafe class ServerHandle : SafeHandle
             });
         }
         catch (ObjectDisposedException) { stopped = down.Wait(timeout is { } limit && limit < Longest ? limit : Longest); }
-        if (!stopped || Callbacks.Inside) return stopped;
+        if (!stopped || own) return stopped;
         // A shutdown that someone asked for has returned from the library, and is about to say how it went.
         if (asked) down.Wait();
         Report();
