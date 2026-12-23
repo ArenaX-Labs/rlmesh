@@ -502,8 +502,6 @@ fn confirmed_terminal_summary(inspected: Result<Option<ContainerState>>) -> Opti
 }
 
 fn render_dockerfile(spec: &EffectiveSandboxSpec) -> Result<String> {
-    validate_dockerfile_token("base_image", &spec.base_image)?;
-
     let source_copy = match &spec.resolved_source {
         ResolvedEnvironmentSourceRef::Gym(_) => "",
         ResolvedEnvironmentSourceRef::Hf(_) => "COPY source /opt/rlmesh/source\n",
@@ -572,14 +570,6 @@ fn render_package_install_command(spec: &EffectiveSandboxSpec) -> String {
     }
 
     parts.join(" && ")
-}
-
-fn validate_dockerfile_token(label: &str, value: &str) -> Result<()> {
-    anyhow::ensure!(
-        !value.contains('\n') && !value.contains('\r'),
-        "{label} must not contain newlines"
-    );
-    Ok(())
 }
 
 fn command_output(output: &std::process::Output) -> String {
@@ -823,26 +813,19 @@ fn list_owned_containers() -> Result<Vec<OwnedContainer>> {
 fn parse_owned_containers(raw: &str) -> Vec<OwnedContainer> {
     raw.lines()
         .filter_map(|line| {
-            let mut fields = line.split('|');
-            let id = fields.next()?.trim();
-            let owner_pid = fields.next().unwrap_or("").trim();
-            let owner_pid_namespace_or_status = fields.next().unwrap_or("").trim();
-            let status = fields.next();
-            let (owner_pid_namespace, status) = match status {
-                Some(status) => (
-                    (!owner_pid_namespace_or_status.is_empty())
-                        .then(|| owner_pid_namespace_or_status.to_string()),
-                    status.trim(),
-                ),
-                None => (None, owner_pid_namespace_or_status),
-            };
+            let mut fields = line.split('|').map(str::trim);
+            let id = fields.next()?;
+            let owner_pid = fields.next()?;
+            let owner_pid_namespace = fields.next()?;
+            let status = fields.next()?;
             if id.is_empty() || status.is_empty() {
                 return None;
             }
             Some(OwnedContainer {
                 id: id.to_string(),
                 owner_pid: owner_pid.parse::<u32>().ok(),
-                owner_pid_namespace,
+                owner_pid_namespace: (!owner_pid_namespace.is_empty())
+                    .then(|| owner_pid_namespace.to_string()),
                 status: status.to_string(),
             })
         })
