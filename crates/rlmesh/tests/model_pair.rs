@@ -170,7 +170,7 @@ async fn a_cold_driver_reaches_its_first_predict_with_one_link_one_handshake_and
     assert_eq!(stats.handshakes, 1);
     assert_eq!(stats.requests, 3, "then the predict: {stats:?}");
     assert_eq!(
-        probe.counts().requests,
+        probe.requests(),
         2,
         "the model ran the resolve and the predict"
     );
@@ -541,7 +541,7 @@ async fn a_served_model_whose_describe_fails_against_a_chunking_env_leaves_no_ro
         .await;
     assert!(refused.is_err(), "the describe is not JSON");
     assert_eq!(
-        probe.counts().requests,
+        probe.requests(),
         1,
         "the model answered the describe and never resolved the route"
     );

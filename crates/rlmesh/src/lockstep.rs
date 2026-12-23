@@ -21,8 +21,8 @@ pub use error::{GymError, STOPPED_SERVING, WENT_AWAY};
 pub use exchange::{DirectLink, LockstepHandler, LockstepLink, Request};
 pub use map::{GymEnvInfo, GymMap};
 pub use model::{
-    ModelBinding, ModelConnection, ModelLink, ModelServerCounts, ModelServerProbe, ModelService,
-    ServedModel, model_dials,
+    ModelBinding, ModelConnection, ModelLink, ModelServerProbe, ModelService, ServedModel,
+    model_dials,
 };
 pub use pair::{EnvBinding, PairLink, bind_env};
 pub use rlmesh_session::address::is_v2_address;
