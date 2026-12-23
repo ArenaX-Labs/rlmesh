@@ -60,6 +60,7 @@ impl PyModel {
                 configure_fn,
                 envs: envs.clone(),
                 spec_fn,
+                last_error: last_error.clone(),
             }) as Arc<dyn RouteResolver>
         });
         let predict = PyPredict {

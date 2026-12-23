@@ -247,6 +247,9 @@ pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
 
 /// `raised`, unless it is a refused resolve that `error` says more about.
 pub(crate) fn said_more(py: Python<'_>, raised: PyErr, error: Error) -> PyErr {
+    if !raised.is_instance_of::<pyo3::exceptions::PyException>(py) {
+        return raised;
+    }
     let text = raw_exception_text(raised.value(py));
     let more = error.class() == rlmesh::ErrorClass::AdapterResolutionError && {
         let message = error.to_string();

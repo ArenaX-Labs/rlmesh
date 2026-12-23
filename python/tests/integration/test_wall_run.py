@@ -399,6 +399,20 @@ def test_ctrl_c_gives_the_robot_back_at_once_and_a_second_ends_the_program(
             run.result(WAIT)
 
 
+def test_a_ctrl_c_while_the_run_reads_the_spec_stays_one(
+    arm: Arm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def pressed(_: object) -> str:
+        signal.raise_signal(signal.SIGINT)
+        return ""
+
+    monkeypatch.setattr("rlmesh.adapters.resolver.spec_text", pressed)
+    spec = adapt.ModelSpec({}, adapt.Action(GRIPPER))
+    model = rlmesh.numpy.Model(lambda obs: np.array([1.0], np.float32), spec=spec)
+    with closing(model), pytest.raises(KeyboardInterrupt):
+        model.run(arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20))
+
+
 SERVES_DURING_A_RUN = """
 import sys, threading, time
 import gymnasium

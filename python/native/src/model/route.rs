@@ -56,6 +56,7 @@ pub(super) struct PyRouteResolver {
     pub(super) configure_fn: Py<PyAny>,
     pub(super) envs: RouteEnvs,
     pub(super) spec_fn: Option<Py<PyAny>>,
+    pub(super) last_error: super::LastPyError,
 }
 
 #[async_trait]
@@ -67,7 +68,14 @@ impl RouteResolver for PyRouteResolver {
         };
         let spec = crate::gate::attach(|py| spec_fn.call0(py)?.extract::<Option<String>>(py));
         let spec = spec.map_err(|err| {
-            RLMeshError::adapter_resolution(crate::gate::attach(|py| err.value(py).to_string()))
+            let (said, ends) = crate::gate::attach(|py| {
+                let ends = !err.is_instance_of::<pyo3::exceptions::PyException>(py);
+                (err.value(py).to_string(), ends)
+            });
+            if ends {
+                self.last_error.keep_first(err);
+            }
+            RLMeshError::adapter_resolution(said)
         })?;
         Ok(match spec {
             Some(spec) => Drives::Spec(Box::new(SpecMetadata::from_json(&spec)?)),
