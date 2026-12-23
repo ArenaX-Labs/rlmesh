@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import json
 import socket
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 WAIT = 30.0
@@ -55,3 +60,56 @@ def served_model(model: Any, name: str = "policy", **options: Any) -> Iterator[s
         model.close()
         thread.join(10)
         assert not thread.is_alive()
+
+
+class ServedProcess:
+    """``python -m rlmesh.serve`` in ``folder``, once it serves or has ended; then ``address`` is empty."""
+
+    def __init__(self, folder: Path, *args: str, env: dict[str, str]) -> None:
+        from rlmesh.launch import launch_identity, launched_address
+
+        identity, _ = launch_identity()
+        self.files = Path(tempfile.mkdtemp(prefix="served-", dir=folder))
+        self.ready, self.log = self.files / "ready.json", self.files / "log"
+        with self.log.open("w") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "rlmesh.serve", *args],
+                cwd=folder,
+                env={
+                    **env,
+                    "RLMESH_HOST_IDENTITY": identity,
+                    "RLMESH_ADDRESS": "127.0.0.1:0",
+                    "RLMESH_READY_FILE": str(self.ready),
+                },
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        self.address = ""
+        try:
+            self.wait_until("the server to be ready", self.ready.exists)
+        except BaseException:
+            self.kill()
+            raise
+        if self.ready.exists():
+            at = json.loads(self.ready.read_text(encoding="utf-8"))
+            self.address = launched_address(
+                identity, f"127.0.0.1:{at['port']}", at["participant"]
+            )
+
+    def wait_until(self, what: str, done: Callable[[], object]) -> None:
+        """Returns as well when the process ends."""
+        wait_until(
+            what,
+            lambda: done() or self.process.poll() is not None,
+            self.output,
+            timeout=60,
+            interval=0.05,
+        )
+
+    def output(self) -> str:
+        return self.log.read_text(encoding="utf-8")
+
+    def kill(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
