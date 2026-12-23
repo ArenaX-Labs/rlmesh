@@ -4,12 +4,15 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
 from rlmesh_system.support.wheel import (
     WheelStatus,
     inspect_wheel,
     select_wheel,
     wheel_tag_prefix,
 )
+
+GLIBC = ("manylinux", "x86_64")
 
 
 def _touch_wheel(path: Path, *, mtime: float) -> None:
@@ -29,8 +32,8 @@ def test_select_wheel_matches_python_tag(tmp_path: Path) -> None:
     _touch_wheel(cp310, mtime=1000.0)
     _touch_wheel(cp311, mtime=1000.0)
 
-    assert select_wheel(tmp_path, "3.10") == cp310
-    assert select_wheel(tmp_path, "3.11") == cp311
+    assert select_wheel(tmp_path, "3.10", GLIBC) == cp310
+    assert select_wheel(tmp_path, "3.11", GLIBC) == cp311
 
 
 def test_select_wheel_prefers_newest_matching(tmp_path: Path) -> None:
@@ -39,13 +42,45 @@ def test_select_wheel_prefers_newest_matching(tmp_path: Path) -> None:
     _touch_wheel(older, mtime=1000.0)
     _touch_wheel(newer, mtime=2000.0)
 
-    assert select_wheel(tmp_path, "3.11") == newer
+    assert select_wheel(tmp_path, "3.11", GLIBC) == newer
+
+
+@pytest.mark.parametrize(
+    ("host", "platform"),
+    [
+        (GLIBC, "manylinux_2_17_x86_64.manylinux2014_x86_64"),
+        (("manylinux", "aarch64"), "manylinux_2_17_aarch64.manylinux2014_aarch64"),
+        (("musllinux", "x86_64"), "musllinux_1_2_x86_64"),
+        (("macosx", "arm64"), "macosx_11_0_arm64"),
+        (("macosx", "x86_64"), "macosx_10_12_x86_64"),
+        (("win", "x86_64"), "win_amd64"),
+    ],
+)
+def test_select_wheel_takes_this_hosts_wheel_from_the_whole_release(
+    tmp_path: Path, host: tuple[str, str], platform: str
+) -> None:
+    platforms = [
+        "macosx_11_0_arm64",
+        "macosx_10_12_x86_64",
+        "manylinux_2_17_aarch64.manylinux2014_aarch64",
+        "manylinux_2_17_x86_64.manylinux2014_x86_64",
+        "musllinux_1_2_aarch64",
+        "musllinux_1_2_x86_64",
+        "win_amd64",
+    ]
+    for age, name in enumerate(platforms):
+        _touch_wheel(tmp_path / f"rlmesh-0.2.0-cp311-abi3-{name}.whl", mtime=1000 - age)
+
+    chosen = select_wheel(tmp_path, "3.11", host)
+
+    assert chosen is not None
+    assert chosen.name == f"rlmesh-0.2.0-cp311-abi3-{platform}.whl"
 
 
 def test_select_wheel_returns_none_without_match(tmp_path: Path) -> None:
     _touch_wheel(tmp_path / "rlmesh-0.1.0-cp310-cp310-linux.whl", mtime=1000.0)
 
-    assert select_wheel(tmp_path, "3.11") is None
+    assert select_wheel(tmp_path, "3.11", GLIBC) is None
 
 
 def test_wheel_status_flags_stale_wheel() -> None:
