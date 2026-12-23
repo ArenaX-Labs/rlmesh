@@ -246,7 +246,8 @@ def gripper(
     """Gripper openings: ``pos [1]``, 0 closed to 1 open.
 
     ``open`` and ``closed`` are the model's values for each end (default 1
-    and 0) when they differ from the robot's.
+    and 0) when they differ from the robot's. A model that gives metres
+    (``units={"pos": "m"}``) states both, such as ``open=0.08, closed=0.0``.
     """
     return entry(
         "gripper",

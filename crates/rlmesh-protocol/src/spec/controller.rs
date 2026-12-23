@@ -395,9 +395,10 @@ pub struct Action {
     pub hz: Option<f64>,
     /// Actions per chunk.
     pub chunk: u32,
-    /// Gripper: the model value meaning open.
+    /// Gripper: the model's value for open, in the entry's unit (`None`: 1; in metres both ends
+    /// are given).
     pub open: Option<f64>,
-    /// Gripper: the model value meaning closed.
+    /// Gripper: the model's value for closed, as `open` (`None`: 0).
     pub closed: Option<f64>,
     /// When a chunk starts.
     pub t0: ChunkStart,
@@ -905,7 +906,16 @@ fn action(name: &str, value: Value, controller_allow: Allows) -> Result<Action, 
     for (key, value) in [("open", decl.open), ("closed", decl.closed)] {
         value.map(|v| finite(&where_, key, v)).transpose()?;
     }
-    if decl.open.unwrap_or(1.0) == decl.closed.unwrap_or(0.0) {
+    // In metres an end that is left out is no 0 or 1, and the binder refuses it.
+    let normalized = entry
+        .units
+        .iter()
+        .all(|(_, unit)| unit == crate::spec::units::NORMALIZED);
+    let same = match (decl.open, decl.closed) {
+        (Some(open), Some(closed)) => open == closed,
+        (open, closed) => normalized && open.unwrap_or(1.0) == closed.unwrap_or(0.0),
+    };
+    if same {
         return Err(format!("{where_}: open and closed must differ"));
     }
     let t0 = match decl.t0.as_deref() {

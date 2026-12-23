@@ -214,7 +214,7 @@ pub fn pose() -> Pose {
 /// Gripper openings: `pos [1]`, 0 closed to 1 open.
 ///
 /// `open` and `closed` are the model's values for each end (default 1 and
-/// 0) when they differ from the robot's.
+/// 0) when they differ from the robot's. A model that gives metres states both.
 pub fn gripper() -> Gripper {
     Gripper(Draft::new("gripper"))
 }

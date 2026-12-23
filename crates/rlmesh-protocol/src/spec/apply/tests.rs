@@ -547,11 +547,11 @@ fn a_gripper_opens_and_closes_where_its_model_says_in_any_unit() {
                 r#""open": 0.1, "closed": 0.02, "units": {"pos": "m"}"#,
                 (0.02, 0.1),
             ),
-            (r#""open": 0.08, "units": {"pos": "m"}"#, (0.02, 0.08)),
             (
-                r#""open": 0, "closed": 1, "units": {"pos": "m"}"#,
-                (1.0, 0.0),
+                r#""open": 0, "closed": 0.05, "units": {"pos": "m"}"#,
+                (0.05, 0.0),
             ),
+            (r#""open": 0.5"#, (0.0, 0.5)),
             (
                 r#""closed": 0.5, "units": {"pos": "normalized"}"#,
                 (0.5, 1.0),
