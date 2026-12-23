@@ -81,8 +81,7 @@ def _split(preprocess: Callable[[Any], Any], corner: Corner | None) -> Corner | 
 #: Stands for a subclass that is its own policy: holding itself would be a cycle.
 _ITSELF = object()
 
-_CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
-PREDICT_CORNERS = _CORNERS
+PREDICT_CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
 _ModelT = TypeVar("_ModelT", bound="ModelBase[Any, Any]")
 
 _NATIVE_CHUNK_WITHOUT_CORNER = (
@@ -367,7 +366,9 @@ class ModelBase(Generic[ObsT, ActT]):
         The keywords are checked against ``load``'s signature and :attr:`params` first, and a wrong
         one raises :class:`~rlmesh.params.ParamError`. A served model is built the same way.
         """
-        if all(getattr(cls, name) is getattr(ModelBase, name) for name in _CORNERS):
+        if all(
+            getattr(cls, name) is getattr(ModelBase, name) for name in PREDICT_CORNERS
+        ):
             raise TypeError(
                 f"{cls.__name__}.from_config() needs an authored Model subclass "
                 "(one that implements predict() or another predict corner); wrap "
@@ -429,7 +430,7 @@ class ModelBase(Generic[ObsT, ActT]):
                 return None
             return cast("Corner", weakly(self, getattr(self, method_name)))
 
-        corners = {name: _overridden(name) for name in _CORNERS}
+        corners = {name: _overridden(name) for name in PREDICT_CORNERS}
         self._served_address: str | None = None
         self._samples_randomly = False
         from ._coerce import RANDOM_SAMPLE
