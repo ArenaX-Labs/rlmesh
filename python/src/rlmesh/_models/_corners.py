@@ -133,83 +133,41 @@ def _debatch(
 ) -> Corner:
     """A single-lane corner from a batched one; the lane's context goes down as a list of one."""
     takes_context = accepts_context(batched_fn, arity)
+    forward = _forward_of(batched_fn)
+
+    def answer(context: object, *args: object) -> object:
+        contexts = None if context is None else [context]
+        given = (*args, contexts) if takes_context and contexts is not None else args
+        batch = forward(*given)
+        return split_lanes(bridge, batch, 1, space_of, contexts, chunks=arity == 2)[0]
+
+    def stacked(observation: object) -> object:
+        return bridge.tree_stack([observation])
+
+    def predict_one(batch: object, context: object = None) -> object:
+        return answer(context, batch)
+
+    def predict_chunk_one(
+        batch: object, horizon: object, context: object = None
+    ) -> object:
+        return answer(context, batch, horizon)
+
     if isinstance(batched_fn, Split):
-        return _debatch_split(
-            bridge, batched_fn, space_of, arity=arity, takes_context=takes_context
+        preprocess = batched_fn.preprocess
+        return Split(
+            lambda observation: preprocess(stacked(observation)),
+            predict_one if arity == 1 else predict_chunk_one,
         )
 
-    def lone(answer: object, context: object) -> object:
-        contexts = None if context is None else [context]
-        return split_lanes(bridge, answer, 1, space_of, contexts, chunks=arity == 2)[0]
-
-    if arity == 1:
-
-        def derived_predict(observation: object, context: object = None) -> object:
-            fused = bridge.tree_stack([observation])
-            args = (
-                (fused, [context])
-                if takes_context and context is not None
-                else (fused,)
-            )
-            return lone(batched_fn(*args), context)
-
-        return derived_predict
+    def derived_predict(observation: object, context: object = None) -> object:
+        return answer(context, stacked(observation))
 
     def derived_predict_chunk(
         observation: object, horizon: object, context: object = None
     ) -> object:
-        fused = bridge.tree_stack([observation])
-        args = (
-            (fused, horizon, [context])
-            if takes_context and context is not None
-            else (fused, horizon)
-        )
-        return lone(batched_fn(*args), context)
+        return answer(context, stacked(observation), horizon)
 
-    return derived_predict_chunk
-
-
-def _debatch_split(
-    bridge: ValueBridge,
-    batched: Split,
-    space_of: ActionSpace,
-    *,
-    arity: Literal[1, 2],
-    takes_context: bool,
-) -> Split:
-    preprocess_batch = batched.preprocess
-    forward = batched.forward
-
-    def preprocess_one(observation: object) -> object:
-        return preprocess_batch(bridge.tree_stack([observation]))
-
-    def lone(answer: object, context: object) -> object:
-        contexts = None if context is None else [context]
-        return split_lanes(bridge, answer, 1, space_of, contexts, chunks=arity == 2)[0]
-
-    if arity == 1:
-
-        def forward_one(preprocessed: object, context: object = None) -> object:
-            args = (
-                (preprocessed, [context])
-                if takes_context and context is not None
-                else (preprocessed,)
-            )
-            return lone(forward(*args), context)
-
-        return Split(preprocess_one, forward_one)
-
-    def forward_chunk_one(
-        preprocessed: object, horizon: object, context: object = None
-    ) -> object:
-        args = (
-            (preprocessed, horizon, [context])
-            if takes_context and context is not None
-            else (preprocessed, horizon)
-        )
-        return lone(forward(*args), context)
-
-    return Split(preprocess_one, forward_chunk_one)
+    return derived_predict if arity == 1 else derived_predict_chunk
 
 
 def _first_frame(chunk: object, space: Any = None) -> object:
