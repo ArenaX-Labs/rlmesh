@@ -470,3 +470,24 @@ fn a_chunk_the_heap_has_no_room_for_counts_its_actions_as_no_memory() {
     assert_eq!(outcome.no_memory, 0);
     assert!(f.tick(MS).action.is_some());
 }
+
+#[test]
+fn a_machine_that_slept_makes_its_part_safe_and_takes_only_what_is_computed_since() {
+    let mut f = Fixture::new();
+    let lease = f.grant("controller", 0);
+    f.publish(0);
+    f.accept(f.chunk("controller", &lease, 1, 0, 5), 0).unwrap();
+    assert_eq!(f.tick(0).mode, EdgeMode::Driving);
+    f.edge.woke(MS);
+    let woken = f.tick(MS);
+    assert!(
+        woken.safe_behavior.is_some() && woken.action.is_none(),
+        "{woken:?}"
+    );
+    let old = f.chunk("controller", &lease, 2, 0, 5);
+    assert_eq!(f.accept(old, MS), Err(Rejection::TooOld));
+    assert!(f.tick(2 * MS).action.is_none());
+    f.accept(f.chunk("controller", &lease, 3, 2 * MS, 5), 2 * MS)
+        .unwrap();
+    assert_eq!(f.tick(2 * MS).mode, EdgeMode::Driving);
+}

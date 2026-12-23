@@ -102,17 +102,31 @@ impl Clock for SystemMonotonicClock {
 }
 
 #[cfg(unix)]
+fn machine_ns() -> i64 {
+    read_ns(libc::CLOCK_MONOTONIC)
+}
+
+/// How long the machine has been suspended since it started, on a system whose monotonic clock
+/// does not count it (Linux). Elsewhere that clock runs on, and this is 0.
+pub(crate) fn suspended_ns() -> i64 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    return read_ns(libc::CLOCK_BOOTTIME) - read_ns(libc::CLOCK_MONOTONIC);
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    0
+}
+
+#[cfg(unix)]
 // clock_gettime into a local timespec; the field types differ by target
 // (`time_t` is 32 bits on some), hence the widening conversions.
 #[allow(unsafe_code, clippy::useless_conversion)]
-fn machine_ns() -> i64 {
+fn read_ns(clock: libc::clockid_t) -> i64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: `ts` is a valid, writable timespec and CLOCK_MONOTONIC is
-    // always available on the platforms this crate builds for.
-    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts) };
+    // SAFETY: `ts` is a valid, writable timespec and `clock` is always available on the
+    // platforms this crate builds for.
+    let rc = unsafe { libc::clock_gettime(clock, &raw mut ts) };
     debug_assert_eq!(rc, 0);
     i64::from(ts.tv_sec)
         .saturating_mul(1_000_000_000)
