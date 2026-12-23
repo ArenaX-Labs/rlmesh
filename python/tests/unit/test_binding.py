@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import rlmesh
 import rlmesh.numpy
+from live_support import NoViewer
 from rlmesh._models._view import ViewerDriver
 
 
@@ -128,29 +129,12 @@ class _ForeverEnv:
         pass
 
 
-class _SkipDriver:
+class _QuitDriver(NoViewer):
     def __init__(self) -> None:
         self._steps = 0
 
     def feed(self, *, steps: int, **_: Any) -> None:
         self._steps = steps
-
-    def consume_skip(self) -> bool:
-        return self._steps >= 1
-
-    def quit_requested(self) -> bool:
-        return False
-
-    def pace(self) -> float:
-        return 0.0
-
-    def close(self, *, hold: bool = True) -> None:
-        pass
-
-
-class _QuitDriver(_SkipDriver):
-    def consume_skip(self) -> bool:
-        return False
 
     def quit_requested(self) -> bool:
         return self._steps >= 1

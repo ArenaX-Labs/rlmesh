@@ -6,6 +6,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import rlmesh
+from live_support import NoViewer
 from rlmesh import spaces
 from rlmesh._models._view import ViewerDriver
 
@@ -100,21 +101,12 @@ def test_viewer_truncation_evicts_model_state_before_the_next_reset() -> None:
         ) -> tuple[int, float, bool, bool, dict[str, object]]:
             return 0, 0.0, False, False, {}
 
-    class Skip:
+    class Skip(NoViewer):
         def feed(self, *, steps: int, **kwargs: Any) -> None:
             self.steps = steps
 
         def consume_skip(self) -> bool:
             return self.steps >= 1
-
-        def quit_requested(self) -> bool:
-            return False
-
-        def pace(self) -> None:
-            pass
-
-        def close(self, **kwargs: Any) -> None:
-            pass
 
     model = rlmesh.Model(
         lambda obs: 0, on_episode_end=lambda episode_id: ended.append(episode_id)
@@ -208,21 +200,9 @@ def test_binding_viewer_receives_the_shared_terminal_outcome() -> None:
         ) -> tuple[int, float, bool, bool, dict[str, object]]:
             return 0, 1.0, True, False, {"is_success": True}
 
-    class View:
+    class View(NoViewer):
         def feed(self, *, outcome: str, **kwargs: Any) -> None:
             outcomes.append(outcome)
-
-        def consume_skip(self) -> bool:
-            return False
-
-        def quit_requested(self) -> bool:
-            return False
-
-        def pace(self) -> None:
-            pass
-
-        def close(self, **kwargs: Any) -> None:
-            pass
 
     with rlmesh.Model(lambda obs: 0).bind(Success()) as binding:
         binding._view = cast(ViewerDriver, View())
@@ -242,7 +222,7 @@ def test_run_viewer_shows_how_the_last_episode_ended_on_the_next_one(
         ) -> tuple[int, float, bool, bool, dict[str, object]]:
             return 0, 1.0, True, False, {"is_success": True}
 
-    class View:
+    class View(NoViewer):
         def __init__(self, config: object) -> None:
             pass
 
@@ -250,18 +230,6 @@ def test_run_viewer_shows_how_the_last_episode_ended_on_the_next_one(
             self, *, episode: int, steps: int, outcome: str, **kwargs: Any
         ) -> None:
             frames.append((episode, steps, outcome))
-
-        def consume_skip(self) -> bool:
-            return False
-
-        def quit_requested(self) -> bool:
-            return False
-
-        def pace(self) -> None:
-            pass
-
-        def close(self, **kwargs: Any) -> None:
-            pass
 
     monkeypatch.setattr("rlmesh._models._view.ViewerDriver", View)
     rlmesh.Model(lambda obs: 0).run(Success(), episodes=2, view="terminal")
@@ -280,24 +248,15 @@ def test_viewer_receives_shared_step_timings(
         ) -> tuple[int, float, bool, bool, dict[str, object]]:
             return 0, 1.0, False, False, {}
 
-    class View:
+    class View(NoViewer):
         def __init__(self, config: object) -> None:
             pass
 
         def feed(self, **kwargs: Any) -> None:
             frames.append(kwargs)
 
-        def consume_skip(self) -> bool:
-            return False
-
         def quit_requested(self) -> bool:
             return bool(frames and frames[-1]["steps"] >= 1)
-
-        def pace(self) -> None:
-            pass
-
-        def close(self, **kwargs: Any) -> None:
-            pass
 
     monkeypatch.setattr("rlmesh._models._view.ViewerDriver", View)
     monkeypatch.setattr("rlmesh._models._binding.ViewerDriver", View)

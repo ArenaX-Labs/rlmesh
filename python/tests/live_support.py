@@ -62,6 +62,25 @@ def served_model(model: Any, name: str = "policy", **options: Any) -> Iterator[s
         assert not thread.is_alive()
 
 
+class NoViewer:
+    """A viewer that shows nothing and asks for nothing."""
+
+    def feed(self, **_: Any) -> None:
+        pass
+
+    def pace(self) -> float:
+        return 0.0
+
+    def consume_skip(self) -> bool:
+        return False
+
+    def quit_requested(self) -> bool:
+        return False
+
+    def close(self, *, hold: bool = True) -> None:
+        pass
+
+
 class ServedProcess:
     """``python -m rlmesh.serve`` in ``folder``, once it serves or has ended; then ``address`` is empty."""
 

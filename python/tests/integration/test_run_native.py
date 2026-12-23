@@ -12,7 +12,7 @@ import pytest
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
-from live_support import wait_until
+from live_support import NoViewer, wait_until
 
 
 class CountEnv:
@@ -241,7 +241,7 @@ def test_run_on_an_open_handle_explains_the_lease_conflict() -> None:
         server.shutdown()
 
 
-class _ScriptedViewer:
+class _ScriptedViewer(NoViewer):
     def __init__(
         self,
         skip_after: tuple[int, ...] = (),
