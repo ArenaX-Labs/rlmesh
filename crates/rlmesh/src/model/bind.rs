@@ -54,18 +54,8 @@ impl Binding {
         connect: crate::lockstep::ConnectOptions,
     ) -> Result<Self> {
         let address = &crate::address::env_address(address);
-        if let Some(why) = crate::address::bare_port(address) {
-            return Err(Error::invalid_argument(format!(
-                "Model.bind({address:?}): {why}"
-            )));
-        }
-        if !crate::address::is_v2(address) {
-            let address = crate::address::redact(address);
-            return Err(Error::invalid_argument(format!(
-                "Model.bind({address:?}): a v1 env endpoint, which rlmesh 0.2 no longer dials; \
-                 serve the env at a session address (EnvServer(env, \":0/name\")), or pass the \
-                 env object itself"
-            )));
+        if let Some(why) = crate::address::refusal(address, "env") {
+            return Err(Error::invalid_argument(format!("Model.bind: {why}")));
         }
         let connected = LockstepEnv::connect(address, connect).await?;
         if connected.num_envs != 1 {

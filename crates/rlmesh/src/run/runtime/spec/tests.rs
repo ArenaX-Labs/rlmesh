@@ -45,12 +45,12 @@ fn validate_rejects_what_needs_a_reset_the_env_owns() {
         (
             "a trial base",
             |spec| spec.trial_index_base = Some(5),
-            "trial_index_base requires an env with autoreset disabled",
+            "trial_index_base cannot apply to an env that resets itself",
         ),
         (
             "episode seeds",
             |spec| spec.episode_seeds = vec![1, 2],
-            "episode_seeds requires an env with autoreset disabled",
+            "seeds cannot apply to an env that resets itself",
         ),
     ];
     for (row, ask, refusal) in rows {

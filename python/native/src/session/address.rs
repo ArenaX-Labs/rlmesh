@@ -39,19 +39,19 @@ pub(super) fn parse_address<'py>(
     Ok(d)
 }
 
-/// Whether ``text`` is an address of 0.2, not a 0.1 endpoint (a port, ``tcp://``, ``unix://``).
+/// Why ``text`` is no address of a program called something like ``name``, and what to write.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
         module = "rlmesh._rlmesh",
         python = r#"
-def is_v2_address(text: str) -> bool: ...
+def refused_address(text: str, name: str) -> str | None: ...
 "#
     )
 )]
 #[pyfunction]
-pub(super) fn is_v2_address(text: &str) -> bool {
-    rlmesh_session::address::is_v2_address(text)
+pub(super) fn refused_address(text: &str, name: &str) -> Option<String> {
+    rlmesh::binding::address_refusal(text, name)
 }
 
 /// An env's participant address: a lone ``host:port`` is short for ``host:port/env``.

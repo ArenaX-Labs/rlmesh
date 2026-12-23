@@ -82,8 +82,11 @@ def observation_converter(space: Any, batched: bool = False) -> Convert | None:
     return None
 
 
+_MISFIT = "the action does not fit its space"
+
+
 def _refuse(where: str, what: str) -> TypeError:
-    return TypeError(f"{where}: {what}")
+    return TypeError(f"{_MISFIT}: {where}: {what}")
 
 
 def _cast(value: Any, dtype: Any, where: str) -> Any:
@@ -99,7 +102,7 @@ def _cast(value: Any, dtype: Any, where: str) -> Any:
             number = outside.flat[0]
             held = np.iinfo(dtype)
             raise ValueError(
-                f"{where}: {number} does not fit the space's {dtype}, "
+                f"{_MISFIT}: {where}: {number} does not fit the space's {dtype}, "
                 f"which holds {held.min} to {held.max}"
             )
         return cast_array

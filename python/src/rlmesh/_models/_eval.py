@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import os
+import sys
 import threading
+import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -643,10 +646,46 @@ class _HookList(RunHooks):
             raise error
 
 
+def _listed(hooks: Iterable[RunHooks]) -> tuple[RunHooks, ...]:
+    from ..recorder import Recorder
+
+    try:
+        return tuple(hooks)
+    except TypeError:
+        given = type(hooks).__name__
+        want = (
+            "record with hooks=recorder.capture(model=..., env=...)"
+            if isinstance(hooks, Recorder)
+            else "subclass rlmesh.RunHooks and override what you need, such as on_step"
+        )
+        raise TypeError(
+            f"hooks= takes a RunHooks or a list of them, not a {given}: {want}"
+        ) from None
+
+
+def _warn_of_misspelt(hook: RunHooks) -> None:
+    level, frame = 1, sys._getframe()  # pyright: ignore[reportPrivateUsage]
+    while frame.f_back and frame.f_globals["__name__"].partition(".")[0] == "rlmesh":
+        level, frame = level + 1, frame.f_back
+    known = [name for name in vars(RunHooks) if not name.startswith("_")]
+    for name in dir(type(hook)):
+        if name in known or not name.startswith(("on_", "transform_")):
+            continue
+        if meant := difflib.get_close_matches(name, known, n=1, cutoff=0.7):
+            warnings.warn(
+                f"{type(hook).__name__}.{name} is never called: a run calls {meant[0]}",
+                stacklevel=level,
+            )
+
+
 def as_hooks(hooks: HooksArg) -> RunHooks | None:
     if hooks is None or isinstance(hooks, RunHooks):
+        if hooks is not None:
+            _warn_of_misspelt(hooks)
         return hooks
-    listed = tuple(hooks)
+    listed = _listed(hooks)
+    for hook in listed:
+        _warn_of_misspelt(hook)
     if not listed:
         return None
     return listed[0] if len(listed) == 1 else _HookList(listed)

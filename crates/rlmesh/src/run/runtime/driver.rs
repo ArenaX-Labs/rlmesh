@@ -448,15 +448,18 @@ where
         if options.is_none()
             && !trials.is_empty()
             && self.spec.trial_index_base() != 0
+            && self.spec.episode_seeds.is_empty()
+            && self.spec.base_seed.is_none()
             && !self.trial_options_warned.swap(true, Ordering::Relaxed)
         {
             tracing::warn!(
                 env_id = %self.spec.env_id,
                 key = ENV_RESET_OPTIONS_KEY,
                 option = option_key,
-                "trial_index_base is set but the env contract declares no such reset \
-                 option; the ordinal is recorded on the episode events and summaries \
-                 but not delivered to the env",
+                "the env is not told that this run's trials start at {}, as one share of several \
+                 does: it takes no such reset option. Give the run seeds, so that its episodes \
+                 differ from another share's",
+                self.spec.trial_index_base(),
             );
         }
         options

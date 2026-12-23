@@ -266,9 +266,8 @@ class EnvTarget:
                     "an open RemoteEnv holds its env's lease, so close it and pass the address: bind(address)",
                 )
             from .._client._remote_base import RemoteClientBase
-            from .._rlmesh import is_v2_address
 
-            if isinstance(payload, RemoteClientBase) and is_v2_address(payload.address):
+            if isinstance(payload, RemoteClientBase):
                 from .._upgrade import removed
 
                 removed(

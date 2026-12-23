@@ -14,15 +14,24 @@ __all__ = [
     "factory_env",
     "local_contract",
     "local_edition",
+    "refuse_class",
     "serve_local",
     "shutdown_env",
 ]
+
+
+def refuse_class(env: object) -> None:
+    if isinstance(env, type):
+        raise TypeError(
+            f"{env.__name__} is an env class: pass an env, {env.__name__}()"
+        )
 
 
 def classify_env_target(target: object) -> tuple[str, Any]:
     if isinstance(target, str):
         return ("address", target)
     if hasattr(target, "reset") and hasattr(target, "step"):
+        refuse_class(target)
         if _native_contract(target) is not None:
             return ("handle", target)
         return ("env", target)
@@ -31,6 +40,11 @@ def classify_env_target(target: object) -> tuple[str, Any]:
     address = getattr(target, "address", None)
     if isinstance(address, str):
         return ("address", address)
+    if isinstance(target, (list, tuple)):
+        raise TypeError(
+            "run()/bind() take one env, not several: serve the copies together and run on "
+            'their address, EnvServer([make_env() for _ in range(4)], ":0")'
+        )
     raise TypeError(
         "run()/bind() expect a live env exposing reset() and step(), an "
         "EnvFactory exposing make(), an object exposing a dialable address, or "

@@ -12,9 +12,10 @@ use rlmesh::binding::env::{CoreConnect, EnvClientCore, VectorResetResult, Vector
 use rlmesh_spaces::spaces::SpaceSpec;
 
 use crate::spaces::{
-    ValueBackend, batched_space_values_to_py_neutral, env_contract_to_py, make_space,
-    meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
-    py_any_to_space_value_with_backend, space_value_to_py_neutral, tensor_from_shape,
+    ValueBackend, action_misfit, batched_space_values_to_py_neutral, env_contract_to_py,
+    make_space, meta_map_to_pydict, py_any_to_batched_space_values_with_backend,
+    py_any_to_meta_map, py_any_to_space_value_with_backend, space_value_to_py_neutral,
+    tensor_from_shape,
 };
 use crate::telemetry::{ProfileCollector, init_tracing, profiling_enabled};
 use crate::types::{space_value_size, to_py_err};
@@ -402,6 +403,7 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
                     &this.core.action_space,
                     ValueBackend::Native,
                 )
+                .map_err(|err| action_misfit(py, &this.core.action_space, err))
             })
             .collect::<PyResult<Vec<_>>>()?;
         this.core.plan_rpc(py, actions)
@@ -452,7 +454,8 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
             actions.bind(py),
             &this.core.action_space,
             ValueBackend::Native,
-        )?;
+        )
+        .map_err(|err| action_misfit(py, &this.core.action_space, err))?;
         let action_bytes_len = this.core.measure(Some(&action));
 
         let rpc_guard = this.core.profiler.start("client.step.rpc");
@@ -528,7 +531,8 @@ client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
             &this.core.action_space,
             this.core.num_envs,
             ValueBackend::Native,
-        )?;
+        )
+        .map_err(|err| action_misfit(py, &this.core.action_space, err))?;
 
         let result = this.core.step_rpc(py, batched_actions)?;
 

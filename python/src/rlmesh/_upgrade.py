@@ -10,27 +10,6 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-def refuse_v1_address(where: str, address: str) -> None:
-    """Callers expand a bare ``host:port`` first, which is an env's address."""
-    from ._client._endpoint import redact_address
-    from ._rlmesh import is_v2_address
-
-    scheme, separator, _ = address.strip().partition("://")
-    legacy_scheme = bool(separator) and scheme not in {"rlmesh", "lockstep"}
-    if not legacy_scheme and is_v2_address(address):
-        return
-    port = address.strip()
-    if port.isascii() and port.isdigit():
-        raise ValueError(
-            f'{where}({port!r}): "{port}" is a bare port, which names no host: write '
-            f'":{port}" for this machine\'s port {port} (or "host:{port}")'
-        )
-    raise ValueError(
-        f"{where}({redact_address(address)!r}): v1 endpoints need RLMesh 0.1; "
-        "serve with rlmesh.serve / pass the session address"
-    )
-
-
 def removed(old: str, new: str) -> NoReturn:
     raise TypeError(f"{old} is gone in rlmesh 0.2: {new}")
 
@@ -38,11 +17,19 @@ def removed(old: str, new: str) -> NoReturn:
 def removed_keyword(
     old: str, new: str
 ) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    return misplaced_keyword(old, f"is gone in rlmesh 0.2: {new}")
+
+
+def misplaced_keyword(
+    old: str, why: str
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """``call(old=...)`` is a ``TypeError`` that goes on with ``why``."""
+
     def decorate(call: Callable[_P, _R]) -> Callable[_P, _R]:
         @functools.wraps(call)
         def refusing(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             if old in kwargs:
-                removed(f"{call.__name__}({old}=...)", new)
+                raise TypeError(f"{call.__name__}({old}=...) {why}")
             return call(*args, **kwargs)
 
         return refusing
@@ -54,6 +41,16 @@ PREFETCH_LEAD = (
     "clock=rlmesh.Clock.stepped(latency=...), the simulated latency in ticks: "
     "prefetch_lead=n is latency=n + 1, and a late chunk now drops the actions "
     "whose ticks have passed"
+)
+
+
+CLOCK_SETTINGS = {
+    name: f"is a setting of the clock: pass clock=rlmesh.Clock.stepped({name}=...)"
+    for name in ("replan_every", "latency")
+}
+BIND_HAS_NO_CLOCK = (
+    "is not for a binding, whose env waits for the model: pass replan_every=..., the one "
+    "setting of a clock that it takes"
 )
 
 
@@ -98,11 +95,13 @@ def RemoteModel(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
 
 
 __all__ = [
+    "BIND_HAS_NO_CLOCK",
+    "CLOCK_SETTINGS",
     "PREFETCH_LEAD",
     "RemoteModel",
     "Session",
+    "misplaced_keyword",
     "model_session",
-    "refuse_v1_address",
     "removed",
     "removed_keyword",
     "session",

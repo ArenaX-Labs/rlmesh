@@ -168,7 +168,7 @@ def test_a_served_model_reads_its_previous_action_through_replayed_history() -> 
 def test_old_model_shapes_say_what_replaced_them() -> None:
     import rlmesh
 
-    with pytest.raises(ValueError, match="no longer dials a v1 model endpoint"):
+    with pytest.raises(ValueError, match="names no program there"):
         rlmesh.Model("127.0.0.1:5555")
     with pytest.raises(TypeError, match=r'Model\("host:port/name"\)'):
         rlmesh.RemoteModel("127.0.0.1:5555")

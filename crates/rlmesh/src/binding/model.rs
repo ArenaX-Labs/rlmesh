@@ -44,11 +44,8 @@ pub fn new_model(
 pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
     // The address may carry a key: errors show it without.
     let shown = crate::address::redact(address);
-    if !crate::address::is_v2(address) {
-        return Err(Error::invalid_argument(format!(
-            "Model({shown:?}): a served model is reached by its participant address (e.g. \
-             'lab:7447/openpi'); 0.2 no longer dials a v1 model endpoint"
-        )));
+    if let Some(why) = crate::address::refusal(address, "policy") {
+        return Err(Error::invalid_argument(format!("Model: {why}")));
     }
     let parsed = rlmesh_session::address::Address::participant(address)
         .map_err(|err| Error::invalid_argument(err.to_string()))?;

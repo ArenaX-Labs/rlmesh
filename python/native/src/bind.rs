@@ -1,7 +1,8 @@
 use crate::facade::{PyFacadeHooks, value_to_py};
 use crate::model::LastPyError;
 use crate::spaces::{
-    ValueBackend, env_contract_to_py, py_any_to_meta_map, py_any_to_space_value_with_backend,
+    ValueBackend, action_misfit, env_contract_to_py, py_any_to_meta_map,
+    py_any_to_space_value_with_backend,
 };
 use crate::types::to_py_err;
 use pyo3::prelude::*;
@@ -146,6 +147,7 @@ impl PyBinding {
                     .and_then(|a| {
                         rlmesh::binding::value_from_space(&self.action_space, a).map_err(to_py_err)
                     })
+                    .map_err(|err| action_misfit(py, &self.action_space, err))
             })
             .transpose()?;
         let (obs, reward, terminated, truncated, info) = self.with(py, |b| b.step(action))?;

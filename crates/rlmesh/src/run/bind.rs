@@ -185,13 +185,8 @@ impl<'a> Binding<'a> {
                 (Box::new(handler), execution_horizon)
             }
             ModelKind::Remote(model) => {
-                if !crate::address::is_v2(model.address()) {
-                    return Err(Error::invalid_argument(format!(
-                        "bind: {:?} is a v1 model endpoint, which rlmesh 0.2 no longer dials; \
-                         reach a served model by its participant address (e.g. \
-                         'lab:7447/openpi')",
-                        model.address()
-                    )));
+                if let Some(why) = crate::address::refusal(model.address(), "policy") {
+                    return Err(Error::invalid_argument(format!("bind: {why}")));
                 }
                 let timeout = model
                     .connect_timeout()
@@ -474,7 +469,7 @@ impl<'a> Binding<'a> {
         }
         let action = action
             .map(|action| {
-                space_codec::value_to_space(self.contract().action_space().wire(), &action)
+                space_codec::action_to_space(self.contract().action_space().wire(), &action)
             })
             .transpose()?;
         let mut inner = self.engine()?;

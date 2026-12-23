@@ -20,7 +20,15 @@ from typing import (
 )
 
 from .._load_native import load_native
-from .._upgrade import PREFETCH_LEAD, model_session, removed, removed_keyword
+from .._upgrade import (
+    BIND_HAS_NO_CLOCK,
+    CLOCK_SETTINGS,
+    PREFETCH_LEAD,
+    misplaced_keyword,
+    model_session,
+    removed,
+    removed_keyword,
+)
 from .._value_conversion import ValueBridge
 from ..adapters.specs._codec import warn_unknown_words
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
@@ -327,15 +335,11 @@ class ModelBase(Generic[ObsT, ActT]):
 
     def _take_served_address(self, address: str) -> Callable[[object], object]:
         from .._client._endpoint import redact_address
-        from .._rlmesh import is_v2_address, parse_address
+        from .._rlmesh import parse_address, refused_address
 
         shown = redact_address(address)
-        if not is_v2_address(address):
-            raise ValueError(
-                f"Model({shown!r}): a served model is reached by its participant "
-                "address (e.g. 'lab:7447/openpi'); 0.2 no longer dials a v1 model "
-                "endpoint"
-            )
+        if why := refused_address(address, "policy"):
+            raise ValueError(f"Model: {why}")
         parsed = parse_address(address)
         if not parsed.get("participant"):
             raise ValueError(
@@ -1075,6 +1079,8 @@ class ModelBase(Generic[ObsT, ActT]):
         return worker
 
     @removed_keyword("prefetch_lead", PREFETCH_LEAD)
+    @misplaced_keyword("replan_every", CLOCK_SETTINGS["replan_every"])
+    @misplaced_keyword("latency", CLOCK_SETTINGS["latency"])
     def run(
         self,
         env_or_address: LocalEnvTarget,
@@ -1240,6 +1246,8 @@ class ModelBase(Generic[ObsT, ActT]):
                 viewer.close(hold=not failed)
 
     @removed_keyword("prefetch_lead", PREFETCH_LEAD)
+    @misplaced_keyword("replan_every", CLOCK_SETTINGS["replan_every"])
+    @misplaced_keyword("latency", CLOCK_SETTINGS["latency"])
     def run_routes(
         self,
         envs: Sequence[LocalEnvTarget],
@@ -1374,6 +1382,8 @@ class ModelBase(Generic[ObsT, ActT]):
 
     session = model_session
 
+    @misplaced_keyword("clock", BIND_HAS_NO_CLOCK)
+    @misplaced_keyword("latency", BIND_HAS_NO_CLOCK)
     def bind(
         self,
         target: LocalEnvTarget,
@@ -1546,6 +1556,8 @@ def as_model(model: object) -> ModelBase[Any, Any]:
 
 
 @removed_keyword("prefetch_lead", PREFETCH_LEAD)
+@misplaced_keyword("replan_every", CLOCK_SETTINGS["replan_every"])
+@misplaced_keyword("latency", CLOCK_SETTINGS["latency"])
 def run(
     model: object,
     env: EnvTarget,

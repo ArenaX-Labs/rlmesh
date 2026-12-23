@@ -143,6 +143,16 @@ pub(crate) fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValu
     value_at_edge(spec, value, None)
 }
 
+/// An action that a user passed to a step: an error says that it is the action's.
+pub(crate) fn action_to_space(spec: &WireSpec, action: &Value) -> Result<SpaceValue> {
+    let misfit = |why: &str| format!("the action does not fit {spec}: {why}");
+    value_to_space(spec, action).map_err(|err| match err {
+        Error::InvalidArgument(why) => Error::invalid_argument(misfit(&why.message)),
+        Error::Type(why) => Error::Type(misfit(&why)),
+        other => other,
+    })
+}
+
 pub(crate) fn value_at_edge(
     spec: &WireSpec,
     value: &Value,

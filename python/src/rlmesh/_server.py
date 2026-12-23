@@ -14,7 +14,6 @@ from ._client import normalize_bind_address
 from ._client._endpoint import redact_address
 from ._editions import declared_edition
 from ._load_native import load_native
-from ._upgrade import refuse_v1_address
 from ._value_conversion import resolve_bridge
 from .specs import EnvContract
 from .types import EnvLike, VectorEnvLike
@@ -60,6 +59,9 @@ EXPECTED_ENV_BRANCH_VAR = "RLMESH_EXPECTED_ENV_BRANCH"
 
 
 def _check_spaces(env: object, *, vector: bool) -> None:
+    from ._models._connect import refuse_class
+
+    refuse_class(env)
     names = (
         ("single_observation_space", "single_action_space")
         if vector
@@ -211,7 +213,6 @@ class EnvServer:
             env = prepare(env)
 
         normalized_address = normalize_bind_address(address)
-        refuse_v1_address("EnvServer", normalized_address)
         server_cls = load_native("PyVectorEnvServer" if is_vector else "PyEnvServer")
         self._server: PyEnvServer | PyVectorEnvServer = server_cls(
             env=env,

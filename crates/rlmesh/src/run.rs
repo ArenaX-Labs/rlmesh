@@ -103,16 +103,10 @@ pub async fn run_async<'a>(
 fn driven(model: ModelTarget<'_>) -> Result<native::Driven<'_>> {
     Ok(match model.0 {
         ModelKind::Model(model) => native::Driven::Local(model),
-        ModelKind::Remote(model) if crate::address::is_v2(model.address()) => {
-            native::Driven::Served(model)
-        }
-        ModelKind::Remote(model) => {
-            return Err(Error::invalid_argument(format!(
-                "run: {:?} is a v1 model endpoint, which rlmesh 0.2 no longer dials; reach a \
-                 served model by its participant address (e.g. 'lab:7447/openpi')",
-                model.address()
-            )));
-        }
+        ModelKind::Remote(model) => match crate::address::refusal(model.address(), "policy") {
+            Some(why) => return Err(Error::invalid_argument(format!("run: {why}"))),
+            None => native::Driven::Served(model),
+        },
         ModelKind::Random => native::Driven::Random,
         ModelKind::Prepared(model) => native::Driven::Prepared(model),
     })

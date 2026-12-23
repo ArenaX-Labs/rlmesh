@@ -246,16 +246,43 @@ pub(super) fn py_any_to_space_value_unchecked(
     })
 }
 
-fn whole_number(value: &Bound<'_, PyAny>) -> PyResult<i128> {
+fn whole_number(value: &Bound<'_, PyAny>, place: &Place<'_>) -> PyResult<i128> {
     value.extract::<i128>().map_err(|err| {
         if err.is_instance_of::<pyo3::exceptions::PyOverflowError>(value.py()) {
             pyo3::exceptions::PyValueError::new_err(format!(
                 "{value} does not fit an integer space"
             ))
         } else {
-            err
+            no_number(value, "integers", place, err)
         }
     })
+}
+
+fn real_number(value: &Bound<'_, PyAny>, place: &Place<'_>) -> PyResult<f64> {
+    value
+        .extract::<f64>()
+        .map_err(|err| no_number(value, "numbers", place, err))
+}
+
+fn no_number(value: &Bound<'_, PyAny>, held: &str, place: &Place<'_>, err: PyErr) -> PyErr {
+    match value.get_type().name() {
+        Ok(given) if err.is_instance_of::<pyo3::exceptions::PyTypeError>(value.py()) => {
+            to_py_err(place.no_number(given, held))
+        }
+        _ => err,
+    }
+}
+
+/// `err` of an action that a user passed to a step, said to be the action's.
+pub(crate) fn action_misfit(py: Python<'_>, space: &SpaceSpec, err: PyErr) -> PyErr {
+    let class = err.get_type(py);
+    let plain = class.is(py.get_type::<pyo3::exceptions::PyValueError>())
+        || class.is(py.get_type::<pyo3::exceptions::PyTypeError>());
+    if !plain {
+        return err;
+    }
+    let text = crate::types::py_err_text(&err);
+    PyErr::from_type(class, format!("the action does not fit {space}: {text}"))
 }
 
 fn discrete(value: &Bound<'_, PyAny>, space: &SpaceSpec, place: &Place<'_>) -> PyResult<i64> {
@@ -278,9 +305,9 @@ fn discrete(value: &Bound<'_, PyAny>, space: &SpaceSpec, place: &Place<'_>) -> P
         shape.fit(place, space)?;
     }
     let number = if normalized.is_instance_of::<PyInt>() {
-        whole_number(&normalized)?
+        whole_number(&normalized, place)?
     } else {
-        let number = normalized.extract::<f64>()?;
+        let number = real_number(&normalized, place)?;
         if !number.is_finite() || number.fract() != 0.0 {
             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                 "Discrete value must be an integer, got {number}"
@@ -316,7 +343,7 @@ fn integers(
         .iter()
         .map(|item| {
             place
-                .integer(whole_number(item.bind(py))?, space.dtype)
+                .integer(whole_number(item.bind(py), place)?, space.dtype)
                 .map_err(to_py_err)
         })
         .collect::<PyResult<_>>()?;
@@ -759,19 +786,19 @@ fn pack_scalar_bytes(
             } else if let Ok(number) = value.extract::<i64>() {
                 number != 0
             } else {
-                value.extract::<f64>()? != 0.0
+                real_number(value, place)? != 0.0
             };
             out.push(if flag { 1 } else { 0 });
         }
         DType::Float32 | DType::Unspecified => {
-            out.extend((value.extract::<f64>()? as f32).to_le_bytes());
+            out.extend((real_number(value, place)? as f32).to_le_bytes());
         }
-        DType::Float64 => out.extend(value.extract::<f64>()?.to_le_bytes()),
+        DType::Float64 => out.extend(real_number(value, place)?.to_le_bytes()),
         DType::Float16 => {
-            out.extend(rlmesh_spaces::f64_to_f16_bits(value.extract::<f64>()?).to_le_bytes())
+            out.extend(rlmesh_spaces::f64_to_f16_bits(real_number(value, place)?).to_le_bytes())
         }
         _ => place
-            .packed(whole_number(value)?, dtype, out)
+            .packed(whole_number(value, place)?, dtype, out)
             .map_err(to_py_err)?,
     }
     Ok(())

@@ -55,12 +55,8 @@ fn start(shared: &Arc<Shared>, address: &str, options: ModelServeOptions) -> Res
         None => address.to_string(),
     };
     let address = participant.as_str();
-    if !crate::address::is_v2(address) {
-        let address = crate::address::redact(address);
-        return Err(Error::invalid_argument(format!(
-            "serve: {address:?} is a v1 model endpoint, which rlmesh 0.2 no longer serves; \
-             serve on a participant address (e.g. 'lab:7447/policy')"
-        )));
+    if let Some(why) = crate::address::refusal(address, "policy") {
+        return Err(Error::invalid_argument(format!("serve: {why}")));
     }
     shared.admit()?;
     let serve = options.unwrap_or_default();

@@ -1,9 +1,6 @@
 use crate::{Error, Result};
 use std::{fmt, str::FromStr};
 
-pub(crate) const V1_REFUSAL: &str =
-    "v1 endpoints need RLMesh 0.1; serve with rlmesh.serve / pass the session address";
-
 pub(crate) fn env_address(text: &str) -> String {
     rlmesh_session::address::defaulting_participant(text, rlmesh_session::address::DEFAULT_ENV)
 }
@@ -18,8 +15,26 @@ pub(crate) fn bare_port(text: &str) -> Option<String> {
     })
 }
 
-pub(crate) fn refusal(text: &str) -> Error {
-    Error::invalid_argument(bare_port(text).unwrap_or_else(|| V1_REFUSAL.into()))
+/// Why `text` is no address of a program called something like `name`, and what to write.
+pub fn refusal(text: &str, name: &str) -> Option<String> {
+    if is_v2(text) {
+        return None;
+    }
+    if let Some(why) = bare_port(text) {
+        return Some(why);
+    }
+    let shown = redact(text.trim());
+    let named = rlmesh_session::address::defaulting_participant(&shown, name);
+    Some(if shown.contains("://") {
+        format!(
+            "{shown:?} has a scheme, as addresses of RLMesh 0.1 had: write \"host:port/{name}\", \
+             with 0.2 on both sides"
+        )
+    } else if named != shown {
+        format!("{shown:?} names no program there: write {named:?}, with the name it serves under")
+    } else {
+        format!("{shown:?} has no port: write \"{shown}:7447/{name}\", with the server's port")
+    })
 }
 
 pub(crate) fn is_v2(text: &str) -> bool {
@@ -44,11 +59,11 @@ pub enum ConnectAddress {
     Lockstep(String),
 }
 impl ConnectAddress {
-    /// Parse a session participant address; v1 endpoints require RLMesh 0.1.
+    /// Parse a session participant address.
     pub fn parse(value: impl AsRef<str>) -> Result<Self> {
         let value = value.as_ref();
-        if !is_v2(value) {
-            return Err(refusal(value));
+        if let Some(why) = refusal(value, rlmesh_session::address::DEFAULT_ENV) {
+            return Err(Error::invalid_argument(why));
         }
         Ok(Self::Lockstep(value.to_string()))
     }
@@ -98,7 +113,8 @@ mod tests {
             "unix:///tmp/env.sock#key/env",
         ] {
             for parsed in [ConnectAddress::parse(address), ConnectAddress::env(address)] {
-                assert_eq!(parsed.unwrap_err().to_string(), V1_REFUSAL, "{address}");
+                let why = parsed.unwrap_err().to_string();
+                assert!(why.contains("RLMesh 0.1") && !why.contains("key"), "{why}");
             }
         }
         for address in [":0/env", "host:7447/env", "env"] {
@@ -115,11 +131,17 @@ mod tests {
             ("lab:7447", "lab:7447/env"),
         ] {
             assert_eq!(ConnectAddress::env(short).unwrap().as_str(), full);
-            assert_eq!(
-                ConnectAddress::parse(short).unwrap_err().to_string(),
-                V1_REFUSAL
-            );
+            let why = ConnectAddress::parse(short).unwrap_err().to_string();
+            assert!(why.contains(&format!("write {full:?}")), "{why}");
         }
+    }
+
+    #[test]
+    fn a_host_without_a_port_is_told_what_is_missing() {
+        assert_eq!(
+            ConnectAddress::env("127.0.0.1").unwrap_err().to_string(),
+            "\"127.0.0.1\" has no port: write \"127.0.0.1:7447/env\", with the server's port"
+        );
     }
 
     #[test]

@@ -35,6 +35,15 @@ pub(super) struct Link {
     pub(super) episodes: Episodes,
 }
 
+const ENV_HINT: &str = "is the EnvServer running? It answers from start() or serve() on";
+
+pub(crate) fn no_env_at(address: &str, error: Error) -> Error {
+    match &error {
+        Error::Connection(why) if why.starts_with(ENV_HELD) => error,
+        _ => crate::error::dial_failure(error, "an env", address, ENV_HINT),
+    }
+}
+
 pub(crate) const ENV_HELD: &str = "the env is held by another driver (a binding, a run or a \
      RemoteEnv): close that one first";
 
