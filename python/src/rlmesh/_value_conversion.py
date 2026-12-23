@@ -392,11 +392,7 @@ def encode_framework_array_batch(
 
 
 def _is_framework_array_batch(value: object) -> bool:
-    if isinstance(value, (str, bytes, bytearray, Mapping)):
-        return False
-    if isinstance(value, (list, tuple)):
-        return False
-    if isinstance(value, Sequence):
+    if isinstance(value, (Mapping, Sequence)):
         return False
     return hasattr(value, "__len__") and hasattr(value, "__iter__")
 
