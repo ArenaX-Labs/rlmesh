@@ -202,28 +202,42 @@ def holds_lanes(
             )
         return True
     parts = len(_parts(space))
-
-    def action(item: object) -> bool:
-        return (
-            isinstance(item, (list, tuple)) and len(cast("list[object]", item)) == parts
+    fields = size == parts
+    lanes = size == n and all(
+        _is_action(item, space)
+        or (
+            chunks
+            and isinstance(item, list)
+            and are_actions(cast("Sequence[object]", item), space)
         )
-
-    def lane(item: object) -> bool:
-        if not chunks:
-            return action(item)
-        return isinstance(item, list) and all(map(action, cast("list[object]", item)))
-
-    lanes = size == n and all(map(lane, value))
-    if size == parts and not (lanes and n > 1 and isinstance(value, list)):
-        return False
-    if lanes and size != parts:
-        return True
-    raise ValueError(
-        f"a batched predict returned a {type(value).__name__} of {size} items for {n} lanes "
-        f"of a Tuple space with {parts} parts, "
-        + ("which can mean the lanes or the parts" if lanes else "which is neither")
-        + f"; return a tuple of {parts} batched values"
+        for item in value
     )
+    if lanes and not fields:
+        return True
+    either = lanes and isinstance(value, list)
+    if fields and (n == 1 or not either):
+        return False
+    raise ValueError(
+        f"a {type(value).__name__} of {size} items for a Tuple space with {parts} parts "
+        + (f"can mean {n} actions or the parts" if either else f"is not {n} actions")
+        + f"; return a tuple of {parts} arrays, one for each part"
+    )
+
+
+def _is_action(item: object, space: Any) -> bool:
+    """Whether ``item`` can be one action of a Tuple space, by its nesting alone."""
+    parts = _parts(space)
+    if not isinstance(item, (list, tuple)):
+        return False
+    held = cast("Sequence[object]", item)
+    return len(held) == len(parts) and all(
+        part.kind != "tuple" or _is_action(one, part)
+        for one, part in zip(held, parts, strict=True)
+    )
+
+
+def are_actions(items: Sequence[object], space: Any) -> bool:
+    return all(_is_action(item, space) for item in items)
 
 
 def tree_unstack(

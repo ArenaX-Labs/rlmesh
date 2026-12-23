@@ -1,6 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
+use rlmesh_spaces::TupleSpec;
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 
 /// A model's list of one tuple for each lane or action, as the tuple of columns that the codec
@@ -29,17 +30,15 @@ pub(super) fn by_parts<'py>(
                 return Ok(value.clone());
             };
             let parts = spec.spaces.len();
-            let rows: Option<Vec<Vec<Bound<'py, PyAny>>>> = items
-                .iter()
-                .map(|item| sequence(item).filter(|row| row.len() == parts))
-                .collect();
+            let rows: Option<Vec<Vec<Bound<'py, PyAny>>>> =
+                items.iter().map(|item| action(item, spec)).collect();
+            let either = parts > 1 && items.len() == parts && value.is_instance_of::<PyList>();
             let columns = match rows {
-                Some(_)
-                    if items.len() == parts && parts > 1 && value.is_instance_of::<PyList>() =>
-                {
+                Some(_) if either => {
                     return Err(PyValueError::new_err(format!(
-                        "a list of {parts} items for a Tuple space with {parts} parts can mean one \
-                         tuple for each row or the parts; return a tuple of {parts} batched values"
+                        "a list of {parts} items for a Tuple space with {parts} parts can mean \
+                         {parts} actions or the parts; return a tuple of {parts} arrays, one for \
+                         each part",
                     )));
                 }
                 Some(rows) if items.len() != parts => (0..parts)
@@ -84,6 +83,16 @@ pub(super) fn chunk_len(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> Option<u
         }
         _ => sequence(value).map(|items| items.len()),
     }
+}
+
+/// The parts of `item`, if its nesting can be that of one action of `spec`.
+fn action<'py>(item: &Bound<'py, PyAny>, spec: &TupleSpec) -> Option<Vec<Bound<'py, PyAny>>> {
+    let parts = sequence(item).filter(|parts| parts.len() == spec.spaces.len())?;
+    let nested = |(part, child): (&Bound<'py, PyAny>, &SpaceSpec)| match child.spec.as_ref() {
+        Some(SpaceKind::Tuple(inner)) => action(part, inner).is_some(),
+        _ => true,
+    };
+    parts.iter().zip(&spec.spaces).all(nested).then_some(parts)
 }
 
 fn holds_tuple(space: &SpaceSpec) -> bool {

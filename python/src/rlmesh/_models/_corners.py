@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .._value_conversion import (
     ValueBridge,
+    are_actions,
     holds_lanes,
     identity_bridge,
     part_space,
@@ -212,26 +213,58 @@ def _debatch_split(
     return Split(preprocess_one, forward_chunk_one)
 
 
-def _first_frame(chunk: object) -> object:
+def _first_frame(chunk: object, space: Any = None) -> object:
     """The first action of a chunk, by the rule of the engine's ``split_chunk``."""
     if isinstance(chunk, Mapping):
         items = cast("Mapping[Any, Any]", chunk)
-        return {k: _first_frame(v) for k, v in items.items()}
-    if isinstance(chunk, list):
-        seq = cast("Any", chunk)
-        if len(seq) == 0:
-            raise ValueError(
-                "predict_chunk returned an empty chunk; return at least one action"
+        return {k: _first_frame(v, part_space(space, k)) for k, v in items.items()}
+    if isinstance(chunk, (list, tuple)):
+        seq = cast("Sequence[object]", chunk)
+        if seq and _is_tuple_space(space):
+            tuples = isinstance(chunk, list) and all(
+                isinstance(item, tuple) for item in seq
             )
-        return seq[0]
+            if tuples and are_actions(seq, space):
+                return seq[0]
+            if not holds_lanes(seq, len(seq), space):
+                parts = zip(seq, tuple_spaces(space, len(seq)), strict=True)
+                return tuple(_first_of_part(part, child) for part, child in parts)
+        if isinstance(chunk, tuple) and not _is_tuple_space(space):
+            return seq
+        return _first_of(seq, len(seq))
     if getattr(chunk, "ndim", 0) >= 1:
-        arr = cast("Any", chunk)
-        if arr.shape[0] == 0:
-            raise ValueError(
-                "predict_chunk returned an empty chunk; return at least one action"
-            )
-        return arr[0]
+        array = cast("Any", chunk)
+        return _first_of(array, array.shape[0])
     return chunk
+
+
+def _first_of(chunk: Any, length: int) -> object:
+    if length == 0:
+        raise ValueError(
+            "predict_chunk returned an empty chunk; return at least one action"
+        )
+    return chunk[0]
+
+
+def _is_tuple_space(space: Any) -> bool:
+    return space is not None and space.kind == "tuple"
+
+
+def _first_of_part(part: object, space: Any) -> object:
+    """A part that has one action's shape is no chunk, and stands."""
+    if space.kind not in ("dict", "tuple"):
+        if _shape(part) == tuple(space.shape):
+            return part
+        if isinstance(part, tuple):
+            return _first_of(part, len(cast("tuple[object, ...]", part)))
+    return _first_frame(part, space)
+
+
+def _shape(value: object) -> tuple[int, ...]:
+    if isinstance(value, (list, tuple)):
+        items = cast("Sequence[object]", value)
+        return (len(items), *(_shape(items[0]) if items else ()))
+    return tuple(getattr(value, "shape", ()))
 
 
 def _chunk_len(chunk: object, *, batched: bool) -> int | None:
@@ -247,7 +280,7 @@ def _chunk_len(chunk: object, *, batched: bool) -> int | None:
     if isinstance(chunk, list):
         return len(cast("Any", chunk))
     if isinstance(chunk, tuple):
-        return 1
+        return None
     if getattr(chunk, "ndim", 0) >= 1:
         return int(cast("Any", chunk).shape[0])
     return None
@@ -264,7 +297,7 @@ def _batched_first_frames(chunk: object, n: int, space: object) -> object:
     if isinstance(chunk, (list, tuple)):
         seq = cast("Sequence[object]", chunk)
         if holds_lanes(seq, n, space, chunks=True):
-            return [_first_frame(lane) for lane in seq]
+            return [_first_frame(lane, space) for lane in seq]
         frames = [
             _batched_first_frames(value, n, part)
             for value, part in zip(seq, tuple_spaces(space, len(seq)), strict=True)
@@ -347,7 +380,9 @@ def _dechunk(
                     "chunk, of which the run plays what it needs, or drop the declaration"
                 )
         if not batched:
-            return _first_frame(chunk)
+            nested = isinstance(chunk, (Mapping, list, tuple))
+            contexts = None if context is None else [context]
+            return _first_frame(chunk, space_of(contexts) if nested else None)
         return _batched_first_frames(chunk, rows, space)
 
     return derived
@@ -428,7 +463,9 @@ def _synthesize_corners(  # pyright: ignore[reportUnusedFunction]
         if pb is not None:
             p = _debatch(bridge, pb, space_of, arity=1)
         elif pc is not None and can_dechunk:
-            p = _dechunk(pc, batched=False, native_chunk=native_chunk)
+            p = _dechunk(
+                pc, batched=False, native_chunk=native_chunk, space_of=space_of
+            )
     return p, pc, pb, pcb
 
 
