@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -79,6 +80,7 @@ class Motors:
 def play(
     robot: rlmesh.numpy.Robot, arm: parts.Part[Any], done: threading.Event
 ) -> None:
+    """The robot's own program: its loop runs in the main thread, where Ctrl-C reaches it."""
     motors = Motors()
     with robot.control({"arm": motors.hold}) as ticks:
         for commands in ticks:
@@ -89,6 +91,23 @@ def play(
                 break
 
 
+def run(robot: rlmesh.numpy.Robot, duration: str, drive: bool) -> None:
+    """The model's program, which runs on another computer as well."""
+    clock = rlmesh.Clock.wall(replan_every=4)
+    model = Reach()
+    shadow = model.run(
+        robot.address, clock=clock, mode="shadow", duration=duration, hooks=Compare()
+    )
+    print(shadow.clock)
+    for advisory in shadow.advisories:
+        print(f"{advisory.severity}: {advisory.message}")
+    if drive:
+        robot.arm()
+        drove = model.run(robot.address, clock=clock, duration=duration)
+        print(drove)
+        robot.disarm()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--drive", action="store_true", help="drive after the shadow")
@@ -96,7 +115,6 @@ def main() -> None:
     args = parser.parse_args()
 
     done = threading.Event()
-    clock = rlmesh.Clock.wall(replan_every=4)
     with rlmesh.Host() as host, rlmesh.numpy.Robot("arm", session=host) as robot:
         arm = robot.add(
             "arm",
@@ -111,29 +129,11 @@ def main() -> None:
             ),
         )
         robot.connect()
-        # A robot's own program runs this loop in its main thread, where Ctrl-C reaches it.
-        loop = threading.Thread(target=play, args=(robot, arm, done))
-        loop.start()
-        try:
-            model = Reach()
-            shadow = model.run(
-                robot.address,
-                clock=clock,
-                mode="shadow",
-                duration=args.duration,
-                hooks=Compare(),
-            )
-            print(shadow.clock)
-            for advisory in shadow.advisories:
-                print(f"{advisory.severity}: {advisory.message}")
-            if args.drive:
-                robot.arm()
-                drove = model.run(robot.address, clock=clock, duration=args.duration)
-                print(drove)
-                robot.disarm()
-        finally:
-            done.set()
-            loop.join()
+        with ThreadPoolExecutor(1) as pool:
+            ran = pool.submit(run, robot, args.duration, args.drive)
+            ran.add_done_callback(lambda _: done.set())
+            play(robot, arm, done)
+            ran.result()
 
 
 if __name__ == "__main__":
