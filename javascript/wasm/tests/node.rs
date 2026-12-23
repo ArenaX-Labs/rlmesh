@@ -13,9 +13,8 @@ use rlmesh_protocol::wire::{
     Applied, AuthoritySnapshot, BindingRecord, ChannelId, ClockMapping, ClockMode, Command,
     CtlError, CtlReply, CtlStatus, EdgeMode, Epoch, Fingerprint, HeartbeatEcho, LastStop, Lease,
     LeaseToken, Mode, PartSpec, ParticipantId, PriorityClass, Reason, ReasonCode, Sample,
-    SessionId,
+    SessionId, frame,
 };
-use rlmesh_wasm::frame;
 use rlmesh_wasm::*;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_test::*;
@@ -113,13 +112,7 @@ fn lease(channel: u32, holder: &str, token: u64, expires_ns: i64) -> Lease {
 }
 
 fn sample_frame(sub: u32, sample: &Sample) -> Vec<u8> {
-    let mut out = vec![frame::SAMPLE];
-    out.extend_from_slice(&sub.to_le_bytes());
-    out.push(0);
-    for s in codec::encode_sample(sample).segments {
-        out.extend_from_slice(&s);
-    }
-    out
+    frame::sample(sub, &codec::encode_sample(sample).segments.concat())
 }
 
 fn joints(seq: u64, capture_ms: f64, value: f32) -> Sample {

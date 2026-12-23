@@ -4,7 +4,6 @@
 //! `JsError`, never a panic, which would end the instance.
 
 pub mod decl;
-pub mod frame;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -16,7 +15,7 @@ use rlmesh_protocol::stream::{SampleStats, check_sample};
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::{
     AuthoritySnapshot, ChannelId, Command, CtlReply, Epoch, Fingerprint, Health, Heartbeat, Lease,
-    LeaseToken, Mode, ParticipantId, ReasonCode, Request, StreamSpec, TimingSample,
+    LeaseToken, Mode, ParticipantId, ReasonCode, Request, StreamSpec, TimingSample, frame,
 };
 use wasm_bindgen::prelude::*;
 
