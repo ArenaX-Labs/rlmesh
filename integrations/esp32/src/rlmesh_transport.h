@@ -1,4 +1,4 @@
-// Private, opaque bridge to the precompiled transport.
+// Private: rlmesh_zenoh.h without zenoh-pico's headers.
 #ifndef RLMESH_TRANSPORT_H_
 #define RLMESH_TRANSPORT_H_
 

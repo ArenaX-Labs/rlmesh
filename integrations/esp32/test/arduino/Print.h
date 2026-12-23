@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <string>
 
-// Keeps what is printed.
 class Print {
  public:
   void begin(unsigned long) {}

@@ -31,7 +31,7 @@ static const char kMap[] =
     "\"limits\":{\"pos\":[[-0.6,0.6],[-0.4,0.4]]}}}";
 #define PARTS 2
 #define RLMESH_POLL_BOUND_US 20000
-/* How long the heap is read for in each cycle: several commands and heartbeats. */
+/* Several commands and heartbeats. */
 #define SETTLE_US 300000
 
 static uint64_t now_us(void) {

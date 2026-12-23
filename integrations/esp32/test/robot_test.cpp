@@ -1,4 +1,3 @@
-// The sketch's Robot (src/robot.cpp) with no host.
 #include <Preferences.h>
 
 #include "fake_board.h"

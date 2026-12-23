@@ -12,82 +12,61 @@
 extern "C" {
 #endif
 
-/* Subscriptions: the host's state and ticks, the heartbeat echo, key
- * deliveries, and a commandable part's commands each. */
+/* The view, the heartbeat echo, the keys, the e-stops, and one for each commanded part. */
 #define RLMESH_ZENOH_SUBS 16
 #define RLMESH_ZENOH_TOKENS 2
-/* Bytes of samples and verified views queued for the robot at most: one past it
- * is dropped (and counted in `failed`). */
+/* Samples arrive unverified, so they queue for the robot only up to this. */
 #define RLMESH_ZENOH_QUEUE_BYTES (6 * 1024)
-/* How long a read blocks zenoh-pico's one task per session, in milliseconds:
- * its keep-alives, lease checks and query timeouts wait behind it, and closing
- * the session waits for it. */
+/* Milliseconds. A read blocks zenoh-pico's one task per session: keep-alives, lease checks,
+ * query timeouts and closing the session all wait behind it. */
 #define RLMESH_ZENOH_RECV_TIMEOUT_MS "1000"
 
-/* The network task: its stack (test/check_stack.py holds its deepest call,
- * opening a session, to it) and FreeRTOS priority, that of zenoh-pico's read
- * tasks. */
+/* test/check_stack.py holds the deepest call, opening a session, to this stack. The priority is
+ * that of zenoh-pico's read tasks. */
 #define RLMESH_ZENOH_TX_STACK (8 * 1024)
 #define RLMESH_ZENOH_TX_PRIORITY 12
-/* Bytes of publications waiting to go out at most, with up to half of it of
- * those the network task is sending (so a stalled send never crowds out the
- * newest state): past it the oldest sample, then the oldest heartbeat, is
- * dropped (counted in rlmesh_zenoh_failures), as with a link that can't keep
- * up. */
+/* What the network task is sending counts for at most half of it, so a stalled send never crowds
+ * out the newest state. Past it the oldest sample goes, then the oldest heartbeat. */
 #define RLMESH_ZENOH_TX_BYTES (4 * 1024)
 
-/* The datagram path (RLMESH_DEVICE_DATAGRAM_OPEN): one UDP socket for the
- * robot, opened, read and closed by a task of its own, so neither a name lookup
- * nor a read ever waits on the loop. */
+/* The UDP socket has a task of its own, so neither a name lookup nor a read holds up the loop. */
 #define RLMESH_ZENOH_RX_STACK (5 * 1024)
 #define RLMESH_ZENOH_RX_PRIORITY 12
 #define RLMESH_ZENOH_DGRAM_POLL_MS 100
-/* The network task's class for datagrams: past the session classes. */
 #define RLMESH_ZENOH_DATAGRAM_CLASS RLMESH_DEVICE_CLASSES
-/* Sends refused in a row (not ones that would only block) before the robot is
- * told the path failed. */
+/* Refused in a row; one that would only block does not count. */
 #define RLMESH_ZENOH_DGRAM_FAILURES 3
 
 struct rlmesh_zenoh_event;
 struct rlmesh_zenoh_op;
 struct rlmesh_zenoh_t;
 
-/* What the transport did since it opened. */
 typedef struct rlmesh_zenoh_stats_t {
-  /* Publications dropped from a full send queue (of them, samples a newer one on
-   * the same key replaced before it went: tx_replaced), and those the network
-   * task failed to send (or an action the transport failed to carry out). */
+  /* tx_dropped counts the samples a newer one replaced too. */
   uint32_t tx_dropped;
   uint32_t tx_replaced;
   uint32_t failed;
-  /* The datagram socket: datagrams it sent, those it dropped because the socket
-   * was not open or could not take them now, those it received, and those it
-   * dropped received (too long, or no queue room). */
   uint32_t dgram_sent;
   uint32_t dgram_unsent;
   uint32_t dgram_received;
   uint32_t dgram_dropped;
-  /* Chunk datagrams a newer one of their route replaced before the robot took
-   * them (the loop was held up), or that came after a newer one. */
+  /* A newer one of their route waited already, or came before the loop took them. */
   uint32_t dgram_superseded;
-  /* Samples replaced in the robot's queue by a newer one on the same subscription
-   * before the robot took them (RLMESH_ZENOH_QUEUE_BYTES). */
   uint32_t superseded;
 } rlmesh_zenoh_stats_t;
 
-/* A subscription's callback context. */
 typedef struct rlmesh_zenoh_sub_t {
   struct rlmesh_zenoh_t* z;
   uint8_t sub;
-  /* Its subscription was dropped: the slot is free for the next. */
+  /* The slot is free for the next subscription. */
   bool dropped;
 } rlmesh_zenoh_sub_t;
 
 typedef struct rlmesh_zenoh_t {
   z_owned_session_t sessions[RLMESH_DEVICE_CLASSES];
   bool open[RLMESH_DEVICE_CLASSES];
-  /* Opening this class failed: not tried again before the robot's next reset, so
-   * its retries pace the attempts (each can block for seconds). */
+  /* Not tried again before the robot's next reset, so that its retries pace the attempts: each
+   * can block for seconds. */
   bool unreachable[RLMESH_DEVICE_CLASSES];
   /* The host the open sessions reach: a reset to another closes them. */
   char host[64];
@@ -103,23 +82,17 @@ typedef struct rlmesh_zenoh_t {
   size_t queued;
   rlmesh_device_robot_t* robot;
   rlmesh_device_now_us_fn now_us;
-  /* Actions the transport failed to carry out, and events dropped for want of
-   * memory or queue room. */
   uint32_t failed;
-  /* The tasks end. */
   bool stopping;
   rlmesh_zenoh_stats_t stats;
-  /* The loop's calls to rlmesh_zenoh_poll: the last, and since
-   * rlmesh_zenoh_poll_gaps read them the longest time between two and how many
-   * were over 50 ms (the poll's own thread only). */
+  /* The polling thread's own. */
   uint64_t polled_us;
   uint64_t poll_gap_max_us;
   uint32_t poll_gaps_long;
-  /* Called (under `lock`) when an event is queued for the robot. */
+  /* Called under `lock`. */
   void (*wake)(void*);
   void* wake_arg;
-  /* The network task, and what waits for it under `lock`: the robot's other
-   * actions in order (`ops`), the publications, and the host they go to. */
+  /* What waits for the network task, under `lock`: actions in order, then publications. */
   z_owned_task_t tx_task;
   z_owned_condvar_t tx_wake;
   struct rlmesh_zenoh_op* ops;
@@ -127,9 +100,7 @@ typedef struct rlmesh_zenoh_t {
   rlmesh_txq_t txq;
   char target_host[64];
   uint16_t target_port;
-  /* The datagram socket's task, what the loop asked of it (open to
-   * `dgram_host`:`dgram_port` as request `dgram_want`, 0 closed) and whether a
-   * send or an open failed since the loop last looked, all under `lock`. */
+  /* Under `lock`. `dgram_want` numbers the loop's requests to open; 0 is closed. */
   z_owned_task_t rx_task;
   uint32_t dgram_want;
   char dgram_host[64];
@@ -138,9 +109,8 @@ typedef struct rlmesh_zenoh_t {
   uint8_t dgram_refused;
   int dgram_fd;
   z_owned_mutex_t dgram_lock;
-  /* The datagram task runs, reading into `dgram_buf` (its own). */
   bool rx_started;
-  /* The datagram task returned (the path closed): joined at the next open. */
+  /* The task has returned, and is joined at the next poll. */
   bool rx_ended;
   uint8_t* dgram_buf;
 } rlmesh_zenoh_t;
@@ -150,30 +120,22 @@ typedef struct rlmesh_zenoh_t {
 int rlmesh_zenoh_open(rlmesh_zenoh_t* z, rlmesh_device_robot_t* robot,
                       rlmesh_device_now_us_fn now_us);
 
-/* Feeds the robot what arrived, then carries out its actions. */
 int rlmesh_zenoh_poll(rlmesh_zenoh_t* z);
 
-/* Calls wake(arg), from whichever task queued it, whenever something arrives
- * for the robot (and at once if something already waits). */
+/* `wake` runs on whichever task queued the input, and at once if something already waits. */
 void rlmesh_zenoh_on_input(rlmesh_zenoh_t* z, void (*wake)(void*), void* arg);
 
-/* The counts so far. */
 void rlmesh_zenoh_stats(rlmesh_zenoh_t* z, rlmesh_zenoh_stats_t* out);
 
-/* Samples waiting to be sent that a newer one on the same key replaced, and
- * publications dropped from a full send queue, since the transport opened: on a
- * link slower than the robot publishes, a stream's rate drops here. */
 void rlmesh_zenoh_send_counts(rlmesh_zenoh_t* z, uint32_t* replaced, uint32_t* dropped);
 
-/* The longest time between two calls to rlmesh_zenoh_poll, in microseconds, and
- * how many were over 50 ms, since the last call (from the loop's thread). */
+/* Since the last call, which clears them: from the loop's thread only. */
 void rlmesh_zenoh_poll_gaps(rlmesh_zenoh_t* z, uint32_t* longest_us, uint32_t* over_50ms);
 
-/* The transport's tasks' stacks, for the firmware's stack check. */
+/* For the firmware's stack check. */
 size_t rlmesh_zenoh_tx_stack(void);
 size_t rlmesh_zenoh_rx_stack(void);
 
-/* Closes every session; the robot is left to the caller. */
 void rlmesh_zenoh_close(rlmesh_zenoh_t* z);
 
 #ifdef __cplusplus

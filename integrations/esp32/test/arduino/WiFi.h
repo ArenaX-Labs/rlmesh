@@ -1,8 +1,6 @@
 #ifndef WIFI_H_
 #define WIFI_H_
 
-// What a sketch uses of Arduino-ESP32, on Linux: Wi-Fi that joins at once, and
-// pins that keep what was written to them.
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -14,7 +12,6 @@
 #define HALF_PI 1.5707963267948966
 
 inline std::map<int, uint32_t> pins;
-// How many pins the sketch had written when it began to wait for Wi-Fi.
 inline size_t written_before_wifi = 0;
 
 struct {
