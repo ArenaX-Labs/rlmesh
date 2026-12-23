@@ -18,7 +18,6 @@ pub(crate) use calls::Row;
 pub use erased::{DynPolicy, PolicyDecl};
 pub use queue::RunSlot;
 pub(crate) use queue::Shared;
-pub(crate) use serve::run_local;
 
 use calls::Resolved;
 use erased::Erased;

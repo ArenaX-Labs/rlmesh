@@ -436,17 +436,6 @@ pub(crate) fn dial_failure(err: Error, peer: &str, address: &str, hint: &str) ->
     }
 }
 
-pub(crate) fn join_results<T>(a: Result<T>, b: Result<()>, ctx: &str) -> Result<T> {
-    match (a, b) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(err), Ok(())) => Err(err),
-        (Ok(_), Err(err)) => Err(err),
-        (Err(a_err), Err(b_err)) => Err(Error::Internal(format!(
-            "{ctx}: {a_err}; close hook failed: {b_err}"
-        ))),
-    }
-}
-
 impl fmt::Display for ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

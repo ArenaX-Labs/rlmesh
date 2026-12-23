@@ -2455,10 +2455,10 @@ impl rlmesh::binding::model::ModelHandler for ReportsChunks {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_worker_whose_handler_reports_chunks_runs_a_chunking_env() {
-    use rlmesh::binding::model::{ModelWorker, RunLocalOptions};
-    use rlmesh::{EnvServer, EnvServerOptions};
+#[test]
+fn a_prepared_model_whose_handler_reports_chunks_runs_a_chunking_env() {
+    use rlmesh::binding::model::{PreparedModel, run_prepared};
+    use rlmesh::{EnvServer, EnvServerOptions, RunOptions};
     let _env = lock();
     let plans = Arc::new(Mutex::new(Vec::new()));
     let server = EnvServer::new(
@@ -2473,27 +2473,30 @@ async fn a_worker_whose_handler_reports_chunks_runs_a_chunking_env() {
     )
     .unwrap();
     server.start().unwrap();
-    let options = || {
-        RunLocalOptions::parse(server.address())
-            .unwrap()
-            .for_episodes(2)
-            .base_seed(1)
+    let run = |reports| {
+        let model = PreparedModel {
+            handler: Box::new(ReportsChunks(reports)),
+            presentation: None,
+            run_gate: Arc::default(),
+            run_lease: None,
+            cadence: Default::default(),
+            workflow_edition: None,
+            has_chunk: None,
+        };
+        let options = RunOptions {
+            seeds: Some(vec![1, 2]),
+            ..Default::default()
+        };
+        run_prepared(model, server.address().into(), options)
     };
-    let silent = ModelWorker::new(ReportsChunks(false))
-        .run_local_async(options())
-        .await
-        .unwrap_err()
-        .to_string();
+    let silent = run(false).unwrap_err().to_string();
     assert!(
         silent.contains("does not say it computes chunks"),
         "{silent}"
     );
-    let report = ModelWorker::new(ReportsChunks(true))
-        .run_local_async(options())
-        .await
-        .unwrap();
+    let result = run(true).unwrap();
     server.shutdown().unwrap();
-    assert_eq!(report.total_episodes, 2);
+    assert_eq!(result.episodes.len(), 2);
     assert!(!plans.lock().unwrap().is_empty());
 }
 

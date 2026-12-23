@@ -24,7 +24,7 @@ type Reset = (Option<i64>, Option<InfoDict>);
 pub(crate) struct Steps {
     step: i64,
     closes: Arc<AtomicUsize>,
-    resets: Arc<Mutex<Vec<Reset>>>,
+    pub(crate) resets: Arc<Mutex<Vec<Reset>>>,
     metadata: Option<Metadata>,
     fail_at: Option<i64>,
 }

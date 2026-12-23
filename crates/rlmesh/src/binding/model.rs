@@ -10,7 +10,6 @@ pub use crate::model::local::{ConnectedEnv, LockstepEnv};
 pub use crate::model::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver};
 pub use crate::model::random::RandomSampleHandler;
 pub use crate::model::types::{EpisodeInfo, HistoryFrame, ModelObservation, ModelRouteContext};
-pub use crate::model::worker::{ModelWorker, RunLocalOptions};
 pub use crate::model::{DynPolicy, PolicyDecl};
 
 use crate::model::facade::RunSlot;
@@ -66,37 +65,6 @@ impl CallerJobs {
     ) -> Result<R> {
         self.0.call(move |_side| Ok(f())).await
     }
-}
-
-/// The run borrows the model and never closes it.
-pub async fn run_model_local_async(
-    model: &Model,
-    options: RunLocalOptions,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
-) -> Result<crate::run::runtime::RuntimeReport> {
-    crate::model::run_local(model, options, cancellation, hooks).await
-}
-
-pub fn run_model_local(
-    model: &Model,
-    options: RunLocalOptions,
-) -> Result<crate::run::runtime::RuntimeReport> {
-    if crate::env::server::in_async_context() {
-        return Err(Error::Runtime(
-            "run_model_local() blocks; call run_model_local_async() from async code".to_string(),
-        ));
-    }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| Error::Internal(format!("failed to create tokio runtime: {err}")))?;
-    runtime.block_on(run_model_local_async(
-        model,
-        options,
-        tokio_util::sync::CancellationToken::new(),
-        Arc::new(crate::run::runtime::NoopRuntimeHooks),
-    ))
 }
 
 pub fn serve_model(

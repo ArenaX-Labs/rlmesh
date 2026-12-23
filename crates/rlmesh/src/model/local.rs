@@ -33,72 +33,6 @@ pub(crate) struct LocalRun {
     pub(crate) pair: (Option<crate::PairSuites>, bool),
 }
 
-pub(super) async fn run_local<H>(
-    handler: &mut H,
-    options: super::worker::RunLocalOptions,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn RuntimeHooks>,
-) -> Result<RuntimeReport>
-where
-    H: ModelHandler + 'static,
-{
-    run_local_declared(handler, options, Declared::default(), cancellation, hooks).await
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Declared {
-    pub(crate) model_chunk: Option<u32>,
-    pub(crate) has_chunk: Option<bool>,
-}
-
-pub(crate) async fn run_local_declared<H>(
-    handler: &mut H,
-    options: super::worker::RunLocalOptions,
-    declared: Declared,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn RuntimeHooks>,
-) -> Result<RuntimeReport>
-where
-    H: ModelHandler + 'static,
-{
-    let episodes = options.episode_budget()?;
-    let stepped = match options.clock {
-        crate::Clock::Stepped(stepped) => stepped,
-        crate::Clock::Wall(wall) => {
-            return Err(Error::invalid_argument(format!(
-                "{wall}: a worker's local run takes the stepped clock"
-            )));
-        }
-    };
-    let plan = crate::clock::ClockPlan {
-        stepped,
-        default_replan: None,
-        model_chunk: declared.model_chunk,
-        has_chunk: declared.has_chunk,
-    };
-    plan.check_known()?;
-    plan.warn_known_unchunked()?;
-    let clock = crate::run::runtime::ModelClock { plan };
-    if episodes == 0 {
-        return Ok(empty_report());
-    }
-    let run = LocalRun {
-        address: options.env_address.as_str(),
-        episodes,
-        base_seed: options.base_seed,
-        seed_key: None,
-        start: None,
-        seeds: options.episode_seeds,
-        trial_index_base: options.trial_index_base,
-        max_episode_steps: options.max_episode_steps,
-        max_episode_seconds: options.max_episode_seconds,
-        close_env: options.close_env,
-        clock,
-        pair: (None, false),
-    };
-    drive_local(handler, run, cancellation, hooks, &|_| {}).await
-}
-
 pub(crate) async fn drive_local<H>(
     handler: &mut H,
     mut options: LocalRun,
@@ -458,23 +392,6 @@ fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeEr
     RuntimeError::env_rpc_with_recoverability(operation, 0, recoverable, source)
 }
 
-pub(crate) fn empty_report() -> RuntimeReport {
-    RuntimeReport {
-        session_id: format!("local-{}", std::process::id()),
-        env_id: String::new(),
-        total_steps: 0,
-        total_episodes: 0,
-        episodes: Vec::new(),
-        telemetry: crate::run::runtime::telemetry::Snapshot {
-            horizon: crate::run::runtime::telemetry::Horizon::Session,
-            rows: Vec::new(),
-        },
-        advisories: Vec::new(),
-        clock: None,
-        transport: None,
-    }
-}
-
 fn run_error(error: RuntimeError) -> Error {
     let recoverable = error.is_recoverable();
     let message = error.to_string();
@@ -553,17 +470,42 @@ mod tests {
     use futures::FutureExt;
 
     use super::*;
+    use crate::run::runtime::NoopRuntimeHooks;
+
+    fn one_episode(address: &str) -> LocalRun {
+        LocalRun {
+            address: address.into(),
+            episodes: 1,
+            base_seed: None,
+            seed_key: None,
+            start: None,
+            seeds: Vec::new(),
+            trial_index_base: None,
+            max_episode_steps: None,
+            max_episode_seconds: None,
+            close_env: false,
+            clock: crate::run::runtime::ModelClock {
+                plan: crate::clock::ClockPlan {
+                    stepped: crate::Clock::stepped(),
+                    default_replan: None,
+                    model_chunk: None,
+                    has_chunk: None,
+                },
+            },
+            pair: (None, false),
+        }
+    }
 
     #[tokio::test]
     async fn a_cancelled_run_does_not_wait_for_an_env_that_never_answers() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let (_, key) = rlmesh_session::address::launch_identity().unwrap();
         let address = format!("{}#{key}/env", listener.local_addr().unwrap());
-        let options = super::super::worker::RunLocalOptions::parse(&address).unwrap();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let mut handler = crate::model::random::RandomSampleHandler::default();
-        let hooks = Arc::new(crate::run::runtime::NoopRuntimeHooks);
-        let run = run_local(&mut handler, options, cancellation.clone(), hooks);
+        let hooks = Arc::new(NoopRuntimeHooks);
+        let run = one_episode(&address);
+        let run = drive_local(&mut handler, run, cancellation.clone(), hooks, &|_| {});
         let mut run = Box::pin(run);
         assert!(run.as_mut().now_or_never().is_none(), "it is connecting");
         cancellation.cancel();
@@ -604,12 +546,12 @@ mod tests {
         let env = crate::run::tests::Steps::new();
         let server = crate::EnvServer::new(env, crate::EnvServerOptions::default()).unwrap();
         server.start().unwrap();
-        let options = super::super::worker::RunLocalOptions::parse(server.address()).unwrap();
         let asked = Arc::new(tokio::sync::Notify::new());
         let mut handler = Arc::new(Silent(asked.clone()));
         let cancellation = tokio_util::sync::CancellationToken::new();
-        let hooks = Arc::new(crate::run::runtime::NoopRuntimeHooks);
-        let run = run_local(&mut handler, options, cancellation.clone(), hooks);
+        let hooks = Arc::new(NoopRuntimeHooks);
+        let run = one_episode(server.address());
+        let run = drive_local(&mut handler, run, cancellation.clone(), hooks, &|_| {});
         let cancel = async {
             asked.notified().await;
             cancellation.cancel();
@@ -617,5 +559,32 @@ mod tests {
         let (ended, ()) = tokio::join!(run, cancel);
         assert_eq!(ended.unwrap_err(), Error::Cancelled);
         server.shutdown_async().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_base_seed_derives_the_same_reset_seeds_in_every_process() {
+        let env = crate::run::tests::Steps::new();
+        let resets = Arc::clone(&env.resets);
+        let server = crate::EnvServer::new(env, crate::EnvServerOptions::default()).unwrap();
+        server.start().unwrap();
+        let run = LocalRun {
+            episodes: 2,
+            base_seed: Some(4242),
+            ..one_episode(server.address())
+        };
+        let mut handler = crate::model::random::RandomSampleHandler::default();
+        let never = tokio_util::sync::CancellationToken::new();
+        drive_local(
+            &mut handler,
+            run,
+            never,
+            Arc::new(NoopRuntimeHooks),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        server.shutdown_async().await.unwrap();
+        let seeds: Vec<_> = resets.lock().unwrap().iter().map(|reset| reset.0).collect();
+        assert_eq!(seeds, [Some(3_549_056_084), Some(3_732_510_325)]);
     }
 }
