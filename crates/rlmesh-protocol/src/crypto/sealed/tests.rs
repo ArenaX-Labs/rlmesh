@@ -291,7 +291,7 @@ fn seq_exhaustion_stops_the_flow() {
 #[test]
 fn rejects_a_key_expression_over_lp_max() {
     let (mut tx, mut rx) = pair(Security::Seal);
-    let long = "k".repeat(super::super::lp::LP_MAX + 1);
+    let long = "k".repeat(65_536);
     assert_eq!(
         tx.seal(Kind::Sample, &long, b"x"),
         Err(SealError::KeyExprTooLong)

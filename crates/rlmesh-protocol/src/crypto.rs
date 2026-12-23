@@ -13,7 +13,7 @@ pub mod signed;
 pub mod suite;
 
 pub use handshake::{HandshakeError, HostKeys, IkInitiator, IkResponder, ParticipantKeys};
-pub use lp::{LpTooLong, lp};
+pub use lp::LpTooLong;
 pub use pairing::{PairLink, PairingError, Sas};
 pub use replay::ReplayWindow;
 pub use sealed::{
