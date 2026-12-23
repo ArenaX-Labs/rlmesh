@@ -292,7 +292,7 @@ def _dechunk(
     *,
     batched: bool,
     native_chunk: Callable[[], int | None],
-    space_of: ActionSpace = lambda _: None,
+    space_of: ActionSpace,
 ) -> Corner:
     """A single-action corner from a chunk one: ask for one action and take the first."""
     takes_context = accepts_context(chunk_fn, 2)
