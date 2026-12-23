@@ -433,6 +433,12 @@ class Robot(Generic[ArrayT]):
         it. If the main thread waits in one long call such as ``time.sleep``, or
         in ``asyncio.run``, when a SIGTERM comes, it ends as for Ctrl-C.
 
+        **On Windows** there is no SIGTERM or SIGHUP: a program ended from
+        outside is gone at once, and stops no motor. With the loop in another
+        thread, Ctrl-C does nothing there while the main thread waits in
+        ``Thread.join()`` or on a lock without a timeout, or once it is over.
+        Let it wait in steps: ``while thread.is_alive(): thread.join(0.1)``.
+
         Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``, a
         crash in native code or a power loss, while the process is frozen, or
         while a driver written in C hangs holding Python's lock. That takes a
