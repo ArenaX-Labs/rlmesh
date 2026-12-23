@@ -370,10 +370,10 @@ class Robot(Generic[ArrayT]):
     def rearm(self, robot: str) -> None:
         """Let ``robot``, stopped on its own, take leases again.
 
-        A robot that faulted, restarted or declared commandable parts while
-        the session was armed is held until it is re-armed by name. The
-        session must already be armed; a robot that is not held is left as
-        it is.
+        A robot that faulted, restarted, woke with its computer from sleep
+        (seen on Linux only) or declared commandable parts while the session
+        was armed is held until it is re-armed by name. The session must
+        already be armed; a robot that is not held is left as it is.
         """
         self._live.rearm(robot)
 

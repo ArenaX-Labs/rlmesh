@@ -319,8 +319,6 @@ pub struct EdgeCore {
     unjudged: Option<Unjudged>,
     clamped: u64,
     handovers: u64,
-    /// When the machine last woke: a chunk computed before it is too old, however long ago.
-    woke_ns: i64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -413,7 +411,6 @@ impl EdgeCore {
             unjudged: None,
             clamped: 0,
             handovers: 0,
-            woke_ns: i64::MIN,
         })
     }
 
@@ -498,17 +495,11 @@ impl EdgeCore {
         }
     }
 
-    /// The machine was suspended, which its clock did not count, and is awake at edge time
-    /// `now_ns`. What was meant to follow the last command is old: it is dropped, the next tick is
-    /// the safe behaviour if a part was driven, and only a chunk computed from now on is taken.
-    pub fn woke(&mut self, now_ns: i64) {
-        self.woke_ns = now_ns;
-        for queue in &mut self.queues {
-            queue.clear();
-        }
-        if let Some(member) = self.fallback.standing() {
-            self.fallback.owe_safe(member);
-        }
+    /// The machine was suspended, which its clock did not count: nobody knows what stands in front
+    /// of the robot now. The next tick is the safe behaviour, and the host is told, so that
+    /// someone has to re-arm the robot.
+    pub fn woke(&mut self) {
+        self.fallback.wake();
     }
 
     /// Whether the next tick still has the safe behaviour to give for a part driven before
@@ -714,10 +705,6 @@ impl EdgeCore {
         if valid_until_ns <= receive_ns {
             return Err(Rejection::Expired);
         }
-        let t0_ns = chunk.t0_ns.saturating_sub(edge.offset_ns);
-        if !edge.ticked && t0_ns < self.woke_ns {
-            return Err(Rejection::TooOld);
-        }
         let dt_ns = match i64::try_from(chunk.dt_ns) {
             Ok(0) => view
                 .grid(chunk.channel)
@@ -741,6 +728,7 @@ impl EdgeCore {
             });
         }
         actions.extend((0..count).map(|i| checked.actions.slice(i * stride..(i + 1) * stride)));
+        let t0_ns = chunk.t0_ns.saturating_sub(edge.offset_ns);
         let member = &mut self.members[index];
         member.took(
             (chunk.epoch, chunk.lease_token, chunk.seq),

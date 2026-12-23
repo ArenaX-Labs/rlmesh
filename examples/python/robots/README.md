@@ -42,6 +42,7 @@ The model's spec tells them apart by `part=LEFT_ARM` and `part=RIGHT_ARM`, from 
 - It limits each command, not speed or force. Set those in the robot's own controller.
 - A base that keeps its last velocity needs a watchdog in its motor controller, one that stops the wheels when commands stop. RLMesh sends a stop however your program ends, but not when the computer loses power or hangs.
 - While a run is up, the robot moves again at once when you arm it or when an operator's run ends.
+- On Linux, a robot whose computer slept stays stopped until you call `robot.rearm(name)`. Elsewhere it may go on by itself, so keep the computer awake.
 - It has not been tried on motors, over a real network, or on a computer that was really suspended.
 
 ## The first time on hardware

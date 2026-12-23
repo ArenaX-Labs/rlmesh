@@ -498,7 +498,10 @@ pub struct HeldRobot {
 
 /// Why `robot`, held for `why`, takes no lease, and how to re-arm it.
 pub fn held_refusal(robot: &ParticipantId, why: &Reason) -> String {
-    let code = why.code;
+    let code = match (why.code, &why.detail[..]) {
+        (ReasonCode::DeviceWatchdog, detail) if !detail.is_empty() => detail.to_string(),
+        (code, _) => code.to_string(),
+    };
     format!("{robot} stopped on its own ({code}): call robot.rearm(\"{robot}\") to drive it again")
 }
 

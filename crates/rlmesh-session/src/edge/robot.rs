@@ -483,6 +483,11 @@ impl Robot {
         self.participant.clear_estop()
     }
 
+    #[cfg(test)]
+    fn suspend(&self) {
+        self.edges.iter().for_each(Edge::suspend);
+    }
+
     /// The counters of the edge serving `path`.
     pub fn edge_stats(&self, path: &str) -> Result<EdgeStats, SessionError> {
         Ok(self.edges[self.edge_index(path)?].stats())
@@ -508,3 +513,6 @@ impl Robot {
         participant.detach().await
     }
 }
+
+#[cfg(test)]
+mod tests;

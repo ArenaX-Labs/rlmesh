@@ -156,7 +156,7 @@ fn a_refused_lease_names_the_exact_rearm() {
     assert_eq!(refused.status, CtlStatus::NotReady);
     assert_eq!(
         refused.message,
-        "robot stopped on its own (DEVICE_WATCHDOG): call robot.rearm(\"robot\") to drive it again"
+        "robot stopped on its own (board link): call robot.rearm(\"robot\") to drive it again"
     );
 }
 

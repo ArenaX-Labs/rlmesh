@@ -17,7 +17,7 @@
 //! - `Safe`: the safe behaviour, latched until the epoch moves on (a session re-arm) or the host
 //!   grants the group a lease newer than any it had seen when it latched. Entered when the wait
 //!   exceeds `hold_max`, when the lease lapses by the edge's clock, when a handover overruns
-//!   `hold_max`, or when the host says SAFE. A released (not lapsed) lease still holds and then
+//!   `hold_max`, when the computer was suspended, or when the host says SAFE. A released (not lapsed) lease still holds and then
 //!   runs the safe behaviour, but unlatched: the next lease on the group resumes it.
 //! - `Estop`: the robot process latched a local e-stop ([`Fallback::set_latch`]), or the session
 //!   is in ESTOP. The local latch works with no network and takes precedence over having no host
@@ -81,6 +81,8 @@ pub enum SafeCause {
     /// The active member's lease was released and nothing replaced it within `hold_max`
     /// (unlatched).
     Released,
+    /// The robot's computer was suspended, and is awake.
+    Suspended,
 }
 
 impl SafeCause {
@@ -88,7 +90,7 @@ impl SafeCause {
     pub fn needs_report(self) -> bool {
         matches!(
             self,
-            Self::QueueDry | Self::LeaseLapsed | Self::HandoverTimeout
+            Self::QueueDry | Self::LeaseLapsed | Self::HandoverTimeout | Self::Suspended
         )
     }
 
@@ -100,6 +102,7 @@ impl SafeCause {
             Self::HandoverTimeout => ReasonCode::HandoverTimeout,
             Self::HostSafe => ReasonCode::Unspecified,
             Self::Released => ReasonCode::Released,
+            Self::Suspended => ReasonCode::DeviceWatchdog,
         }
     }
 }
@@ -112,6 +115,7 @@ impl fmt::Display for SafeCause {
             Self::HandoverTimeout => "group handover longer than hold_max",
             Self::HostSafe => "session SAFE",
             Self::Released => "lease released",
+            Self::Suspended => "its computer was suspended",
         })
     }
 }
@@ -222,6 +226,8 @@ pub struct Fallback {
     moving: bool,
     owed: bool,
     retired: bool,
+    /// The computer was suspended since the last tick that saw the host's view.
+    woken: bool,
     /// The last local e-stop's code.
     stop_code: ReasonCode,
     modes: [ModeStats; 5],
@@ -255,6 +261,7 @@ impl Fallback {
             moving: false,
             owed: false,
             retired: false,
+            woken: false,
             stop_code: ReasonCode::Unspecified,
             modes: [ModeStats::default(); 5],
         }
@@ -279,6 +286,11 @@ impl Fallback {
         self.stopped |= latch.is_some();
         self.stop_code = latch.unwrap_or(self.stop_code);
         self.latch = latch;
+    }
+
+    /// The computer was suspended: the group latches safe ([`SafeCause::Suspended`]).
+    pub fn wake(&mut self) {
+        self.woken = true;
     }
 
     /// The local e-stop, if latched.
@@ -419,6 +431,7 @@ impl Fallback {
             self.dry_since_ns = None;
             self.handover = None;
             self.parked = false;
+            self.woken = false;
             if (self.latch.is_some() || self.stopped)
                 && let Some(view) = view
             {
@@ -444,6 +457,9 @@ impl Fallback {
         let granted_after = view.lease.is_some_and(|l| l.token > self.safe_token);
         if let Some(lease) = view.lease {
             self.newest_token = self.newest_token.max(lease.token);
+        }
+        if core::mem::take(&mut self.woken) {
+            return self.go_safe(view, SafeCause::Suspended, queues);
         }
         if let Some(epoch) = self.safe_epoch {
             if view.epoch <= epoch && !granted_after {

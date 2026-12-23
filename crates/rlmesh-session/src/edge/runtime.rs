@@ -92,12 +92,14 @@ impl Shared {
         core
     }
 
-    /// Notes how long the machine has been suspended for by the tick at `now_ns`.
-    fn slept(&self, suspended_ns: i64, now_ns: i64) {
+    /// Notes how long the machine has been suspended for by this tick.
+    fn slept(&self, suspended_ns: i64) {
         let before = self.suspended_ns.swap(suspended_ns, Ordering::Relaxed);
         if suspended_ns - before > SLEPT_NS {
-            warn!("the machine was suspended: its parts go to their safe behaviour");
-            self.core().woke(now_ns);
+            warn!(
+                "this computer was suspended: the robot's parts are made safe, and it has to be re-armed"
+            );
+            self.core().woke();
         }
     }
 
@@ -258,7 +260,7 @@ impl Edge {
 
     fn run(&self, now_ns: i64, listening: bool) -> EdgeTick {
         let shared = &self.shared;
-        shared.slept(suspended_ns(), now_ns);
+        shared.slept(suspended_ns());
         shared.tick_ns.store(now_ns, Ordering::Relaxed);
         let (tick, tick_number) = shared.view.with(|view| {
             let observed = shared.view.observed_local_ns();
@@ -318,6 +320,13 @@ impl Edge {
 
     pub(super) fn standing(&self) -> Option<ChannelId> {
         self.shared.core().standing()
+    }
+
+    /// What a suspend of the computer looks like to the next tick.
+    #[cfg(test)]
+    pub(super) fn suspend(&self) {
+        let past = &self.shared.suspended_ns;
+        past.fetch_sub(SLEPT_NS + 1, Ordering::Relaxed);
     }
 
     /// Whether its next tick still has a safe behaviour to give.
