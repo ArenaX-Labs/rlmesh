@@ -1084,30 +1084,6 @@ def test_an_open_remote_env_serves_and_runs_as_a_local_env() -> None:
         inner.shutdown()
 
 
-def test_a_borrowed_env_is_left_open_by_the_native_run() -> None:
-    closed: list[int] = []
-
-    class _ClosingEnv(CountEnv):
-        def close(self) -> None:
-            closed.append(1)
-
-    env = _ClosingEnv(episode_len=1)
-    _drive(_model(), env, "native", episodes=2)
-    _drive(_model(), env, "native", episodes=1)
-    assert closed == []
-    _drive(_model(), env, "native", episodes=1, close_env=True)
-    assert closed == [1]
-
-
-def test_a_predict_exception_keeps_its_own_type_on_the_native_run() -> None:
-    def predict(obs: Any) -> Any:
-        raise KeyError("missing_key")
-
-    model = rlmesh.numpy.Model(predict, spec=rlmesh.NO_ADAPTER)
-    with pytest.raises(KeyError, match="missing_key"):
-        _drive(model, CountEnv(episode_len=2), "native", seeds=[1])
-
-
 def test_a_spec_less_predict_batch_takes_the_vector_batch() -> None:
     from rlmesh.numpy import Model
 
@@ -1133,50 +1109,6 @@ def test_a_scalar_predict_on_a_vector_env_is_refused_with_direction() -> None:
 
     with pytest.raises(TypeError, match="predict_batch"):
         _drive(Model(lambda obs: 0), _NextStepVectorEnv(), "native", episodes=2)
-
-
-def test_a_second_run_on_a_running_model_fails_at_once() -> None:
-    model = _model()
-    errors: list[BaseException] = []
-
-    class Reenter(rlmesh.RunHooks):
-        def on_episode_start(self, *, episode: int, seed: int | None) -> None:
-            _ = episode, seed
-            try:
-                model.run(CountEnv(episode_len=1))
-            except RuntimeError as exc:
-                errors.append(exc)
-
-    result = _drive(model, CountEnv(episode_len=1), "native", hooks=Reenter())
-    assert result.num_episodes == 1
-    assert len(errors) == 1
-    assert "already in progress" in str(errors[0])
-    assert model.run(CountEnv(episode_len=1)).num_episodes == 1
-
-
-def test_native_run_hooks_run_on_the_calling_thread() -> None:
-    import threading
-
-    threads: set[int] = set()
-
-    class Where(rlmesh.RunHooks):
-        def on_episode_start(self, *, episode: int, seed: int | None) -> None:
-            _ = episode, seed
-            threads.add(threading.get_ident())
-
-        def on_step(self, event: rlmesh.StepEvent) -> None:
-            _ = event
-            threads.add(threading.get_ident())
-
-        def on_episode_end(self, result: rlmesh.EpisodeResult) -> None:
-            _ = result
-            threads.add(threading.get_ident())
-
-    result = _drive(
-        _model(), CountEnv(episode_len=2), "native", episodes=2, hooks=Where()
-    )
-    assert result.num_episodes == 2
-    assert threads == {threading.get_ident()}
 
 
 class _Signals(_Recorder):

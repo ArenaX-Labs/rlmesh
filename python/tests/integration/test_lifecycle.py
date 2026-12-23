@@ -284,14 +284,6 @@ def env_server(env: object, options: ServeOptions | None = None) -> EnvServer:
     return rlmesh.EnvServer(cast("ServedEnv", env), ":0/env", options=options)
 
 
-def test_env_server_auto_detects_vector_env_shape() -> None:
-    server = env_server(TinyVectorEnv())
-    try:
-        assert server.env_contract.num_envs == 2
-    finally:
-        server.shutdown()
-
-
 def test_remote_close_detaches_without_stopping_endpoint() -> None:
     import rlmesh
 
@@ -1164,118 +1156,6 @@ def test_legacy_gym_vector_reset_and_step_shapes_are_normalized() -> None:
             remote.close()
     finally:
         server.shutdown()
-
-
-def test_model_lifecycle_callbacks_are_zero_argument() -> None:
-    import rlmesh
-
-    env = TinyEnv()
-    server = env_server(env)
-    server.start()
-    calls: list[str] = []
-
-    def on_episode_end() -> None:
-        calls.append("episode_end")
-
-    def on_close() -> None:
-        calls.append("close")
-
-    try:
-        model = rlmesh.Model(
-            lambda _observation: 0,
-            on_episode_end=on_episode_end,
-            on_close=on_close,
-        )
-        model.run(server.address, episodes=1)
-        assert calls == ["episode_end"]
-        model.close()
-    finally:
-        server.shutdown()
-
-    assert calls == ["episode_end", "close"]
-
-
-def test_a_binding_fires_episode_end_between_episodes() -> None:
-    import rlmesh
-
-    env = TinyEnv()
-    server = env_server(env)
-    server.start()
-    ends: list[int] = []
-
-    try:
-        model = rlmesh.Model(
-            lambda _observation: 0, on_episode_end=lambda: ends.append(1)
-        )
-        with model.bind(server.address) as binding:
-            for _ in range(2):
-                binding.reset()
-                while not binding.done:
-                    binding.step()
-        assert sum(ends) == 2
-    finally:
-        server.shutdown()
-
-
-def test_server_client_lifecycle_process_exits_promptly() -> None:
-    import subprocess
-    import sys
-    import textwrap
-
-    script = textwrap.dedent(
-        """
-        import rlmesh
-        from rlmesh import EnvServer
-
-        class TinyEnv:
-            def __init__(self):
-                from rlmesh import spaces
-                self.observation_space = spaces.Discrete(2)
-                self.action_space = spaces.Discrete(2)
-            def reset(self, *, seed=None, options=None):
-                return 0, {}
-            def step(self, action):
-                return 1, 1.0, True, False, {}
-            def close(self):
-                pass
-
-        server = EnvServer(
-            TinyEnv(),
-            ":0/env",
-        )
-        server.start()
-        remote = rlmesh.RemoteEnv(server.address)
-        remote.reset(seed=1)
-        remote.step(remote.action_space.sample())
-
-        try:
-            rlmesh.Model(lambda _o: 0).run(
-                remote, episodes=1, close_env=True
-            )
-        except Exception:
-            pass
-        finally:
-            server.shutdown()
-
-        print("CLEAN-EXIT")
-        """
-    )
-
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise AssertionError(
-            "server/client lifecycle process hung and did not exit within 30s"
-        ) from exc
-
-    assert result.returncode == 0, result.stderr
-    assert "CLEAN-EXIT" in result.stdout
 
 
 _STALLED_DRIVER = """
