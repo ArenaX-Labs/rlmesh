@@ -1116,7 +1116,7 @@ def _fails_with_a_binding_open(
 import threading, time
 import gymnasium as gym
 import rlmesh
-from rlmesh._models import _serving
+from rlmesh import _exit
 
 stuck = threading.Event()
 class Env(gym.Env):
@@ -1143,7 +1143,7 @@ def main():
     else:
         binding.step()
     raise KeyError("mine")
-_serving._LIMIT_S = 0.5 if {"wait" in ends} else 5.0
+_exit._LIMIT_S = 0.5 if {"wait" in ends} else 5.0
 main()
 """
     # A process of its own, as it is about its end.

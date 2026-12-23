@@ -277,8 +277,8 @@ base = free_base()
 def serve():
     M().serve(base, name="policy")
 threading.Thread(target=serve, daemon=True).start()
-from rlmesh._models._serving import _serving_models
-wait_until("the model to serve", lambda: len(_serving_models))
+from rlmesh._exit import serving_models
+wait_until("the model to serve", lambda: len(serving_models))
 """
 
 

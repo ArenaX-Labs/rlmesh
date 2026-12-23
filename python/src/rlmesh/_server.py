@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from ._client import normalize_bind_address
 from ._client._endpoint import redact_address
 from ._editions import declared_edition, resolve_workflow_edition
+from ._exit import env_servers
 from ._load_native import load_native
 from ._value_conversion import resolve_bridge
 from .specs import EnvContract
@@ -236,10 +237,12 @@ class EnvServer:
             announce=not loopback.get(),
             workflow_edition=editions.pop(),
         )
-        # A server still running at finalization is fatal: its threads call into a dying interpreter.
         self._finalizer = weakref.finalize(
             self, _stop_server, self._server, os.getpid()
         )
+        # `_exit` stops it when the program ends, after the bindings that may use it.
+        self._finalizer.atexit = False
+        env_servers.add(self)
 
     @property
     def address(self) -> str:

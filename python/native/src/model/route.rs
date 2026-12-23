@@ -11,10 +11,10 @@ use crate::adapters::{PyCustomTransform, PyEncodings};
 use crate::spaces::env_contract_to_py;
 
 #[derive(Clone, Default)]
-pub(super) struct RouteEnvs(Arc<std::sync::Mutex<HashMap<String, Py<PyAny>>>>);
+pub(super) struct RouteEnvs(Arc<rlmesh::binding::lock::Mutex<HashMap<String, Py<PyAny>>>>);
 
 impl RouteEnvs {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Py<PyAny>>> {
+    fn map(&self) -> rlmesh::binding::lock::MutexGuard<'_, HashMap<String, Py<PyAny>>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -65,9 +65,9 @@ impl RouteResolver for PyRouteResolver {
         let Some(spec_fn) = &self.spec_fn else {
             return Ok(Drives::NoSpec);
         };
-        let spec = Python::attach(|py| spec_fn.call0(py)?.extract::<Option<String>>(py));
+        let spec = crate::gate::attach(|py| spec_fn.call0(py)?.extract::<Option<String>>(py));
         let spec = spec.map_err(|err| {
-            RLMeshError::adapter_resolution(Python::attach(|py| err.value(py).to_string()))
+            RLMeshError::adapter_resolution(crate::gate::attach(|py| err.value(py).to_string()))
         })?;
         Ok(match spec {
             Some(spec) => Drives::Spec(Box::new(SpecMetadata::from_json(&spec)?)),
@@ -80,13 +80,13 @@ impl RouteResolver for PyRouteResolver {
         route_key: &str,
         env_contract: &EnvContract,
     ) -> rlmesh::Result<Option<RouteConfig>> {
-        let configure_fn = Python::attach(|py| self.configure_fn.clone_ref(py));
+        let configure_fn = crate::gate::attach(|py| self.configure_fn.clone_ref(py));
         let contract = env_contract.clone();
         let (envs, route_key) = (self.envs.clone(), route_key.to_string());
         let observation_space = contract.observation_space.clone();
         let action_space = contract.action_space.clone();
         tokio::task::spawn_blocking(move || {
-            Python::attach(|py| -> PyResult<Option<RouteConfig>> {
+            crate::gate::attach(|py| -> PyResult<Option<RouteConfig>> {
                 let contract_py = env_contract_to_py(py, &contract)?;
                 envs.keep(&route_key, contract_py.clone_ref(py));
                 let resolved = configure_fn.call1(py, (contract_py,))?;

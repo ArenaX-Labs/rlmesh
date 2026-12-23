@@ -1,4 +1,5 @@
 use super::{EpisodeRecord, MediaRef, RecorderCaptureOptions, State, lock, os};
+use crate::lock::Mutex;
 use crate::value::repr::{py_repr, py_str};
 use crate::{
     EpisodeResult, Error, Flow, Result, RunContext, RunHooks, RunResult, StepEvent, Value,
@@ -6,7 +7,7 @@ use crate::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 pub(super) fn sanitize(part: &str) -> String {

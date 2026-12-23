@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn malformed_actions_are_recoverable_before_python_callbacks() {
-    let env = Python::attach(|py| {
+    let env = crate::gate::attach(|py| {
         pyo3::types::PyModule::from_code(
             py,
             pyo3::ffi::c_str!(
@@ -131,8 +131,8 @@ impl rlmesh::binding::model::ModelHandler for Chunks {
 /// the frame shows.
 #[derive(Default)]
 struct Film {
-    lanes: std::sync::Mutex<BTreeMap<u32, [i64; 3]>>,
-    frames: std::sync::Mutex<Vec<([i64; 3], [u8; 3])>>,
+    lanes: rlmesh::binding::lock::Mutex<BTreeMap<u32, [i64; 3]>>,
+    frames: rlmesh::binding::lock::Mutex<Vec<([i64; 3], [u8; 3])>>,
 }
 
 impl Film {
@@ -195,7 +195,7 @@ impl rlmesh::binding::RuntimeHooks for Film {
 async fn film(chunk: u32, served: &str, seeds: &[i64]) -> Vec<[i64; 3]> {
     use rlmesh::binding::env::{WireEnvAdapter, WireLaneAdapter};
     use rlmesh::binding::runtime::{ChunkSchedule, RuntimeDriver, RuntimeSessionSpec};
-    let served = Python::attach(|py| {
+    let served = crate::gate::attach(|py| {
         let module = pyo3::types::PyModule::from_code(
             py,
             FILMED,

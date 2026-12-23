@@ -130,8 +130,10 @@ impl Outgoing {
         let encoded = encoded.map_err(|err| self.misfit(&err))?;
         for note in self.edge.take_notes() {
             let text = format!("env {:?}: {note}", self.env);
-            py.detach(|| rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text))
-                .map_err(crate::types::to_py_err)?;
+            crate::gate::detach(py, || {
+                rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text)
+            })
+            .map_err(crate::types::to_py_err)?;
         }
         Ok(encoded)
     }
@@ -306,7 +308,7 @@ impl PyEnvironment {
     /// - Space parsing fails
     pub fn new(env: Py<PyAny>, native_values: bool) -> PyResult<Self> {
         let profiler = ProfileCollector::new("env_server");
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let env_ref = env.bind(py);
             if !env_ref.hasattr("reset")? {
                 return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
@@ -531,7 +533,7 @@ fn env_error_to_runtime_error(error: EnvError) -> EnvRuntimeError {
 }
 
 fn py_err_is_recoverable(error: &PyErr) -> bool {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = error.value(py);
         value.is_instance_of::<crate::types::EnvironmentException>()
             && value
@@ -542,7 +544,7 @@ fn py_err_is_recoverable(error: &PyErr) -> bool {
 }
 
 fn builtin_class(error: &PyErr) -> Option<String> {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = error.value(py);
         if value.is_instance_of::<crate::types::EnvironmentException>() {
             return None;
@@ -568,12 +570,12 @@ where
     let work = move |py: Python<'_>| as_server_callback(server_id, || work(py));
     let result = match dispatch {
         // In place, as the call may start a runtime: a lane's close can be an RLMesh client's.
-        Dispatch::Pinned => tokio::task::block_in_place(|| Python::attach(work)),
+        Dispatch::Pinned => tokio::task::block_in_place(|| crate::gate::attach(work)),
         Dispatch::Facade(caller, error) => caller
             .run(move || {
-                let result = Python::attach(work);
+                let result = crate::gate::attach(work);
                 if let Err(err) = &result
-                    && let Some(interrupt) = Python::attach(|py| {
+                    && let Some(interrupt) = crate::gate::attach(|py| {
                         err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
                             .then(|| err.clone_ref(py))
                     })
@@ -584,13 +586,13 @@ where
             })
             .await
             .map_err(|err| into_err(err.to_string(), false, None))?,
-        Dispatch::Pool => tokio::task::spawn_blocking(move || Python::attach(work))
+        Dispatch::Pool => tokio::task::spawn_blocking(move || crate::gate::attach(work))
             .await
             .map_err(|e| into_err(format!("{phase} task panicked: {e}"), false, None))?,
         Dispatch::Foreground(jobs) => {
             let (reply, replied) = tokio::sync::oneshot::channel();
             jobs.send(Box::new(move || {
-                let _ = reply.send(Python::attach(work));
+                let _ = reply.send(crate::gate::attach(work));
             }))
             .map_err(|_| {
                 into_err(
@@ -626,7 +628,7 @@ where
 }
 
 fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
             return None;
         }
@@ -708,7 +710,7 @@ impl PyEnvironment {
         self.ensure_single_env("reset")?;
 
         let total_guard = self.profiler.start("server.reset.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let outgoing = Arc::clone(&self.outgoing);
         let seed = req.seed;
         let options = req.options;
@@ -793,7 +795,7 @@ impl PyEnvironment {
         }
 
         let total_guard = self.profiler.start("server.step.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let outgoing = Arc::clone(&self.outgoing);
         let action_space = self.action_space.clone();
         let action = req.action;
@@ -873,7 +875,7 @@ impl PyEnvironment {
     /// Calls the env's `plan(actions)` when it has one, found through Gymnasium wrappers.
     async fn plan_single(&mut self, actions: Vec<SpaceValue>) -> Result<(), EnvError> {
         self.ensure_single_env("plan")?;
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let action_space = self.action_space.clone();
         let value_backend = self.value_backend;
         spawn_py(
@@ -929,7 +931,7 @@ impl PyEnvironment {
         }
 
         let total_guard = self.profiler.start("server.render.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
 
         let (result, phases) = spawn_py(
@@ -976,7 +978,7 @@ impl PyEnvironment {
         self.ensure_single_env("close")?;
 
         let total_guard = self.profiler.start("server.close.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
 
         spawn_py(
@@ -1005,7 +1007,7 @@ impl PyEnvironment {
         req: EnvResetRequest,
     ) -> Result<EnvResetResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.reset.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let outgoing = Arc::clone(&self.outgoing);
         let seeds = req.seeds;
         let options = req.options;
@@ -1106,7 +1108,7 @@ impl PyEnvironment {
         }
 
         let total_guard = self.profiler.start("server.step.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let action_space = self.action_space.clone();
         let outgoing = Arc::clone(&self.outgoing);
         let actions = req.actions;
@@ -1206,7 +1208,7 @@ impl PyEnvironment {
     #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
     async fn render_vector(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.render.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
         let (lane, lanes) = (req.env_index.unwrap_or(0), self.num_envs);
 
@@ -1253,7 +1255,7 @@ impl PyEnvironment {
         _req: CloseRequest,
     ) -> Result<EnvCloseResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.close.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
 
         spawn_py(

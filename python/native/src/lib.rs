@@ -3,6 +3,7 @@ mod bind;
 mod client;
 mod clock;
 mod facade;
+mod gate;
 mod launch;
 mod lifecycle;
 mod model;
@@ -62,7 +63,7 @@ fn run_cli(py: Python<'_>, args: Vec<String>) -> PyResult<i32> {
     let out_tty = stream_isatty(py, &stdout_obj);
     let err_tty = stream_isatty(py, &stderr_obj);
 
-    py.detach(|| {
+    crate::gate::detach(py, || {
         let runtime = tokio::runtime::Runtime::new()
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
         let mut stdout = PyStream { stream: stdout_obj };
@@ -96,7 +97,7 @@ struct PyStream {
 impl std::io::Write for PyStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             self.stream
                 .call_method1(py, "write", (text.as_ref(),))
                 .map_err(|err| std::io::Error::other(err.to_string()))
@@ -105,7 +106,7 @@ impl std::io::Write for PyStream {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             self.stream
                 .call_method0(py, "flush")
                 .map(|_| ())
@@ -173,6 +174,8 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<viewer::PyEpisodeArtifacts>()?;
     #[cfg(feature = "cli")]
     m.add_function(wrap_pyfunction!(run_cli, m)?)?;
+    m.add_function(wrap_pyfunction!(gate::close_gate, m)?)?;
+    m.add_function(wrap_pyfunction!(gate::threads_inside, m)?)?;
     m.add_function(wrap_pyfunction!(facade::load_run_result, m)?)?;
     m.add_function(wrap_pyfunction!(facade::merge_telemetry, m)?)?;
     m.add_function(wrap_pyfunction!(clock::merge_clocks, m)?)?;

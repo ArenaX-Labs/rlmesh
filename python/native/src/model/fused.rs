@@ -26,7 +26,7 @@ impl PyPredict {
                     .map_err(|err| RLMeshError::Internal(err.to_string()))
             })
             .collect();
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let mut outcomes: Vec<Option<rlmesh::Result<PredictFrames>>> =
                 (0..observations.len()).map(|_| None).collect();
             let inputs = pyo3::types::PyList::empty(py);

@@ -183,6 +183,7 @@ impl Participant {
             .declare_subscriber(key.clone())
             .callback(move |sample| {
                 let bytes = sample.payload().to_bytes();
+                // `on_health` runs under the lock, so that it gets the messages in order.
                 match auth::open_health(&mut lock(&verifier), &key, &bytes) {
                     Ok(health) => on_health(health),
                     Err(err) => debug!(%err, "host health dropped"),

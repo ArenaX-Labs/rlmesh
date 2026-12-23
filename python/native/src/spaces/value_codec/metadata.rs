@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn meta_preserves_int_float_bytes_types_exactly() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let value = py
                 .eval(
                     pyo3::ffi::c_str!(
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn meta_rejects_integers_wider_than_int64() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             for source in [
                 pyo3::ffi::c_str!("{'n': 2**63}"),
                 pyo3::ffi::c_str!("{'n': -(2**63) - 1}"),

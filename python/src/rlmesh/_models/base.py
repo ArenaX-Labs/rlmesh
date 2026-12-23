@@ -19,6 +19,7 @@ from typing import (
     overload,
 )
 
+from .._exit import serving_models
 from .._load_native import load_native
 from .._upgrade import (
     BIND_HAS_NO_CLOCK,
@@ -55,9 +56,6 @@ from ._corners import (
 )
 from ._episodes import EpisodeStore
 from ._instruction import text_placements, tree_set
-from ._serving import (
-    _serving_models,  # pyright: ignore[reportPrivateUsage]
-)
 from ._weak import weak_self, weakly
 
 if TYPE_CHECKING:
@@ -1494,7 +1492,7 @@ class ModelBase(Generic[ObsT, ActT]):
             )
         worker = self._install_worker()
         token = self._call_gate.register_serve(worker.stop_serving)
-        _serving_models[id(self)] = self
+        serving_models[id(self)] = self
         try:
             from ..serve import (
                 _handshake_describe,  # pyright: ignore[reportPrivateUsage]

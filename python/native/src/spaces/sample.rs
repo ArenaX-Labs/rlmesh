@@ -4,7 +4,7 @@
 //! Python form as any decoded value: a native `Tensor` for array leaves, `int`/`str` for
 //! scalars, `dict`/`tuple` for composites.
 
-use std::sync::Mutex;
+use rlmesh::binding::lock::Mutex;
 
 use pyo3::prelude::*;
 use pyo3::types::PyAny;

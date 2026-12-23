@@ -10,7 +10,7 @@ pub mod settings {
     pub use crate::settings::{episode_capacity, mistyped, validation_policy};
 }
 pub mod lock {
-    pub use crate::lock::lend;
+    pub use crate::lock::{Mutex, MutexGuard, holds_one, lend};
 }
 pub mod model;
 pub mod spaces;

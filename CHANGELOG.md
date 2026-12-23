@@ -334,7 +334,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Python: a program no longer hangs for good when the recorder of `Recorder.record(...)` warns while another thread calls `Recorder.to_dict()` or `export()`.
 - Python: a program no longer hangs for good when two threads call bindings of one model, or one calls a binding while the other runs the model, and an env fails.
 - Python: with two bindings of one model in use at once, each raises its own error. One could raise the other's, or an `RLMeshException` in its place, and a Ctrl-C could come out as the other's error.
-- Python: a program that ends on an uncaught error inside a function with a binding open ends. It hung for good, and in 0.2.0a7 it crashed (`Segmentation fault`) before Python 3.14. A binding still open is closed when the program ends, in at most 5 s; after that a line on stderr says that the program ends without it.
+- Python: a program that ends on an uncaught error inside a function with a binding open ends. In 0.2.0a7 it crashed (`Segmentation fault`) on Python 3.10 to 3.12 and hung for good on 3.13. A binding still open is closed when the program ends, in at most 5 s; after that a line on stderr says that the program ends without it.
+- Python before 3.14, on Linux and macOS: a program no longer aborts (`Aborted (core dumped)`) when it ends while a daemon thread runs a model or serves an env. At its end it waits up to 5 s for a `step`, `predict` or hook that is running then, says so on stderr after 1 s, and a Ctrl-C ends the wait. A run, bind or serve started after that is refused with a `RuntimeError`. A step that takes longer than 5 s may still abort the program.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 

@@ -45,7 +45,7 @@ struct PyPredict {
     on_episode_end: Option<Py<PyAny>>,
     on_close: Option<Py<PyAny>>,
     on_route_drop: Option<Py<PyAny>>,
-    short_warned: std::sync::Mutex<std::collections::HashSet<String>>,
+    short_warned: rlmesh::binding::lock::Mutex<std::collections::HashSet<String>>,
     edge: rlmesh::binding::Edge,
     last_error: LastPyError,
     reset_options_fn: Option<Py<PyAny>>,
@@ -58,10 +58,10 @@ struct PyPredict {
 /// never held while an error is made or dropped, as both run Python code and Python's lock may
 /// change hands.
 #[derive(Clone, Default)]
-pub(crate) struct LastPyError(Arc<std::sync::Mutex<Option<PyErr>>>);
+pub(crate) struct LastPyError(Arc<rlmesh::binding::lock::Mutex<Option<PyErr>>>);
 
 impl LastPyError {
-    fn slot(&self) -> std::sync::MutexGuard<'_, Option<PyErr>> {
+    fn slot(&self) -> rlmesh::binding::lock::MutexGuard<'_, Option<PyErr>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -119,13 +119,13 @@ pub struct PyModel {
     profiler: Arc<ProfileCollector>,
     /// The running serves' shutdown triggers, and whether `stop_serving`
     /// fired (sticky: the model is closing, so no serve starts again).
-    serving: Arc<std::sync::Mutex<Serving>>,
+    serving: Arc<rlmesh::binding::lock::Mutex<Serving>>,
     /// A served model's participant address and connect timeout: the
     /// worker then drives that model instead of the callbacks.
     served: Option<(String, Duration)>,
     reset_options_fn: Option<Py<PyAny>>,
     /// The workers of the models this model calls from its predict, by the Python `id` of each.
-    inners: std::sync::Mutex<Vec<(u64, Py<PyModel>)>>,
+    inners: rlmesh::binding::lock::Mutex<Vec<(u64, Py<PyModel>)>>,
     /// The random baseline (`RANDOM_SAMPLE`) rather than the callbacks.
     random: bool,
     run_gate: Arc<std::sync::atomic::AtomicBool>,

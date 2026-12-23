@@ -9,7 +9,7 @@ mod video;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -18,6 +18,7 @@ use rlmesh_spaces::{DType, MetaMap, MetaValue, SpaceKind, SpaceSpec, SpaceValue}
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 
+use crate::lock::Mutex;
 use crate::recorder::video::Encoding;
 use crate::run::runtime::telemetry::{Horizon, Kind};
 use crate::run::runtime::{

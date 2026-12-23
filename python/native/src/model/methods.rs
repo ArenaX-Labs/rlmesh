@@ -158,6 +158,7 @@ impl PyModel {
         relay: Py<PyAny>,
         options: &Bound<'_, pyo3::types::PyDict>,
     ) -> PyResult<Py<PyAny>> {
+        crate::gate::check_open("run")?;
         let exclusive = self.served.is_none() && !self.random;
         let lease = exclusive
             .then(|| rlmesh::binding::model::claim_run(self.run_gate.clone()))
@@ -178,7 +179,7 @@ impl PyModel {
             ..parsed.options
         };
         let poll = crate::facade::signal_poll(last_error.clone(), move || signal_cancel.cancel());
-        let result = py.detach(|| {
+        let result = crate::gate::detach(py, || {
             rlmesh::binding::model::with_caller_poll(poll, || {
                 rlmesh::binding::model::run_prepared(
                     prepared,
@@ -215,6 +216,7 @@ impl PyModel {
         py: Python<'_>,
         routes: Vec<(Py<PyAny>, Bound<'_, pyo3::types::PyDict>)>,
     ) -> PyResult<RouteOutcomes> {
+        crate::gate::check_open("run_routes")?;
         if rlmesh::binding::routes::in_route() {
             return Err(pyo3::exceptions::PyRuntimeError::new_err(
                 "run_routes: called from inside a running route (its env, model or hooks); \
@@ -263,7 +265,7 @@ impl PyModel {
         let (slots, route_interrupt) = (errors.clone(), interrupted.clone());
         let poll: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             signal();
-            Python::attach(|py| {
+            crate::gate::attach(|py| {
                 if route_interrupt.interrupt(py).is_none()
                     && let Some(raised) = slots.iter().find_map(|slot| slot.interrupt(py))
                 {
@@ -272,7 +274,7 @@ impl PyModel {
                 }
             });
         });
-        let results = py.detach(|| {
+        let results = crate::gate::detach(py, || {
             rlmesh::binding::model::with_caller_poll(poll, || {
                 rlmesh::binding::routes::run_routes_prepared(prepared)
             })
@@ -314,11 +316,12 @@ impl PyModel {
         replan_every: Option<&Bound<'_, PyAny>>,
         close_env: bool,
     ) -> PyResult<crate::bind::PyBinding> {
+        crate::gate::check_open("bind")?;
         let replan_every = replan_every.map(crate::clock::bind_ticks).transpose()?;
         let last_error = LastPyError::default();
         let target = crate::facade::PyEnvTarget::new(py, target, last_error.clone())?;
         let model = self.prepared(true, &last_error);
-        let result = py.detach(|| {
+        let result = crate::gate::detach(py, || {
             rlmesh::binding::model::bind_prepared(
                 model,
                 rlmesh::binding::model::adapted_env(Box::new(target)),
@@ -355,7 +358,11 @@ impl PyModel {
 
     /// The workers of the models this one calls from its predict, by Python ``id``.
     fn set_inner_models(&self, inners: Vec<(u64, Py<PyModel>)>) {
-        *self.inners.lock().expect("inner models lock poisoned") = inners;
+        // One statement, so that the lock is given back before the replaced ones are dropped.
+        let _replaced = std::mem::replace(
+            &mut *self.inners.lock().expect("inner models lock poisoned"),
+            inners,
+        );
     }
 
     /// So that a policy that keeps a model of its own method is collected with it. No `__clear__`:
@@ -413,6 +420,7 @@ impl PyModel {
         batch_records: Option<std::path::PathBuf>,
         workflow_edition: Option<String>,
     ) -> PyResult<()> {
+        crate::gate::check_open("serve")?;
         let workflow_edition =
             rlmesh::binding::resolve_workflow_edition(workflow_edition.as_deref())
                 .map_err(to_py_err)?;

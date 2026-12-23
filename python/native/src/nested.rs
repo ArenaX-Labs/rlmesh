@@ -3,7 +3,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
+
+use rlmesh::binding::lock::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use pyo3::exceptions::{PyLookupError, PyRuntimeError};
@@ -26,7 +28,7 @@ struct Inner {
 }
 
 impl Inner {
-    fn resolved(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    fn resolved(&self) -> MutexGuard<'_, HashSet<String>> {
         self.resolved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -158,8 +160,7 @@ pub fn nested_predict(
         let inner = &nested.inners[&key];
         let _ = sent.send(inner.predict(request, &contract).await);
     });
-    let frames = py
-        .detach(|| answer.blocking_recv())
+    let frames = crate::gate::detach(py, || answer.blocking_recv())
         .map_err(|_| PyRuntimeError::new_err("the inner predict was dropped"))?
         .map_err(to_py_err)?;
     let action: SpaceValue = frames

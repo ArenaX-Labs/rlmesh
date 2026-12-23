@@ -32,7 +32,8 @@ pub(crate) fn signal_poll() -> tokio::time::Interval {
 
 type Deferred = (std::thread::ThreadId, PyErr);
 
-static DEFERRED_INTERRUPT: std::sync::Mutex<Option<Deferred>> = std::sync::Mutex::new(None);
+static DEFERRED_INTERRUPT: rlmesh::binding::lock::Mutex<Option<Deferred>> =
+    rlmesh::binding::lock::Mutex::new(None);
 
 /// Python raises a SIGINT in whatever code of its own runs next, here a callback that cannot fail:
 /// this thread's next [`check_signals`] raises it instead.
@@ -64,7 +65,11 @@ pub(crate) fn interrupt_waits() -> bool {
 #[allow(unsafe_code)]
 pub(crate) fn check_signals() -> PyResult<()> {
     take_deferred()?;
-    Python::try_attach(|py| {
+    // A robot's call waits on; signals are the main thread's anyway.
+    if crate::gate::would_stop() {
+        return Ok(());
+    }
+    crate::gate::try_attach(|py| {
         // SAFETY: attached. It does nothing in any thread but the main one.
         if unsafe { pyo3::ffi::Py_MakePendingCalls() } < 0 {
             return Err(PyErr::fetch(py));
@@ -136,8 +141,8 @@ impl ClientCore {
             "request_timeout_seconds",
         )
         .map_err(to_py_err)?;
-        let mut client = Python::attach(|py| {
-            py.detach(|| {
+        let mut client = crate::gate::attach(|py| {
+            crate::gate::detach(py, || {
                 runtime.block_on(EnvClientCore::connect_with(
                     address,
                     CoreConnect {
@@ -207,7 +212,7 @@ impl ClientCore {
         let client = &mut self.client;
         let runtime = self.runtime;
 
-        let outcome = py.detach(|| {
+        let outcome = crate::gate::detach(py, || {
             runtime.block_on(async move {
                 let mut rpc = make(client);
 

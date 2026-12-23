@@ -70,7 +70,7 @@ impl PyPredict {
                 corner.name()
             )));
         };
-        Python::attach(|py| -> PyResult<Py<PyAny>> {
+        crate::gate::attach(|py| -> PyResult<Py<PyAny>> {
             let argument = if corner.is_batched() {
                 let list = pyo3::types::PyList::empty(py);
                 for input in &inputs {
@@ -110,7 +110,7 @@ impl PyPredict {
             Corner::PredictChunkBatch => self.predict_chunk_batch_fn.as_ref(),
         }
         .ok_or_else(|| RLMeshError::Internal(format!("{} is not defined", corner.name())))?;
-        Python::attach(|py| -> PyResult<Vec<Value>> {
+        crate::gate::attach(|py| -> PyResult<Vec<Value>> {
             if corner.is_batched() {
                 let contexts = pyo3::types::PyList::empty(py);
                 for episode in episodes {

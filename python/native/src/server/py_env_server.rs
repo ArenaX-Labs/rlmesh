@@ -1,4 +1,6 @@
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
+
+use rlmesh::binding::lock::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -48,7 +50,7 @@ enum ServerState {
 pub struct PyEnvServer {
     id: u64,
     process: u32,
-    state: StdMutex<ServerState>,
+    state: Mutex<ServerState>,
     address: String,
     env_contract: EnvContract,
     shutdown: ShutdownTrigger,
@@ -157,8 +159,10 @@ fn construct_server(
     rlmesh::lockstep::check(env_contract.clone())
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
     // Without the GIL: the host it joins may be a Python thread of this process still starting.
-    let binding = Python::attach(|py| {
-        py.detach(|| runtime.block_on(rlmesh::lockstep::pair::bind_env_with(address, &options)))
+    let binding = crate::gate::attach(|py| {
+        crate::gate::detach(py, || {
+            runtime.block_on(rlmesh::lockstep::pair::bind_env_with(address, &options))
+        })
     })
     .map_err(|e| match e {
         rlmesh::lockstep::GymError::Config(why) => {
@@ -171,7 +175,7 @@ fn construct_server(
         id,
         address: binding.address(),
         env_contract,
-        state: StdMutex::new(ServerState::Ready(Box::new(ServerResources {
+        state: Mutex::new(ServerState::Ready(Box::new(ServerResources {
             env: py_env,
             runtime,
             binding,
@@ -243,7 +247,9 @@ impl PyEnvServer {
         let address = self.address.clone();
         let (id, shutdown) = (self.id, self.shutdown.clone());
 
-        let result = py.detach(move || run_server(id, resources, address, shutdown, true));
+        let result = crate::gate::detach(py, move || {
+            run_server(id, resources, address, shutdown, true)
+        });
 
         let mut state = self.state.lock().expect("server state mutex poisoned");
         *state = ServerState::Stopped;
@@ -287,7 +293,7 @@ impl PyEnvServer {
         };
 
         if let Some(handle) = action {
-            return self.closed(py.detach(|| join_background_server(handle)));
+            return self.closed(crate::gate::detach(py, || join_background_server(handle)));
         }
 
         Ok(())
@@ -305,7 +311,7 @@ impl PyEnvServer {
                 _ => {}
             }
         }
-        py.detach(|| wait_background_server(&self.state, timeout))
+        crate::gate::detach(py, || wait_background_server(&self.state, timeout))
     }
 
     /// Stop the server.
@@ -314,6 +320,9 @@ impl PyEnvServer {
             return Ok(());
         }
         self.shutdown.trigger("local shutdown");
+        if crate::gate::is_closed() {
+            return Ok(());
+        }
         // Never join from an env callback: shutdown would wait for that same callback.
         if super::py_environment::in_server_callback(self.id) {
             let mut state = self.state.lock().expect("server state mutex poisoned");
@@ -347,11 +356,11 @@ impl PyEnvServer {
         match action {
             ShutdownAction::None => Ok(()),
             ShutdownAction::Cleanup(resources) => self.closed(
-                py.detach(|| cleanup_ready_resources(*resources))
+                crate::gate::detach(py, || cleanup_ready_resources(*resources))
                     .map_err(serve_failed),
             ),
             ShutdownAction::Join(handle) => {
-                self.closed(py.detach(|| join_background_server(handle)))
+                self.closed(crate::gate::detach(py, || join_background_server(handle)))
             }
         }
     }
@@ -388,14 +397,14 @@ impl PyEnvServer {
         if self.inherited() {
             return Err(crate::types::inherited("EnvServer"));
         }
-        Ok(())
+        crate::gate::check_open("EnvServer")
     }
 }
 
 impl Drop for PyEnvServer {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
-        if self.inherited() {
+        if self.inherited() || crate::gate::is_closed() {
             if let Ok(mut state) = self.state.try_lock() {
                 std::mem::forget(std::mem::replace(&mut *state, ServerState::Stopped));
             }
@@ -413,8 +422,8 @@ impl Drop for PyEnvServer {
             drop(state);
 
             if let ServerState::Ready(resources) = previous {
-                Python::attach(|py| {
-                    let _ = py.detach(|| cleanup_ready_resources(*resources));
+                crate::gate::attach(|py| {
+                    let _ = crate::gate::detach(py, || cleanup_ready_resources(*resources));
                 });
             }
         }
@@ -438,10 +447,7 @@ fn parse_wait_timeout(timeout: Option<f64>) -> PyResult<Option<Duration>> {
         .transpose()
 }
 
-fn wait_background_server(
-    state: &StdMutex<ServerState>,
-    timeout: Option<Duration>,
-) -> PyResult<bool> {
+fn wait_background_server(state: &Mutex<ServerState>, timeout: Option<Duration>) -> PyResult<bool> {
     let start = Instant::now();
 
     loop {
@@ -491,7 +497,7 @@ fn wait_background_server(
 }
 
 fn take_resources(
-    state: &StdMutex<ServerState>,
+    state: &Mutex<ServerState>,
     action: &str,
     next_state: ServerState,
 ) -> PyResult<ServerResources> {

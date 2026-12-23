@@ -58,7 +58,7 @@ pub fn sandbox_start_env(
     let vectorization_mode = VectorizationMode::parse(vectorization_mode)
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
 
-    let started = py.detach(move || {
+    let started = crate::gate::detach(py, move || {
         let source_ref = EnvironmentSourceRef::parse(&source).map_err(|err| err.to_string())?;
         let run = super::start_env(
             source_ref,
@@ -86,11 +86,11 @@ pub fn sandbox_start_env(
     });
     let started = started.map_err(PyRuntimeError::new_err)?;
     if let Err(interrupt) = py.check_signals() {
-        let _ = py.detach(|| super::discard_container(&started.container_id));
+        let _ = crate::gate::detach(py, || super::discard_container(&started.container_id));
         return Err(interrupt);
     }
 
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let info = PyDict::new(py);
         info.set_item("requested_source", started.requested_source)?;
         info.set_item("resolved_source", started.resolved_source)?;
@@ -116,7 +116,7 @@ def sandbox_stop_env(*, container_id: str, kill: bool = False) -> None: ...
 pub fn sandbox_stop_env(py: Python<'_>, container_id: &str, kill: bool) -> PyResult<()> {
     let container_id = container_id.to_string();
 
-    let result = py.detach(move || {
+    let result = crate::gate::detach(py, move || {
         let stopped = if kill {
             super::discard_container(&container_id)
         } else {
@@ -143,7 +143,7 @@ def sandbox_reap_orphans() -> None: ...
 #[pyo3(signature = ())]
 pub fn sandbox_reap_orphans(py: Python<'_>) -> PyResult<()> {
     // A reaper failure must never block a serve start.
-    py.detach(|| {
+    crate::gate::detach(py, || {
         let _ = super::reap_orphaned_containers();
     });
     Ok(())

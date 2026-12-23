@@ -82,7 +82,12 @@ pub(crate) fn raw_exception_text(value: &Bound<'_, PyAny>) -> String {
 
 /// Without a phase or type name: the receiver adds `[CODE] ` once.
 pub(crate) fn py_err_text(err: &PyErr) -> String {
-    Python::attach(|py| raw_exception_text(err.value(py)))
+    crate::gate::attach(|py| raw_exception_text(err.value(py)))
+}
+
+/// `err` as `Type: message`. Its `__str__` may be a user's, so this enters Python.
+pub(crate) fn py_err_shown(err: &PyErr) -> String {
+    crate::gate::attach(|_| err.to_string())
 }
 
 pub fn inherited(what: &str) -> PyErr {
@@ -94,7 +99,7 @@ pub fn inherited(what: &str) -> PyErr {
 
 pub fn to_py_err(err: Error) -> PyErr {
     match err {
-        Error::Attached(attached) => Python::attach(|py| {
+        Error::Attached(attached) => crate::gate::attach(|py| {
             attached
                 .payload::<PyErr>()
                 .map(|error| error.clone_ref(py))
@@ -174,7 +179,7 @@ fn typed_exception<'py>(
 fn env_error_to_py(err: EnvironmentError) -> PyErr {
     let msg = err.message.clone();
     let typed = err.class.as_deref().and_then(|class| {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let base = if err.is_recoverable {
                 py.get_type::<RecoverableEnvironmentException>()
             } else {
@@ -201,7 +206,7 @@ fn model_error_to_py(err: ModelError) -> PyErr {
 }
 
 fn annotate(py_err: &PyErr, code: &str, is_recoverable: bool) {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = py_err.value(py);
         // A failure only loses the annotation, never the error.
         let _ = value.setattr("code", code);
@@ -211,7 +216,7 @@ fn annotate(py_err: &PyErr, code: &str, is_recoverable: bool) {
 
 fn invalid_argument_to_py(err: InvalidArgumentError) -> PyErr {
     if err.adapter_resolution.is_some() {
-        let adapter_error = Python::attach(|py| {
+        let adapter_error = crate::gate::attach(|py| {
             py.import("rlmesh.adapters")
                 .and_then(|module| module.getattr("AdapterResolutionError"))
                 .and_then(|class| class.call1((err.message.as_str(),)))
@@ -226,7 +231,7 @@ fn invalid_argument_to_py(err: InvalidArgumentError) -> PyErr {
 }
 
 pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = err.value(py);
         let adapter = py
             .import("rlmesh.adapters")
@@ -286,7 +291,7 @@ fn model_frames(py: Python<'_>, tb: &Bound<'_, pyo3::types::PyTraceback>) -> PyR
 }
 
 fn foreign_exception_text(err: &PyErr) -> String {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = err.value(py);
         let headline = py
             .import("traceback")
@@ -319,7 +324,7 @@ fn foreign_exception_text(err: &PyErr) -> String {
 }
 
 pub(crate) fn model_callback_error(err: &PyErr) -> Error {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = err.value(py);
         if value.is_instance_of::<ModelException>() {
             let message = raw_exception_text(value);
@@ -389,7 +394,7 @@ mod tests {
 
     fn raised(err: Error) -> (String, String, Option<String>, Option<bool>) {
         let py_err = to_py_err(err);
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let module = PyModule::new(py, "_rlmesh_test").unwrap();
             register_exceptions(&module).unwrap();
             let value = py_err.value(py);
@@ -433,7 +438,7 @@ mod tests {
         assert_eq!(text, "[INTERNAL] declined");
         assert_eq!(code.as_deref(), Some("INTERNAL"));
         assert_eq!(recoverable, Some(true));
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let value = to_py_err(Error::model("x")).into_value(py);
             let args = value.bind(py).getattr("args").unwrap();
             assert_eq!(args.get_item(0).unwrap().extract::<String>().unwrap(), "x");

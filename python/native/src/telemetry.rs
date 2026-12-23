@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+
+use rlmesh::binding::lock::Mutex;
 use std::time::{Duration, Instant};
 
 use tracing_subscriber::layer::SubscriberExt;
