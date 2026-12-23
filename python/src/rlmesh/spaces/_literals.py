@@ -14,8 +14,6 @@ DType: TypeAlias = FloatDType | IntDType | BoolDType
 # ``object`` admits any third-party dtype without naming a framework; the Rust DType enum validates the name.
 FloatDTypeLike: TypeAlias = FloatDType | object
 IntDTypeLike: TypeAlias = IntDType | object
-DiscreteDType: TypeAlias = Literal["int64", "int32", "uint8"]
-DiscreteDTypeLike: TypeAlias = DiscreteDType | object
 
 InfBound: TypeAlias = Literal["inf", "-inf"]
 Bound: TypeAlias = float | InfBound

@@ -983,7 +983,7 @@ RLMESH_API RLMeshStatus rlmesh_ext_box_elementwise_new(const RLMeshBound* low,
                                                        const RLMeshBoxOptions* options,
                                                        RLMeshBox** out);
 
-/* Discrete(n, start, dtype): dtype is INT64, INT32 or UINT8. */
+/* Discrete(n, start, dtype): dtype is any integer one. */
 typedef struct RLMeshDiscreteOptions {
   size_t struct_size;
   int64_t start;     /* 0 */

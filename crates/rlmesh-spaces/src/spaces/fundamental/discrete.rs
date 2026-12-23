@@ -49,15 +49,12 @@ pub(crate) fn validate_discrete_at(space: &SpaceSpec, path: &str) -> Result<(), 
     if space.dtype == DType::Unspecified {
         return err_space!(path, "Discrete", "dtype must be set");
     }
-    match space.dtype {
-        DType::Int64 | DType::Int32 | DType::Uint8 => {}
-        other => {
-            return err_space!(
-                path,
-                "Discrete",
-                format!("Discrete.dtype must be int64, int32 or uint8; got {other}")
-            );
-        }
+    if !space.dtype.is_integer() {
+        return err_space!(
+            path,
+            "Discrete",
+            format!("dtype must be an integer type, got {}", space.dtype)
+        );
     }
 
     let d = match &space.spec {

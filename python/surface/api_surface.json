@@ -8608,7 +8608,7 @@
             "signature": "to_gymnasium_space() -> object"
           }
         },
-        "signature": "Discrete(n: int | SpaceSpec, start: int = 0, dtype: DiscreteDTypeLike = 'int64')",
+        "signature": "Discrete(n: int | SpaceSpec, start: int = 0, dtype: IntDTypeLike = 'int64')",
         "stability": "Stable"
       },
       "MultiBinary": {

@@ -9,7 +9,7 @@ from ..specs import SpaceSpec
 from ..types import Value
 from ._base import Space
 from ._internals import dtype_name, require_spec_kind, spec_details
-from ._literals import DiscreteDTypeLike
+from ._literals import IntDTypeLike
 
 
 @final
@@ -19,7 +19,7 @@ class Discrete(Space[Value]):
     Args:
         n: Number of values, or an existing native ``SpaceSpec``.
         start: First integer value in the space.
-        dtype: Integer dtype name: ``"int64"``, ``"int32"`` or ``"uint8"``.
+        dtype: Integer dtype name, such as ``"int64"`` or ``"int32"``.
     """
 
     __slots__ = ("n", "start")
@@ -27,7 +27,7 @@ class Discrete(Space[Value]):
     start: int
 
     def __init__(
-        self, n: int | SpaceSpec, start: int = 0, dtype: DiscreteDTypeLike = "int64"
+        self, n: int | SpaceSpec, start: int = 0, dtype: IntDTypeLike = "int64"
     ) -> None:
         spec = (
             require_spec_kind(n, "discrete")

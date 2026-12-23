@@ -20,6 +20,8 @@ SPACES = [
     spaces.MultiDiscrete([3, 4]),
     spaces.Discrete(3, dtype=np.int32),
     spaces.Discrete(3, dtype=np.uint8, start=1),
+    spaces.Discrete(3, dtype=np.int16, start=-1),
+    spaces.Discrete(3, dtype=np.uint64),
     spaces.Discrete(3),
     spaces.MultiBinary(3),
 ]
@@ -106,6 +108,8 @@ def test_a_framework_sends_an_int32_action(framework: str) -> None:
     assert env.seen[0].dtype == np.int32 and env.seen[0].tolist() == [2, 3]
 
 
-def test_a_dtype_a_choice_does_not_carry_is_refused_by_name() -> None:
-    with pytest.raises(ValueError, match="int64, int32 or uint8; got int16"):
-        rlmesh.EnvServer(Echo(spaces.Discrete(3, dtype=np.int16)), "127.0.0.1:0")
+def test_a_choice_is_of_an_integer_dtype_that_holds_it() -> None:
+    with pytest.raises(ValueError, match="must be an integer type, got float32"):
+        rlmesh.spaces.Discrete(3, dtype="float32")
+    with pytest.raises(ValueError, match="value 299 does not fit dtype uint8"):
+        rlmesh.spaces.Discrete(300, dtype="uint8")
