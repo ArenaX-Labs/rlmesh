@@ -81,7 +81,7 @@ def _wheel() -> Path:
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(
         platform.machine().lower(), platform.machine().lower()
     )
-    found = sorted(
+    found = list(
         (ROOT / "python/dist").glob(f"rlmesh-*-cp311-abi3-manylinux*{arch}*.whl")
     )
     if not found:
@@ -89,7 +89,8 @@ def _wheel() -> Path:
             f"no cp311-abi3 manylinux {arch} wheel in python/dist: run "
             "`mise run build:python:docker` (the gate task does)"
         )
-    return found[-1]
+    # The one just built: `mise run ci` leaves another here, with a later name.
+    return max(found, key=lambda wheel: wheel.stat().st_mtime)
 
 
 def _image_exists(tag: str) -> bool:
