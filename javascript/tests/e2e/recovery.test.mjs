@@ -15,6 +15,7 @@ const TOKEN = randomBytes(24).toString("hex");
 const PORT = 20_000 + Math.floor(Math.random() * 20_000);
 const dir = mkdtempSync(join(tmpdir(), "rlmesh-e2e-"));
 const running = new Set();
+const robots = new Set();
 let gatewayLog = "";
 
 function gatewayAt(port, address) {
@@ -93,6 +94,7 @@ const arm7 = defineRobot({
 async function operate(robot, address) {
   const calls = Object.fromEntries(Object.keys(robot.parts).map((path) => [path, []]));
   const connected = await connectRobot(robot, { session: address });
+  robots.add(connected);
   await connected.arm();
   // One that joins a session already armed is held until somebody lets it move.
   await connected.rearm();
@@ -121,7 +123,8 @@ before(async () => {
 });
 after(async () => {
   session?.close();
-  await arm?.robot.close();
+  // Also those of a test that failed: an open robot keeps this program running.
+  await Promise.allSettled([...robots].map((robot) => robot.close()));
   await host?.close();
   for (const child of running) child.kill("SIGKILL");
   rmSync(dir, { recursive: true, force: true });
@@ -288,7 +291,11 @@ test("a frozen page loses the part that it drives, and has to take it again", as
     wheel.drive([2]);
     setInterval(() => {}, 1000);`,
   );
+  const { wheel } = await session.robot({ name: "trolley", parts });
   await until("the wheel to turn", () => calls.wheel.at(-1) === 3);
+  await until("somebody to hold the wheel", () => wheel.holder);
+  // The robot brakes as soon as commands stay away, and the session waits longer.
+  await until("the session to take the wheel back", () => !wheel.holder);
   await until("the brake", () => calls.wheel.at(-1) === "brake");
   page.wake();
   await page.says("awake lapsed this program was silent for 250 ms");
