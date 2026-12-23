@@ -762,6 +762,28 @@ async fn a_play_after_an_episode_ended_on_the_last_tick_is_refused_until_a_step_
 }
 
 #[tokio::test]
+async fn a_play_after_a_single_step_that_ended_an_episode_is_refused() {
+    let env = Arc::new(Ticker::new(1, 1));
+    let gym = served(Arc::clone(&env));
+    let step = LockstepStep {
+        commands: commands(&gym, &[1.0], 1),
+        ..LockstepStep::default()
+    };
+    let ended = gym.handle(Request::Step(step)).await.unwrap();
+    assert_eq!(&ended.terminated[..], &[1]);
+    let stale = gym
+        .play(
+            play(&gym, 1, &[1.0]),
+            &mut Sent::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.end.unwrap().stop, PlayStop::NotContinuous);
+    assert_eq!(env.steps.load(Ordering::SeqCst), 1, "nothing played");
+}
+
+#[tokio::test]
 async fn a_chunking_env_refuses_a_play_that_starts_inside_a_chunk() {
     let mut toy = Ticker::new(1, 100);
     toy.chunk = Some(3);

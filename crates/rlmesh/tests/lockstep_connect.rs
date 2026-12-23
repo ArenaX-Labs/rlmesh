@@ -4,6 +4,7 @@ mod common;
 
 use std::io::BufRead;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::CatalogEnv;
@@ -176,4 +177,46 @@ async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_
     drop(remote);
     cancel.cancel();
     served.await.unwrap().unwrap();
+}
+
+#[test]
+fn a_route_asks_again_for_an_env_that_is_not_ready() {
+    use rlmesh::binding::routes::{Route, run_routes};
+    use rlmesh_session::channel::{self, Call, ListenOptions, handler_fn};
+    use rlmesh_session::wire::{CtlError, CtlStatus, ServerKind, version};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let cancel = rlmesh::ext::CancelToken::new();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let not_ready = {
+        let (cancel, asked) = (cancel.clone(), Arc::clone(&asked));
+        handler_fn(move |_: Call| {
+            if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                cancel.cancel();
+            }
+            async { Err(CtlError::new(CtlStatus::NotReady, "not up yet")) }
+        })
+    };
+    let listening = ListenOptions {
+        supports: version::pair_server_features(ServerKind::Env),
+        ..ListenOptions::default()
+    };
+    let serving = runtime
+        .block_on(channel::listen(
+            "127.0.0.1:0/late",
+            ServerKind::Env,
+            not_ready,
+            listening,
+        ))
+        .unwrap();
+    let options = rlmesh::RunOptions {
+        episodes: Some(1),
+        cancel: Some(cancel),
+        ..Default::default()
+    };
+    let route = Route::new(serving.invite().unwrap(), options);
+    let results = run_routes(rlmesh::RANDOM_SAMPLE, vec![route]).unwrap();
+    assert!(results[0].is_err(), "{:?}", results[0]);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "{:?}", results[0]);
+    runtime.block_on(serving.close());
 }

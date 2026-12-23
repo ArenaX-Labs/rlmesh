@@ -447,6 +447,25 @@ async fn a_served_models_describe_states_the_suites_its_listener_enforces() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_driver_dials_a_served_model_under_the_suites_it_was_given() {
+    let _wire = wired().await;
+    let (address, _, cancel) = serve("suited", Slow::default()).await;
+    let dial = |suites| {
+        ServedModel::new(address.clone(), Duration::from_secs(10)).with_suites(suites, false)
+    };
+    let mut given = dial(Some(rlmesh::PairSuites::parse("classical").unwrap()));
+    // SAFETY: every test in this binary holds `ENV` while it reads or writes the environment.
+    unsafe { std::env::set_var("RLMESH_PAIR_SUITES", "quantum") };
+    let (named, unnamed) = (given.describe().await, dial(None).describe().await);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("RLMESH_PAIR_SUITES") };
+    assert!(named.is_ok(), "{:?}", named.err());
+    assert!(unnamed.is_err(), "the environment's suites are refused");
+    given.on_close().await.unwrap();
+    cancel.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_served_model_whose_describe_fails_against_a_chunking_env_leaves_no_route() {
     let _wire = wired().await;
     let binding = ModelBinding::bind("127.0.0.1:0/broken").await.unwrap();
