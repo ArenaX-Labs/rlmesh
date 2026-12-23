@@ -693,6 +693,14 @@ class Control:
             if late and known != (True, len(self._unsafe)):
                 self._warn(f"the control loop is late: {', '.join(late)} was made safe")
             wait = min([_LOOK_S, *ahead])
+        # The loop may still be at its stops, and Python waits for no daemon thread.
+        self._leave()
+        if (
+            self._unsafe
+            and self._thread.daemon
+            and not threading.main_thread().is_alive()
+        ):
+            self._warn("the program ended with its control loop")
 
     def _overdue_s(self, path: str) -> float:
         since = max(self._expected, self._late.get(path, 0.0))

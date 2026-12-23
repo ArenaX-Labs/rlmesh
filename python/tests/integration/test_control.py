@@ -1279,6 +1279,74 @@ def worker():
     assert cart.after_the_last_turn()[:2] == STOPPED
 
 
+#: A loop in a daemon thread, whose block is over and at its first stop when the main thread ends.
+#: That stop never returns once nothing holds the program for it.
+AT_ITS_STOPS = """
+import rlmesh._control
+rlmesh._control._LIMIT_S = 10
+threading.excepthook = lambda error: None
+turning, closed, stopping = [threading.Event() for _ in range(3)]
+def STOPPING(name):
+    if not stopping.is_set():
+        guards = [t for t in threading.enumerate() if t.name == "rlmesh-guard"]
+        stopping.set(); threading.main_thread().join()
+        for guard in guards:
+            guard.join(0.2)
+        if not any(guard.is_alive() for guard in guards):
+            threading.Event().wait()
+    say(name, "stopped")
+def loop():
+    l, r = Motor("left"), Motor("right")
+    with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+        for commands in ticks:
+            play(commands, {"left": l, "right": r})
+            if turns >= 10:
+                turning.set()
+                END
+def start():
+    cart.arm(); threading.Thread(target=loop, daemon=True).start(); turning.wait()
+"""
+
+
+@pytest.mark.parametrize(
+    ("end", "run"),
+    [
+        ("closed.wait(); left.publish([0.0])", "cart.connect(); start(); cart.close()"),
+        ("closed.wait(); left.publish([0.0])", "with cart.connect(): start()"),
+        ("break", "cart.connect(); start()"),
+        ("raise ValueError", "cart.connect(); start()"),
+    ],
+    ids=["robot.close()", "with robot.connect()", "break", "an error in the loop"],
+)
+def test_a_program_that_ends_while_a_daemon_loop_is_at_its_stops_waits_for_them(
+    program: Callable[..., Program], end: str, run: str
+) -> None:
+    run += "\nclosed.set(); stopping.wait()"
+    cart = program("pass", setup=AT_ITS_STOPS.replace("END", end), run=run)
+    assert cart.end() == 0, cart.errors
+    last = {line.split()[0]: line for line in cart.lines}
+    assert last == {"right": "right stopped", "left": "left stopped"}, cart.lines[-6:]
+
+
+def test_a_daemon_whose_stop_hangs_holds_no_program_and_the_part_is_named(
+    program: Callable[..., Program],
+) -> None:
+    setup = AT_ITS_STOPS.replace("END", "break").replace(
+        "_LIMIT_S = 10", "_LIMIT_S = 1"
+    )
+    setup += """
+def STOPPING(name):
+    stopping.set()
+    if name == "right":
+        threading.Event().wait()
+"""
+    cart = program("pass", setup=setup, run="cart.connect(); start(); stopping.wait()")
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-1] == "left stop"
+    assert "right may still be moving" in cart.errors
+    assert "left may still be moving" not in cart.errors
+
+
 def test_a_stop_that_something_was_raised_into_is_done_again(
     program: Callable[..., Program],
 ) -> None:
