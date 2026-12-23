@@ -129,19 +129,17 @@ impl Controller {
         why
     }
 
-    pub(super) fn report_waiting(&self, reported: &mut Option<String>) {
-        let now = self.waiting();
-        if let Some(message) = &now
-            && reported.as_ref() != Some(message)
-        {
-            push_event(
-                &self.events,
-                RunEvent::WaitingToArm {
-                    message: message.clone(),
-                },
-            );
+    /// `reported` is the mode it last said this for, and whether an e-stop was latched: the
+    /// message itself counts the time since.
+    pub(super) fn report_waiting(&self, reported: &mut Option<(Mode, bool)>) {
+        let view = self.participant.authority_view();
+        let now = view.with(|v| v.map(|v| (v.mode, v.estop_latched)));
+        let message = self.waiting();
+        let waits = message.is_some();
+        if let Some(message) = message.filter(|_| *reported != now) {
+            push_event(&self.events, RunEvent::WaitingToArm { message });
         }
-        *reported = now;
+        *reported = now.filter(|_| waits);
     }
 
     pub(super) fn report_held(&self, reported: &mut Vec<ParticipantId>) {

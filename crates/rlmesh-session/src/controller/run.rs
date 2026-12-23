@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::spec::apply::{Tensor, Value, unpack_actions};
-use crate::wire::{ChannelId, ClockMode, FieldSpec, InputRange, ParticipantId, Reason};
+use crate::wire::{ChannelId, ClockMode, FieldSpec, InputRange, Mode, ParticipantId, Reason};
 use bytes::Bytes;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -194,7 +194,7 @@ pub(super) enum Next<E> {
 /// Everything a run loop step reads from or does to the session.
 pub(super) trait RunIo {
     fn halted(&self, run: u64) -> Option<Halt>;
-    fn report_waiting(&self, reported: &mut Option<String>);
+    fn report_waiting(&self, reported: &mut Option<(Mode, bool)>);
     fn schedule(&self) -> MutexGuard<'_, StartSchedule>;
     fn push_event(&self, event: RunEvent);
     /// The leases on every part it commands, while it holds them all.
@@ -231,7 +231,7 @@ pub(super) struct RunLoop {
     clock_refused: Vec<ChannelId>,
     held: Vec<ParticipantId>,
     parked: Vec<String>,
-    waiting: Option<String>,
+    waiting: Option<(Mode, bool)>,
     /// The inputs were all read once, so the leases are wanted.
     warm: bool,
     /// Since when no start came, and whether the run said what it waits for.
@@ -550,7 +550,7 @@ impl RunIo for Controller {
         self.rebinder.sources().failed.clone().map(Halt::Rebind)
     }
 
-    fn report_waiting(&self, reported: &mut Option<String>) {
+    fn report_waiting(&self, reported: &mut Option<(Mode, bool)>) {
         Controller::report_waiting(self, reported);
     }
 

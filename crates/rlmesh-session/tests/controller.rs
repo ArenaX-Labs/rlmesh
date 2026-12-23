@@ -1426,6 +1426,50 @@ async fn a_run_on_a_disarmed_session_says_it_waits_to_be_armed() {
     assert_eq!(seen + waits(&controller), 1, "warned once while disarmed");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_in_an_estop_says_once_who_set_it_though_the_time_since_grows() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot.clone(), stop.clone(), log);
+    robot.participant().estop("smoke").await.expect("estop");
+    let waiter = world
+        .join("waiter", Role::Controller, PriorityClass::Model)
+        .await;
+    let waiter = Controller::bind(
+        Arc::new(waiter),
+        &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
+        &RunOptions::named("waiter").robot("ur10e").expect("robot"),
+        ControllerConfig::default(),
+    )
+    .await;
+    let waiter = Arc::new(waiter.expect("bind"));
+    let run = {
+        let waiter = waiter.clone();
+        std::thread::spawn(move || waiter.run(&mut Echo, RunConfig::default()))
+    };
+    let mut texts = std::collections::BTreeSet::new();
+    wait_until("the time since it to grow twice", || {
+        texts.extend(waiter.waiting());
+        texts.len() > 2
+    })
+    .await;
+    waiter.stop();
+    run.join().expect("run thread").expect("a clean stop");
+    let said: Vec<String> = waiter
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            RunEvent::WaitingToArm { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("(smoke)"), "{said:?}");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}
+
 /// Reads one input and commands nothing.
 struct Reads(Arc<AtomicU64>);
 
