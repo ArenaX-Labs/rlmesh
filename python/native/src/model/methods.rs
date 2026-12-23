@@ -124,7 +124,7 @@ impl PyModel {
             hooks: Some(&mut hooks),
             ..parsed.options
         };
-        let poll = crate::facade::signal_poll(last_error.clone(), move || signal_cancel.cancel());
+        let poll = crate::facade::run_poll(last_error.clone(), move || signal_cancel.cancel());
         let result = crate::gate::detach(py, || {
             rlmesh::binding::model::with_caller_poll(poll, || {
                 rlmesh::binding::model::run_prepared(
@@ -135,7 +135,7 @@ impl PyModel {
             })
         });
         match result {
-            Ok(result) => match last_error.interrupt(py) {
+            Ok(result) => match last_error.ending(py) {
                 // A Ctrl-C the env took while it closed, which a finished run outlives.
                 Some(interrupt) => Err(interrupt),
                 None => Ok(crate::facade::result_to_py(py, &result)?
@@ -212,8 +212,8 @@ impl PyModel {
         let poll: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             signal();
             crate::gate::attach(|py| {
-                if route_interrupt.interrupt(py).is_none()
-                    && let Some(raised) = slots.iter().find_map(|slot| slot.interrupt(py))
+                if route_interrupt.ending(py).is_none()
+                    && let Some(raised) = slots.iter().find_map(|slot| slot.ending(py))
                 {
                     route_interrupt.keep_first(raised);
                     cancel.cancel();
@@ -225,7 +225,10 @@ impl PyModel {
                 rlmesh::binding::routes::run_routes_prepared(prepared)
             })
         });
-        let interrupt = interrupted.take();
+        // Also one that a finished route outlives.
+        let interrupt = interrupted
+            .take()
+            .or_else(|| errors.iter().find_map(|error| error.ending(py)));
         let outcomes: Vec<Py<PyAny>> = results
             .into_iter()
             .zip(errors)
@@ -245,9 +248,9 @@ impl PyModel {
                 outcomes
                     .iter()
                     .find(|outcome| {
-                        outcome
-                            .bind(py)
-                            .is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>()
+                        let outcome = outcome.bind(py);
+                        outcome.is_instance_of::<pyo3::exceptions::PyBaseException>()
+                            && !outcome.is_instance_of::<pyo3::exceptions::PyException>()
                     })
                     .map(|outcome| outcome.clone_ref(py))
             });

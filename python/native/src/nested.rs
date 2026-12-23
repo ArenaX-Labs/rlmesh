@@ -18,6 +18,7 @@ use rlmesh::binding::model::{
 };
 use rlmesh_spaces::{EnvContract, SpaceValue};
 
+use crate::model::LastPyError;
 use crate::spaces::{ValueBackend, py_any_to_space_value_with_backend, space_value_to_py_neutral};
 use crate::types::to_py_err;
 
@@ -25,6 +26,7 @@ struct Inner {
     handler: tokio::sync::Mutex<Box<dyn ModelHandler>>,
     setup: Option<Arc<dyn ModelRouteSetup>>,
     resolved: Mutex<HashSet<String>>,
+    last_error: LastPyError,
 }
 
 impl Inner {
@@ -54,22 +56,38 @@ impl Inner {
 
 pub(crate) struct Nested {
     inners: HashMap<u64, Inner>,
+    /// The outer model's.
+    last_error: LastPyError,
 }
 
 impl Nested {
-    pub(crate) fn new(inners: Vec<(u64, Box<dyn ModelHandler>)>) -> Arc<Self> {
+    pub(crate) fn new(
+        inners: Vec<(u64, Box<dyn ModelHandler>, LastPyError)>,
+        last_error: LastPyError,
+    ) -> Arc<Self> {
         let inners = inners
             .into_iter()
-            .map(|(key, handler)| {
+            .map(|(key, handler, last_error)| {
                 let inner = Inner {
                     setup: handler.route_setup(),
                     handler: tokio::sync::Mutex::new(handler),
                     resolved: Mutex::default(),
+                    last_error,
                 };
                 (key, inner)
             })
             .collect();
-        Arc::new(Self { inners })
+        Arc::new(Self { inners, last_error })
+    }
+
+    /// `done` by `inner`, whose exit is the outer model's too.
+    fn passed_on(&self, inner: &Inner, done: rlmesh::Result<()>) -> rlmesh::Result<()> {
+        if done.is_err()
+            && let Some(raised) = inner.last_error.take()
+        {
+            self.last_error.keep_ending(&raised);
+        }
+        done
     }
 
     fn on_env<'a>(&'a self, env_id: &'a str) -> impl Iterator<Item = &'a Inner> {
@@ -155,6 +173,7 @@ pub fn nested_predict(
         env_contract: Some(Arc::clone(&contract)),
         ..Default::default()
     };
+    let last_error = nested.inners[&key].last_error.clone();
     let (sent, answer) = tokio::sync::oneshot::channel::<rlmesh::Result<PredictFrames>>();
     crate::model::model_runtime().spawn(async move {
         let inner = &nested.inners[&key];
@@ -162,7 +181,10 @@ pub fn nested_predict(
     });
     let frames = crate::gate::detach(py, || answer.blocking_recv())
         .map_err(|_| PyRuntimeError::new_err("the inner predict was dropped"))?
-        .map_err(to_py_err)?;
+        .map_err(|err| match last_error.take() {
+            Some(raised) if crate::types::ends_program(py, &raised) => raised,
+            _ => to_py_err(err),
+        })?;
     let action: SpaceValue = frames
         .actions
         .into_iter()
@@ -239,7 +261,8 @@ impl ModelHandler for NestedHandler {
             .await?;
         for inner in self.nested.on_env(env_id) {
             let mut handler = inner.handler.lock().await;
-            handler.reset_adapter(env_id, episode_ids.clone()).await?;
+            let done = handler.reset_adapter(env_id, episode_ids.clone()).await;
+            self.nested.passed_on(inner, done)?;
         }
         Ok(())
     }
@@ -247,7 +270,8 @@ impl ModelHandler for NestedHandler {
     async fn on_close(&mut self) -> rlmesh::Result<()> {
         let closed = self.outer.on_close().await;
         for inner in self.nested.inners.values() {
-            inner.handler.lock().await.on_close().await?;
+            let done = inner.handler.lock().await.on_close().await;
+            self.nested.passed_on(inner, done)?;
         }
         closed
     }
@@ -282,7 +306,8 @@ impl ModelRouteSetup for NestedSetup {
         }
         for inner in self.nested.on_env(env_id) {
             if let Some(setup) = &inner.setup {
-                setup.reset_adapter(env_id, episode_ids).await?;
+                let done = setup.reset_adapter(env_id, episode_ids).await;
+                self.nested.passed_on(inner, done)?;
             }
         }
         Ok(())
@@ -296,7 +321,8 @@ impl ModelRouteSetup for NestedSetup {
             if inner.resolved().remove(env_id)
                 && let Some(setup) = &inner.setup
             {
-                setup.release_adapter(env_id).await?;
+                let done = setup.release_adapter(env_id).await;
+                self.nested.passed_on(inner, done)?;
             }
         }
         Ok(())

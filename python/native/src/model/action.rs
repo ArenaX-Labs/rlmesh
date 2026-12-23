@@ -16,6 +16,7 @@ impl PyPredict {
     }
 
     fn misfit(&self, what: &str, space: &rlmesh_spaces::SpaceSpec, err: &PyErr) -> RLMeshError {
+        self.last_error.keep_ending(err);
         let detail = crate::types::py_err_text(err);
         let detail = detail
             .strip_prefix("invalid box value: ")

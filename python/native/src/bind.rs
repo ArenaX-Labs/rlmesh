@@ -5,7 +5,6 @@ use crate::spaces::{
     py_any_to_space_value_with_backend,
 };
 use crate::types::to_py_err;
-use pyo3::exceptions::PyKeyboardInterrupt;
 use pyo3::prelude::*;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
@@ -72,7 +71,7 @@ impl PyBinding {
         })?;
         match (out, kept) {
             // A Ctrl-C the env took while it closed, which a binding's close outlives.
-            (Ok(_), Some(kept)) if kept.is_instance_of::<PyKeyboardInterrupt>(py) => Err(kept),
+            (Ok(_), Some(kept)) if crate::types::ends_program(py, &kept) => Err(kept),
             (Ok(out), _) => Ok(out),
             (Err(err), kept) => Err(kept.unwrap_or_else(|| to_py_err(err))),
         }

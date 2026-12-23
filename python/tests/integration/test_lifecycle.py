@@ -960,6 +960,72 @@ def test_a_fork_ends_though_an_import_wants_a_lock_of_the_forking_thread(
     assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
 
 
+_FORKS_AND_IS_TOLD_TO_END = """
+import importlib, importlib.machinery, os, signal, sys, threading, rlmesh
+from rlmesh import _exit
+
+began, ends, told = threading.Event(), threading.Event(), []
+
+class Slow:
+    def find_spec(self, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, self) if name == "rlmesh.slow" else None
+    def create_module(self, spec):
+        return None
+    def exec_module(self, module):
+        began.set()
+        ends.wait(20)
+
+def is_ours(name, is_ours=_exit._is_ours):
+    if told:
+        ends.set()
+    else:
+        told.append(True)
+        signal.raise_signal(getattr(signal, sys.argv[1]))
+    return is_ours(name)
+
+sys.meta_path.insert(0, Slow())
+signal.signal(signal.SIGUSR1, lambda *_: sys.exit(7))
+os.register_at_fork(after_in_parent=lambda: [name for name in "a later hook"])
+threading.Thread(target=importlib.import_module, args=("rlmesh.slow",)).start()
+assert began.wait(20)
+_exit._is_ours = is_ours
+signal.alarm(20)  # ends a fork that waits for ever
+try:
+    child = os.fork()
+    if child == 0:
+        signal.alarm(20)
+        importlib.import_module("rlmesh.slow")
+        os._exit(0)
+    for _ in range(1000):
+        threading.Event().wait(0.02)
+    print("not told", flush=True)
+except BaseException as error:
+    print(repr(error), flush=True)
+print("child ended with", os.wait()[1], flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize(
+    ("signum", "raised"),
+    [("SIGINT", "KeyboardInterrupt()"), ("SIGUSR1", "SystemExit(7)")],
+)
+def test_a_signal_while_a_fork_waits_for_an_import_is_raised_after_the_fork(
+    signum: str, raised: str
+) -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_AND_IS_TOLD_TO_END, signum],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout == f"{raised}\nchild ended with 0\n", ran
+    assert "Exception ignored" not in ran.stderr
+
+
 _FORKS_AFTER_A_RUN_ELSEWHERE = """
 import os, signal, sys, rlmesh
 
