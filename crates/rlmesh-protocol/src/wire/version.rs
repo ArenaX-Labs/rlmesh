@@ -8,7 +8,6 @@
 //!   fails its one call. An unknown envelope kind or version is never answered, so a new one needs
 //!   a feature.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 pub const PROTOCOL_GENERATION: &str = "rlmesh-realtime-v1";

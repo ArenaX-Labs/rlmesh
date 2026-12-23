@@ -8,7 +8,6 @@
 //! An e-stop is accepted from anyone and latches: only an embodiment's local clear releases it, and
 //! then a disarm and an arm, in a fresh epoch, are needed.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};

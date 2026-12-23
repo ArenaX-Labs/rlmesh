@@ -9,6 +9,7 @@ mod golden;
 
 use super::*;
 use crate::edge::Rejection;
+use crate::prelude::*;
 use crate::wire::action::{ActionChunk, InputRange};
 use crate::wire::authority::{
     AuthoritySnapshot, BindingRecord, ClockMapping, ClockMode, Command, CtlError, CtlReply,

@@ -1,6 +1,5 @@
 //! A play never runs a tick the per-tick path would not have reached with exactly those actions.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

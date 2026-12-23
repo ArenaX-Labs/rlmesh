@@ -2,7 +2,6 @@
 //! latest-wins at every layer above rides it. The host sends a robot nothing until it opened a
 //! probe from it.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use bytes::Bytes;

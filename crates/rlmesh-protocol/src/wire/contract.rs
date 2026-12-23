@@ -1,9 +1,6 @@
 //! A lease is granted only once every stream of the requester's binding acknowledged a revision
 //! that includes its contract, and a contract is never renegotiated.
 
-#[allow(unused_imports)]
-use crate::prelude::*;
-
 use core::time::Duration;
 
 use crate::wire::ids::ChannelId;

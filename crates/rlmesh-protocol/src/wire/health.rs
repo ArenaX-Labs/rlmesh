@@ -1,6 +1,5 @@
 //! Relayed to observers, so they can show why a robot is or isn't moving.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use crate::edge::Rejection;

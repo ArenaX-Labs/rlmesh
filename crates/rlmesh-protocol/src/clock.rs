@@ -1,3 +1,4 @@
+// `ceil` without `std`; unused where `std` is in the graph.
 #[allow(unused_imports)]
 use crate::prelude::*;
 

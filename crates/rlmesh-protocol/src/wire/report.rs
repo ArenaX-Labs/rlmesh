@@ -1,7 +1,6 @@
 //! Counters are cumulative since attach, so a lost report loses nothing. Nothing in the session
 //! acts on a report.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use crate::wire::ids::{ChannelId, Epoch, ParticipantId};

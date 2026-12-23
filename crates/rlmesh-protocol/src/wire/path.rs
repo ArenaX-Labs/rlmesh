@@ -2,7 +2,6 @@
 //! chunks and every segment an identifier in Python, Rust and C#. Segments starting with `_` are
 //! reserved and never declared.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use core::fmt;

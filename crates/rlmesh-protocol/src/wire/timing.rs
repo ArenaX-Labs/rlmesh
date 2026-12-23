@@ -1,6 +1,3 @@
-#[allow(unused_imports)]
-use crate::prelude::*;
-
 /// An absent field was not measured, so a reader can tell silence from zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EndpointTiming {

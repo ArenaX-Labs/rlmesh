@@ -1,8 +1,5 @@
 //! What two session peers must agree on byte for byte, and nothing about how they talk.
 
-#[allow(unused_imports)]
-use crate::prelude::*;
-
 pub mod action;
 pub mod authority;
 pub mod channel;

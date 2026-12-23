@@ -2,9 +2,6 @@
 //! `rlmesh.session.v2`, and the key says which. Lengths are bounded here, contents are not:
 //! `StreamSpec::check_payload` judges samples, and the edge's intake chunks.
 
-#[allow(unused_imports)]
-use crate::prelude::*;
-
 #[cfg(doc)]
 use crate::wire::{
     action::ActionChunk,

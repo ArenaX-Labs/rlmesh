@@ -3,7 +3,6 @@
 //! `utf8` field is the only field of its part and cannot be batched. An encoded image is the sole
 //! payload of its sample.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use alloc::borrow::Cow;

@@ -2,7 +2,6 @@
 //! never queued or replayed. Nothing here renegotiates: rates, chunk lengths and contracts never
 //! change because something got slow.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use alloc::collections::VecDeque;

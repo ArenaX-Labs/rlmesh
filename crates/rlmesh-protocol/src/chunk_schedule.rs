@@ -5,7 +5,6 @@
 //! effect `latency` ticks after it starts with action `latency`. One chunk is in inference at a
 //! time, so the latency never exceeds `replan_every`.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 pub const MAX_REPLAN_EVERY: u32 = 1024;
