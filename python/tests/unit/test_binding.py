@@ -974,6 +974,66 @@ def test_the_0_1_session_shapes_name_bind() -> None:
             call()
 
 
+@pytest.mark.parametrize("second", ["the same binding", "another binding"])
+def test_two_calls_that_fail_at_once_each_raise_their_own_error(second: str) -> None:
+    class MineError(Exception):
+        pass
+
+    class TheirsError(Exception):
+        pass
+
+    class Raises(rlmesh.RunHooks):
+        def __init__(self, error: type[Exception]) -> None:
+            self.error = error
+
+        def transform_action(self, action: Any, *, episode: int, step: int) -> Any:
+            if self.error is TheirsError:
+                answered.set()
+            raise self.error
+
+    kept, answered = threading.Event(), threading.Event()
+
+    class Slow(rlmesh.Model):
+        def predict(self, observation: Any) -> Any:
+            return 0
+
+        def on_episode_end(self, episode_id: str = "") -> None:
+            # A failed step ends the episode before it raises.
+            if stepping and not kept.is_set():
+                kept.set()
+                answered.wait(20)
+
+    stepping = False
+    model = Slow()
+    mine = model.bind(_TinyEnv(), hooks=Raises(MineError))
+    theirs = model.bind(_TinyEnv(), hooks=Raises(TheirsError))
+    mine.reset()
+    theirs.reset()
+    raised: list[BaseException] = []
+
+    def call() -> None:
+        assert kept.wait(20)
+        try:
+            (mine if second == "the same binding" else theirs).step(0)
+        except Exception as error:
+            raised.append(error)
+        answered.set()
+
+    thread = threading.Thread(target=call)
+    thread.start()
+    stepping = True
+    try:
+        with pytest.raises(MineError):
+            mine.step()
+        thread.join()
+    finally:
+        mine.close()
+        theirs.close()
+    refused = second == "the same binding"
+    assert type(raised[0]) is (RuntimeError if refused else TheirsError)
+    assert not refused or "already in progress" in str(raised[0])
+
+
 @pytest.mark.parametrize("call", ["step", "run", "routes"])
 def test_a_binding_is_called_while_another_call_makes_its_error(call: str) -> None:
     program = """

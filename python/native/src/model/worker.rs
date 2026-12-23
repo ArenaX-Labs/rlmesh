@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::route::{PyRouteResolver, RouteEnvs};
-use super::{ParsedRunOptions, PyModel, PyPredict, model_runtime};
+use super::{LastPyError, ParsedRunOptions, PyModel, PyPredict, model_runtime};
 use crate::types::to_py_err;
 
 impl PyModel {
-    fn build_handler(&self) -> Box<dyn ModelHandler> {
+    fn build_handler(&self, last_error: &LastPyError) -> Box<dyn ModelHandler> {
         if self.random {
             return Box::<rlmesh::binding::model::RandomSampleHandler>::default();
         }
@@ -24,7 +24,12 @@ impl PyModel {
                 crate::nested::Nested::new(
                     inners
                         .iter()
-                        .map(|(key, inner)| (*key, inner.borrow(py).build_handler()))
+                        .map(|(key, inner)| {
+                            (
+                                *key,
+                                inner.borrow(py).build_handler(&LastPyError::default()),
+                            )
+                        })
                         .collect(),
                 )
             })
@@ -47,7 +52,7 @@ impl PyModel {
             on_route_drop: self.on_route_drop.as_ref().map(|cb| cb.clone_ref(py)),
             short_warned: Default::default(),
             edge: rlmesh::binding::Edge::of_model(),
-            last_error: self.last_error.clone(),
+            last_error: last_error.clone(),
             reset_options_fn: self.reset_options_fn.as_ref().map(|cb| cb.clone_ref(py)),
             nested: nested.clone(),
             envs: envs.clone(),
@@ -141,9 +146,13 @@ impl PyModel {
         })
     }
 
-    pub(super) fn prepared(&self, exclusive: bool) -> rlmesh::binding::model::PreparedModel {
+    pub(super) fn prepared(
+        &self,
+        exclusive: bool,
+        last_error: &LastPyError,
+    ) -> rlmesh::binding::model::PreparedModel {
         rlmesh::binding::model::PreparedModel {
-            handler: self.build_handler(),
+            handler: self.build_handler(last_error),
             presentation: None,
             run_gate: if exclusive {
                 self.run_gate.clone()
@@ -186,10 +195,13 @@ impl PyModel {
                 .unwrap_or_default()
         });
         let service = Arc::new(
-            rlmesh::lockstep::ModelService::new(self.build_handler(), describe)
-                .declaring(workflow_edition)
-                .and_then(|service| service.batching(batching))
-                .map_err(to_py_err)?,
+            rlmesh::lockstep::ModelService::new(
+                self.build_handler(&LastPyError::default()),
+                describe,
+            )
+            .declaring(workflow_edition)
+            .and_then(|service| service.batching(batching))
+            .map_err(to_py_err)?,
         );
         let serving = Arc::clone(&self.serving);
         let shutdown = rlmesh::binding::lifecycle::ShutdownTrigger::new();

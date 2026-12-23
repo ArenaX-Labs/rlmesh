@@ -66,7 +66,6 @@ impl PyModel {
             on_close,
             on_route_drop,
             profiler,
-            last_error: LastPyError::default(),
             serving: Arc::default(),
             served: None,
             reset_options_fn,
@@ -107,7 +106,6 @@ impl PyModel {
             on_close: None,
             on_route_drop: None,
             profiler: ProfileCollector::new("model_worker"),
-            last_error: LastPyError::default(),
             serving: Arc::default(),
             served: Some((address.to_string(), crate::session::timeout(timeout_s)?)),
             reset_options_fn: None,
@@ -137,7 +135,6 @@ impl PyModel {
             on_close: None,
             on_route_drop: None,
             profiler: ProfileCollector::new("model_worker"),
-            last_error: LastPyError::default(),
             serving: Arc::default(),
             served: None,
             reset_options_fn: None,
@@ -161,18 +158,13 @@ impl PyModel {
             .then(|| rlmesh::binding::model::claim_run(self.run_gate.clone()))
             .transpose()
             .map_err(to_py_err)?;
-        let last_error = if exclusive {
-            self.last_error.clone()
-        } else {
-            LastPyError::default()
-        };
+        let last_error = LastPyError::default();
         let parsed = self.run_options(options)?;
         let cancel = rlmesh::ext::CancelToken::new();
         let signal_cancel = cancel.clone();
-        last_error.take();
         let target = crate::facade::PyEnvTarget::new(py, target, last_error.clone())?;
         let mut hooks = crate::facade::PyFacadeHooks::new(relay, last_error.clone());
-        let mut prepared = self.prepared(exclusive);
+        let mut prepared = self.prepared(exclusive, &last_error);
         prepared.presentation = Some(Box::new(hooks.clone()));
         prepared.run_lease = lease;
         let options = rlmesh::RunOptions {
@@ -229,14 +221,9 @@ impl PyModel {
         let mut prepared = Vec::with_capacity(routes.len());
         for (target, options) in routes {
             let parsed = self.run_options(&options)?;
-            let error = if exclusive {
-                self.last_error.clone()
-            } else {
-                LastPyError::default()
-            };
-            error.take();
+            let error = LastPyError::default();
             let target = crate::facade::PyEnvTarget::new(py, target, error.clone())?;
-            let mut model = self.prepared(exclusive);
+            let mut model = self.prepared(exclusive, &error);
             model.run_lease = lease.clone();
             prepared.push((
                 model,
@@ -311,9 +298,9 @@ impl PyModel {
         close_env: bool,
     ) -> PyResult<crate::bind::PyBinding> {
         let replan_every = replan_every.map(crate::clock::bind_ticks).transpose()?;
-        self.last_error.take();
-        let target = crate::facade::PyEnvTarget::new(py, target, self.last_error.clone())?;
-        let model = self.prepared(true);
+        let last_error = LastPyError::default();
+        let target = crate::facade::PyEnvTarget::new(py, target, last_error.clone())?;
+        let model = self.prepared(true, &last_error);
         let result = py.detach(|| {
             rlmesh::binding::model::bind_prepared(
                 model,
@@ -325,8 +312,8 @@ impl PyModel {
                 },
             )
         });
-        let binding = result.map_err(|error| self.last_error.take_or(error))?;
-        crate::bind::PyBinding::from_binding(py, binding, self.last_error.clone())
+        let binding = result.map_err(|error| last_error.take_or(error))?;
+        crate::bind::PyBinding::from_binding(py, binding, last_error)
     }
 
     /// Binds the model to the env at the session address `env_address`, to
@@ -339,10 +326,11 @@ impl PyModel {
         env_address: &str,
         replan_every: Option<u32>,
     ) -> PyResult<crate::bind::PyBinding> {
+        let last_error = LastPyError::default();
         crate::bind::PyBinding::connect(
             py,
-            self.prepared(true),
-            self.last_error.clone(),
+            self.prepared(true, &last_error),
+            last_error,
             env_address,
             replan_every,
         )
@@ -441,7 +429,8 @@ impl PyModel {
         hooks: Option<Py<PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let lease = rlmesh::binding::model::claim_run(self.run_gate.clone()).map_err(to_py_err)?;
-        let mut hooks = crate::facade::PyFacadeHooks::optional(hooks, self.last_error.clone());
+        let last_error = LastPyError::default();
+        let mut hooks = crate::facade::PyFacadeHooks::optional(hooks, last_error.clone());
         let cancel = rlmesh::ext::CancelToken::new();
         let signal = cancel.clone();
         let max_episode = max_episode_seconds
@@ -454,7 +443,7 @@ impl PyModel {
                 })
             })
             .transpose()?;
-        let mut prepared = self.prepared(true);
+        let mut prepared = self.prepared(true, &last_error);
         prepared.presentation = Some(Box::new(hooks.clone()));
         prepared.run_lease = Some(lease.clone());
         let options = rlmesh::RunOptions {
@@ -477,8 +466,7 @@ impl PyModel {
         let target = crate::facade::AddressTarget {
             address: env_address.to_owned(),
         };
-        let poll = crate::facade::signal_poll(self.last_error.clone(), move || signal.cancel());
-        self.last_error.take();
+        let poll = crate::facade::signal_poll(last_error.clone(), move || signal.cancel());
         let result = py
             .detach(|| {
                 rlmesh::binding::model::with_caller_poll(poll, || {
@@ -489,7 +477,7 @@ impl PyModel {
                     )
                 })
             })
-            .map_err(|error| self.last_error.take_or(error))?;
+            .map_err(|error| last_error.take_or(error))?;
         let out = crate::facade::result_to_py(py, &result)?;
         for episode in out
             .get_item("episodes")?

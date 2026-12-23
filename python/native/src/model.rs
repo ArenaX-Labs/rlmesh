@@ -53,8 +53,9 @@ struct PyPredict {
     name: Option<String>,
 }
 
-/// The Python error a callback raised, kept for whoever called into Rust. The lock is never held
-/// while an error is made or dropped, as both run Python code and Python's lock may change hands.
+/// The Python error a callback raised, kept for the one call or binding it belongs to. The lock is
+/// never held while an error is made or dropped, as both run Python code and Python's lock may
+/// change hands.
 #[derive(Clone, Default)]
 pub(crate) struct LastPyError(Arc<std::sync::Mutex<Option<PyErr>>>);
 
@@ -79,6 +80,7 @@ impl LastPyError {
     }
 
     pub(crate) fn interrupt(&self, py: Python<'_>) -> Option<PyErr> {
+        // The copy runs no Python code: whoever keeps an error has read it before.
         let kept = self.slot().as_ref().map(|err| err.clone_ref(py));
         kept.filter(|err| err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py))
     }
@@ -114,7 +116,6 @@ pub struct PyModel {
     on_close: Option<Py<PyAny>>,
     on_route_drop: Option<Py<PyAny>>,
     profiler: Arc<ProfileCollector>,
-    last_error: LastPyError,
     /// The running serves' shutdown triggers, and whether `stop_serving`
     /// fired (sticky: the model is closing, so no serve starts again).
     serving: Arc<std::sync::Mutex<Serving>>,

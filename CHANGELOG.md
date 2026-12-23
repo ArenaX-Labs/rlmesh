@@ -246,6 +246,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A run whose model server dies raises at once. It raised after 10 seconds: it first asked the dead server to forget the episode and to release the route, 5 seconds each.
 - Python: a program no longer hangs for good when the recorder of `Recorder.record(...)` warns while another thread calls `Recorder.to_dict()` or `export()`.
 - Python: a program no longer hangs for good when two threads call bindings of one model, or one calls a binding while the other runs the model, and an env fails.
+- Python: with two bindings of one model in use at once, each raises its own error. One could raise the other's, or an `RLMeshException` in its place, and a Ctrl-C could come out as the other's error.
 
 ## [0.2.0-alpha.7] - 2026-12-17
 
