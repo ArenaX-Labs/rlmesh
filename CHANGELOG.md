@@ -184,7 +184,9 @@ Robots (preview):
   - From `predict` on a vectorized environment, return a tuple with one array for each part: `(np.array([10, 20]), np.array([11, 21]))`.
   - From `predict_chunk`, such a tuple works only for a chunk with as many actions as parts. Any other chunk for a `Tuple` is refused, so use `predict` for such an environment.
 - **`binding.render()` never returns when you bound an environment object,** with `Model.bind(env)`, and call it between steps. Call the environment's own `render()`. It works inside a hook, and with an environment bound by its address. The earlier 0.2 alphas do the same.
-- **A Python program can crash when it ends,** with status -6 or -11, if a run or a serve is still going in a daemon thread. This affects Python 3.12 and earlier, some versions of 3.13, and a run on 3.14. Stop it before the program ends.
+- **A Python program can crash when it ends,** with status -6 or -11, if a run, a serve or a `robot.control()` loop is still going in a daemon thread. Stop it before the program ends.
+  - A run or a serve: on Python 3.12 and earlier, some versions of 3.13, and a run on 3.14.
+  - A control loop that still turns: usually, on Python 3.10 to 3.12 with the Linux x86_64 wheel. None crashed on 3.13 and 3.14. Its motors are told to stop before that.
 - **When a server with several environments is stopped,** another environment can still start one step, in Python and JavaScript. The run then fails, and can miss steps that the other environments had played.
 - An answer over 1 MiB, such as two 640x480 cameras, needs about 2 Mbit/s for each client. A network gap of 2 seconds or more, or packet loss, can end the run while one of several MB is on its way. When a client is lost then, the others on its server can pause for about 5 seconds.
 - A program that drives several remote environments can lose them all when one of their machines freezes during a large action. This is for macOS and Windows. On Linux it takes a server that is killed then, and happened about one time in ten.
