@@ -31,8 +31,7 @@ class RemoteEnvBase(RemoteClientBase[ValueT, ActionT]):
         connect_timeout_seconds: Optional dial timeout in seconds.
         request_timeout_seconds: Optional per-request timeout in seconds. A step
             that times out may have run: a later ``step`` raises ``RuntimeError``
-            until a ``reset`` succeeds, as it does before the first one unless
-            the address is a robot's.
+            until a ``reset`` succeeds, as it does before the first one.
         suites: The crypto suites the handshake may run, such as ``["classical"]``;
             ``None`` follows ``RLMESH_PAIR_SUITES``, else classical only. A server
             sharing none is refused, naming both lists.

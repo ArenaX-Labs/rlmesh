@@ -122,12 +122,11 @@ impl RemoteEnv {
     /// Apply one action: `(observation, reward, terminated, truncated,
     /// info)`; `info` carries `episode_ids` and `completed_episodes` (`1` on
     /// the step that ends an episode, else `0`, including a step after the
-    /// end; through a robot's Gym view, `1` on every step the robot reports
-    /// terminated or truncated).
+    /// end).
     ///
-    /// It fails (the RuntimeError class) before this client's first `reset`, unless it drives a
-    /// robot, after a `reset` that failed, and after a step that may have run unseen (it timed
-    /// out, was cancelled, or its connection was lost), until the next `reset` that succeeds.
+    /// It fails (the RuntimeError class) before this client's first `reset`, after a `reset` that
+    /// failed, and after a step that may have run unseen (it timed out, was cancelled, or its
+    /// connection was lost), until the next `reset` that succeeds.
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;

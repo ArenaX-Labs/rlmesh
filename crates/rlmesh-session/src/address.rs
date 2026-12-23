@@ -334,8 +334,7 @@ fn lockstep_upgrade(text: &str, rest: &str) -> SessionError {
     };
     let (text, new) = (redact(text), redact(&new));
     SessionError::Config(format!(
-        "address {text:?}: lockstep:// addresses are gone (a robot's clock is declared, not \
-         addressed); use {new:?}"
+        "address {text:?}: lockstep:// addresses are gone; use {new:?}"
     ))
 }
 

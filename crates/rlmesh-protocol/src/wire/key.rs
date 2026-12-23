@@ -59,7 +59,7 @@ pub struct IssuedKey {
     /// The parts it covers: a command key's parts, a stream key's part and
     /// its applied stream.
     pub channels: Vec<ChannelId>,
-    /// The lease token of a command or lockstep reply key.
+    /// The lease token of a command key.
     pub token: LeaseToken,
     /// Rises per slot of a rotating key; 0 for a fixed one.
     pub version: u32,

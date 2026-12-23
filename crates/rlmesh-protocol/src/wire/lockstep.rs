@@ -1,6 +1,5 @@
-//! The lockstep fast path: one request/reply per step between the driver (the
-//! controller side) and the env (the embodiment side), on `l/{robot}`, with no
-//! host round trip and no pacing.
+//! What a driver and the env it steps say to each other: one request and one
+//! reply per step, inside a pair's messages.
 //!
 //! ```text
 //! driver ──LockstepStep{epoch, step, lanes, commands}──▶ env
@@ -216,7 +215,7 @@ pub enum LockstepOp {
     Plan(LockstepPlan),
 }
 
-/// A lockstep request: kind 11 under the lease's `k_cmd`.
+/// One operation asked of an env.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockstepRequest {
     /// Matches the reply to the request.
