@@ -46,12 +46,7 @@ fn a_pair_ignores_session_authority_fields_and_hands_the_handler_none() {
         ..crate::wire::LockstepReset::default()
     });
     for (id, op) in [(2, step), (3, reset)] {
-        let request = ChannelRequest {
-            epoch: 5,
-            lease_token: 6,
-            tick: 7,
-            ..ChannelRequest::new(id, ChannelOp::Call(authority(op)))
-        };
+        let request = ChannelRequest::new(id, ChannelOp::Call(authority(op)));
         let (events, _) = rig.send(&client.seal_raw(&request));
         let [
             ServerEvent::Run {

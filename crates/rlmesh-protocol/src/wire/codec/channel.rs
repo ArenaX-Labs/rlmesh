@@ -251,10 +251,8 @@ fn channel_request_to_pb(request: &ChannelRequest) -> pb::ChannelRequest {
     };
     pb::ChannelRequest {
         request_id: request.request_id,
-        epoch: request.epoch,
-        lease_token: request.lease_token,
-        tick: request.tick,
         op: Some(op),
+        ..pb::ChannelRequest::default()
     }
 }
 
@@ -281,7 +279,7 @@ pub(crate) fn peek_channel_request_id(mut body: &[u8]) -> Option<u64> {
     None
 }
 
-/// Slabs slice a `buf` that is `Bytes`.
+/// Slabs slice a `buf` that is `Bytes`. The session's fields are ignored.
 pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError> {
     use pb::channel_request::Op;
     let r = pb::ChannelRequest::decode(buf)?;
@@ -310,9 +308,6 @@ pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError
     };
     Ok(ChannelRequest {
         request_id: r.request_id,
-        epoch: r.epoch,
-        lease_token: r.lease_token,
-        tick: r.tick,
         op,
     })
 }

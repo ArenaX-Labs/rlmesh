@@ -225,18 +225,20 @@ fn pair_requests_and_replies_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), request);
     }
-    let session_fields = ChannelRequest {
+    let session_fields = pb::ChannelRequest {
+        request_id: 9,
         epoch: 2,
         lease_token: 3,
         tick: 4,
-        ..ChannelRequest::new(9, ChannelOp::KeepAlive)
+        op: Some(pb::channel_request::Op::KeepAlive(pb::ChannelKeepAlive {})),
     };
     assert_eq!(
         decode_channel_request(Bytes::copy_from_slice(
-            g.add("channel_request", &encode_channel_request(&session_fields))
+            g.add("channel_request", &session_fields.encode_to_vec())
         ))
         .expect("decode"),
-        session_fields
+        ChannelRequest::new(9, ChannelOp::KeepAlive),
+        "a pair ignores the session's fields"
     );
     assert!(malformed(
         decode_channel_request(Bytes::from(
