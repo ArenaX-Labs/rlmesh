@@ -331,7 +331,7 @@ int main(void) {
   CHECK(rlmesh_model_new(&vt, &policy, &options, &model) == RLMESH_OK);
   rlmesh_model_free(model);
   CHECK(policy.closes == 0 && policy.frees == 1 && hook.closes == 1 && hook.frees == 1);
-  CHECK(rlmesh_predict_seed(42, 1) == rlmesh_predict_seed(42, 1));
+  CHECK(rlmesh_predict_seed(42, 1) != rlmesh_predict_seed(42, 2));
   if (failures) return 1;
   puts("c_policy OK");
   return 0;
