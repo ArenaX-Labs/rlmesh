@@ -70,10 +70,9 @@ class IdentityBridge:
     ) -> list[object]:
         if getattr(space, "kind", None) == "tuple":
             return tree_unstack(value, n, _unstack_tensor, chunks=chunks, space=space)
-        if isinstance(value, (list, tuple)):
-            seq = cast("Sequence[object]", value)
-            if len(seq) == n:
-                return list(seq)
+        rows = cast("Sequence[object]", value)
+        if isinstance(rows, (list, tuple)) and len(rows) == n:
+            return list(rows)
         return _unstack_tensor(value, n)
 
     def supports_device(self) -> bool:
