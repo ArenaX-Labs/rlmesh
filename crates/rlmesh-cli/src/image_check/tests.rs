@@ -627,7 +627,8 @@ fn an_image_is_judged_by_the_pair_and_only_an_older_one_by_the_session() {
             Some(2),
             &this_build,
             false,
-            "pair revision 2",
+            "speaks pair revision 2, this rlmesh build speaks pair revision 1; rebuild the image \
+             with the rlmesh release of this rlmesh build",
         ),
         (
             "0.2.0-alpha.6 here",

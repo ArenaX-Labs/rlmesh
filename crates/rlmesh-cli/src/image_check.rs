@@ -525,7 +525,7 @@ fn check_revision(runtime: &DescribeRuntime, target: &EditionTarget, report: &mu
         }
         (Some(image), Some(own)) => report.failed.push(format!(
             "editions: the image speaks pair revision {image}, {} speaks pair revision {own}; \
-             rebuild the image with the rlmesh release {} runs",
+             rebuild the image with the rlmesh release of {}",
             target.name, target.name,
         )),
         _ => check_wire_revision(runtime.session_wire_revision, target, report),
