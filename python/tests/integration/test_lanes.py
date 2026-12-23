@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, ClassVar, cast
 
@@ -181,34 +182,49 @@ def test_a_vector_env_with_nothing_to_render_gives_no_frame() -> None:
 
 
 class _Countdown(gym.Env[Any, Any]):
-    """Ends after ``10 - seed`` steps, or ``length`` without a seed."""
+    """Ends after ``length`` steps. The first seed's episode waits until ``began`` says that
+    another lane has started a second one, so it never finishes first."""
 
     observation_space = action_space = gym.spaces.Discrete(1)
 
-    def __init__(self, length: int = 10) -> None:
+    def __init__(self, length: int = 1, began: threading.Event | None = None) -> None:
         self.length = length
+        self.began = began
+        self.resets = 0
 
     def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
         _ = options
-        self.left = self.length if seed is None else 10 - seed
+        self.resets += 1
+        if self.began is not None and self.resets > 1:
+            self.began.set()
+        self.left = self.length
+        self.waits = seed == SEEDS[0]
         return 0, {}
 
     def step(self, action: Any) -> Any:
         _ = action
-        time.sleep(0.005)
+        if self.began is not None and self.waits:
+            assert self.began.wait(30), "no other lane went on"
         self.left -= 1
         return 0, 0.0, self.left <= 0, False, {}
 
 
+def _countdowns(lanes: int) -> rlmesh.EnvServer:
+    began = threading.Event() if lanes > 1 else None
+    server = rlmesh.EnvServer([_Countdown(began=began) for _ in range(lanes)], ":0")
+    server.start()
+    return server
+
+
 class _Finishes(rlmesh.RunHooks):
-    def __init__(self, fail_after: int | None = None) -> None:
-        self.fail_after = fail_after
+    def __init__(self, fail_at: int | None = None) -> None:
+        self.fail_at = fail_at
         self.finished: list[int | None] = []
         self.told: rlmesh.RunResult | None = None
 
     def on_episode_end(self, result: rlmesh.EpisodeResult) -> None:
         self.finished.append(result.seed)
-        if len(self.finished) == self.fail_after:
+        if result.seed == self.fail_at:
             raise LookupError
 
     def on_run_end(self, result: rlmesh.RunResult) -> None:
@@ -222,9 +238,9 @@ COUNTDOWN = rlmesh.Model(lambda _: 0)
 @pytest.mark.parametrize("lanes", [1, 3])
 def test_a_results_episodes_are_in_the_order_of_the_seeds(lanes: int) -> None:
     hooks = _Finishes()
-    with rlmesh.EnvServer([_Countdown() for _ in range(lanes)], ":0") as server:
-        server.start()
+    with _countdowns(lanes) as server:
         result = COUNTDOWN.run(server.address, seeds=SEEDS, hooks=hooks)
+    with _countdowns(lanes) as server:
         (route,) = COUNTDOWN.run_routes([server], seeds=SEEDS)
     assert (hooks.finished == SEEDS) is (lanes == 1), "hooks see them finish"
     assert sorted(cast("Any", hooks.finished)) == sorted(SEEDS)
@@ -235,14 +251,14 @@ def test_a_results_episodes_are_in_the_order_of_the_seeds(lanes: int) -> None:
 
 
 def test_the_partial_result_of_a_failed_run_is_in_the_order_of_the_seeds() -> None:
-    hooks = _Finishes(fail_after=2)
-    with rlmesh.EnvServer([_Countdown() for _ in range(3)], ":0") as server:
-        server.start()
-        with pytest.raises(LookupError):
-            COUNTDOWN.run(server.address, seeds=SEEDS, hooks=hooks)
-    assert hooks.finished == [9, 6]
+    hooks = _Finishes(fail_at=SEEDS[0])
+    with _countdowns(3) as server, pytest.raises(LookupError):
+        COUNTDOWN.run(server.address, seeds=SEEDS, hooks=hooks)
+    assert len(hooks.finished) > 1, "the first seed finishes after another"
     assert hooks.told is not None
-    assert [(e.index, e.seed) for e in hooks.told.episodes] == [(0, 6), (1, 9)]
+    assert [(e.index, e.seed) for e in hooks.told.episodes] == [
+        (index, seed) for index, seed in enumerate(SEEDS) if seed in hooks.finished
+    ]
 
 
 def test_a_vector_envs_episodes_are_in_the_order_they_started() -> None:
