@@ -1,9 +1,6 @@
-"""Experimental Torch-backed RLMesh clients and tensor helpers.
+"""Torch clients, models and tensor helpers (Experimental).
 
-Experimental: the classes below are functional and covered by tests, but their
-surface may still change in a minor release -- the stable reference is
-``rlmesh.numpy``. Every class labelled "Experimental" carries the label in
-exactly this sense.
+They work and are tested, but may change in a minor release; ``rlmesh.numpy`` is stable.
 """
 
 from __future__ import annotations
@@ -74,30 +71,11 @@ def ensure_available() -> None:
 def as_tensor(
     tensor: Tensor | bool | int | float, *, copy: bool = False
 ) -> TorchTensor:
-    """Return a Torch tensor view or copy of an RLMesh tensor.
-
-    Views by default: without ``copy=True`` the result shares the tensor's
-    memory (zero copy, via DLPack); with ``copy=True`` it owns a fresh,
-    writable buffer (exactly one copy). Scalar primitives
-    (``bool``/``int``/``float``) are accepted and become 0-d tensors (always
-    freshly constructed, never aliased).
+    """A Torch tensor that shares an RLMesh tensor's memory, or owns it with ``copy=True``.
 
     Warning:
-        Without ``copy=True`` the returned tensor shares memory with the
-        RLMesh tensor, and Torch will let you write through it even though
-        the export is flagged read-only (DLPack consumers may ignore that
-        flag). Mutating the view corrupts the RLMesh tensor -- the wire
-        buffer -- for every other view of the same data. Treat shared views
-        as read-only, and pass ``copy=True`` for any tensor you intend to
-        modify.
-
-    Args:
-        tensor: RLMesh tensor or scalar primitive to convert.
-        copy: If ``True``, copy tensor data before creating the Torch tensor.
-
-    Returns:
-        Torch tensor sharing the RLMesh tensor's memory via DLPack, or an
-        independent copy when ``copy=True``.
+        Torch lets you write to a shared tensor, and that changes the RLMesh tensor for every other
+        reader. Pass ``copy=True`` for one you will change.
     """
     ensure_available()
     import torch
@@ -114,14 +92,7 @@ def as_tensor(
 
 
 def from_tensor(tensor: object) -> Tensor | bool | int | float:
-    """Encode a Torch tensor as an RLMesh value.
-
-    Args:
-        tensor: Torch tensor to encode.
-
-    Returns:
-        Tensor for non-scalar tensors, or a primitive for scalar values.
-    """
+    """A Torch tensor as an RLMesh tensor, a 0-d one as a Python number."""
     ensure_available()
     import torch
 
@@ -253,7 +224,6 @@ def _unstack_leaf(value: object, n: int) -> list[object]:
 
 
 def _decode_owned(tensor: Tensor) -> TorchTensor:
-    """Owned, writable decode for the value-bridge (predict/step) path."""
     return as_tensor(tensor, copy=True)
 
 
@@ -286,26 +256,21 @@ _torch_bridge: ValueBridge = FrameworkBridge(
 
 
 def space_from_spec(spec: SpaceSpec) -> Space[TorchValue]:
-    """Create a Torch-adapted space wrapper for a native space spec."""
+    """The space of a native spec, with Torch values."""
     return _space_from_spec(spec, bridge=_torch_bridge)
 
 
 @final
 class RemoteEnv(RemoteEnvBase[TorchValue, TorchValue], GymEnv):  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride]
-    """Experimental Torch-backed remote client for one environment.
+    """Experimental Torch client for one environment: arrays come and go as Torch tensors.
 
-    Tensor leaves decode to Torch tensors while Python primitives and nested
-    containers are preserved. Decoded observations are owned, writable copies
-    (see :func:`as_tensor`), so in-place ops never corrupt the wire buffer.
+    Observations are copies you may write to. With Gymnasium installed it is a ``gymnasium.Env`` with the env's own spaces.
 
     Args:
-        address: The env's session address: ``"127.0.0.1:5555"`` (short for
-            ``"127.0.0.1:5555/env"``), a named participant such as
-            ``"lab:7447/cartpole"``, or the address an ``EnvServer`` reports.
-        connect_timeout_seconds: Optional dial timeout in seconds; ``None``
-            uses the native default.
-        request_timeout_seconds: Optional per-request (reset/step/render)
-            timeout in seconds; ``None`` waits indefinitely.
+        address: The env's address: ``"127.0.0.1:5555"`` (short for ``"127.0.0.1:5555/env"``),
+            ``"lab:7447/cartpole"``, or the one an ``EnvServer`` reports.
+        connect_timeout_seconds: Optional dial timeout.
+        request_timeout_seconds: Optional timeout per call; ``None`` waits for as long as it takes.
 
     Examples:
         >>> from rlmesh.torch import RemoteEnv
@@ -323,20 +288,14 @@ class RemoteEnv(RemoteEnvBase[TorchValue, TorchValue], GymEnv):  # pyright: igno
 
 @final
 class RemoteVectorEnv(RemoteVectorEnvBase[TorchValue, TorchValue], GymVectorEnv):  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride]
-    """Experimental Torch-backed remote client for vectorized environments.
+    """Experimental Torch client for a vectorized environment: batches come and go as Torch tensors.
 
-    A vector client connects one model process to an endpoint that owns
-    multiple environment instances. Batched observations, rewards,
-    terminations, and truncations decode into Torch values.
+    With Gymnasium installed it is a ``gymnasium.vector.VectorEnv``.
 
     Args:
-        address: The env's session address: ``"127.0.0.1:5555"`` (short for
-            ``"127.0.0.1:5555/env"``), a named participant such as
-            ``"lab:7447/cartpole"``, or the address an ``EnvServer`` reports.
-        connect_timeout_seconds: Optional dial timeout in seconds; ``None``
-            uses the native default.
-        request_timeout_seconds: Optional per-request (reset/step/render)
-            timeout in seconds; ``None`` waits indefinitely.
+        address: The env's address, as for :class:`RemoteEnv`.
+        connect_timeout_seconds: Optional dial timeout.
+        request_timeout_seconds: Optional timeout per call; ``None`` waits for as long as it takes.
 
     Examples:
         >>> from rlmesh.torch import RemoteVectorEnv
@@ -356,18 +315,9 @@ class RemoteVectorEnv(RemoteVectorEnvBase[TorchValue, TorchValue], GymVectorEnv)
 
 
 class Model(ModelBase[_ObsT, _ActT]):
-    """Experimental Torch-backed model: ``predict`` works in Torch values.
+    """Experimental model whose ``predict`` works in Torch tensors: wrap a callable, or subclass it.
 
-    The Torch-typed :class:`~rlmesh._models.base.ModelBase`: wrap a predict
-    callable (``Model(fn, spec=...)``) or subclass and override ``predict``;
-    ``run(env, seeds=[...])`` returns a typed ``RunResult``. Observations
-    arrive as owned, writable Torch tensors. See
-    :class:`~rlmesh._models.base.ModelBase`.
-
-    Generic over the observation/action types, defaulting to ``TorchValue``:
-    wrapping an annotated predict callable infers them (``Model(predict)`` with
-    ``def predict(obs: X) -> Y`` is a ``Model[X, Y]``, and its ``bind`` a
-    ``Binding[X, Y]``); subclasses and unannotated sources bind ``TorchValue``.
+    Observations are copies you may write to. The types of an annotated callable carry over to the model; else they are ``TorchValue``.
 
     Examples:
         >>> from rlmesh.torch import Model
@@ -382,20 +332,14 @@ class Model(ModelBase[_ObsT, _ActT]):
 
 @final
 class SandboxEnv(SandboxEnvBase[TorchValue, TorchValue]):
-    """Experimental Torch-backed owned sandbox session for one environment.
-
-    The sandbox starts an isolated environment process, connects a Torch remote
-    client to it, and stops the owned container when closed.
+    """Experimental: one environment in a Docker container of its own, stopped on close, in Torch.
 
     Args:
-        source: A gym id / ``gym://`` / ``hf://`` source built from source, or a
-            prebuilt rlmesh-serving image (``docker://img`` / bare ``img:tag``).
-        build: Optional :class:`SandboxBuild` -- build-from-source infrastructure;
-            ignored for a prebuilt image.
-        runtime: Optional :class:`SandboxRuntime` -- ``docker run`` settings
-            (``gpus`` / ``devices`` / ``volumes``); prebuilt-image source only.
-        **params: Environment construction params -- the binding forwarded to the
-            factory's ``make`` (validated in the container before construction).
+        source: A Gymnasium id, ``gym://`` or ``hf://`` to build an image, or an image that serves
+            an env (``docker://img``, ``img:tag``).
+        build: A :class:`SandboxBuild`: how to build; ignored for an image.
+        runtime: A :class:`SandboxRuntime`: how to run an image.
+        **params: The arguments of the env's ``make``.
 
     Examples:
         >>> from rlmesh.torch import SandboxEnv, SandboxBuild
@@ -411,22 +355,15 @@ class SandboxEnv(SandboxEnvBase[TorchValue, TorchValue]):
 
 @final
 class SandboxVectorEnv(SandboxVectorEnvBase[TorchValue, TorchValue]):
-    """Experimental Torch-backed owned sandbox session for vectorized environments.
-
-    The sandbox starts multiple isolated environment instances and exposes them
-    through the same vector client interface as a separately served endpoint.
+    """Experimental: a vector environment in a Docker container of its own, stopped on close, in Torch.
 
     Args:
-        source: A gym id / ``gym://`` / ``hf://`` source built from source, or a
-            prebuilt rlmesh-serving image (``docker://img`` / bare ``img:tag``).
-        num_envs: Number of environment instances to create.
-        vectorization_mode: Vectorization mode requested inside the sandbox.
-        build: Optional :class:`SandboxBuild` -- build-from-source infrastructure;
-            ignored for a prebuilt image.
-        runtime: Optional :class:`SandboxRuntime` -- ``docker run`` settings
-            (``gpus`` / ``devices`` / ``volumes``); prebuilt-image source only.
-        **params: Environment construction params -- the binding forwarded to the
-            factory's ``make`` (validated in the container before construction).
+        source: As for :class:`SandboxEnv`.
+        num_envs: How many lanes.
+        vectorization_mode: ``"sync"`` or ``"async"``; ``None`` lets the container choose.
+        build: A :class:`SandboxBuild`: how to build; ignored for an image.
+        runtime: A :class:`SandboxRuntime`: how to run an image.
+        **params: The arguments of the env's ``make``.
 
     Examples:
         >>> from rlmesh.torch import SandboxVectorEnv
@@ -460,25 +397,17 @@ _robot_bridge: ValueBridge = FrameworkBridge(
 class Robot(_Robot[TorchTensor]):
     """A :class:`rlmesh.Robot` whose commands are Torch tensors on the CPU.
 
-    Each tensor shares the runtime's buffer, so nothing is copied. Torch
-    cannot mark a tensor read-only, and a write changes the value for every
-    reader: call ``clone()`` on a tensor before you write to it. ``publish``
-    takes Torch tensors on any device, with or without ``requires_grad``.
+    Each shares the runtime's buffer, and a write changes it for every reader: ``clone()`` it first.
+    ``publish`` takes tensors on any device, with or without ``requires_grad``.
     """
 
     _bridge: ClassVar[ValueBridge] = _robot_bridge
 
 
 class EnvFactory(_EnvFactory, ABC):
-    """Torch-backed :class:`~rlmesh.EnvFactory`: served envs speak torch.
+    """A :class:`~rlmesh.EnvFactory` whose envs take and give Torch tensors, however they are served.
 
-    The producer-side mirror of :class:`Model` (the author's own class). Subclass
-    and implement ``make`` exactly as for :class:`rlmesh.EnvFactory`; the torch
-    framework rides this class, so every serve route (``serve``, the ``python -m
-    rlmesh.serve`` CLI, a prebuilt/sandbox image) types the obs/action seam as torch
-    without a per-entrypoint flag. To serve a plain (already-built) env, hand it to
-    the neutral ``rlmesh.EnvServer(env, framework="torch")`` instead -- the server
-    stays framework-neutral; the framework is a value you set on the env side.
+    For an env you already have, use ``rlmesh.EnvServer(env, framework="torch")``.
     """
 
     _bridge: ClassVar[ValueBridge | None] = _torch_bridge

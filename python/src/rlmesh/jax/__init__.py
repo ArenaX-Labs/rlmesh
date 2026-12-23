@@ -1,9 +1,6 @@
-"""Experimental JAX-backed RLMesh clients and tensor helpers.
+"""JAX clients, models and tensor helpers (Experimental).
 
-Experimental: the classes below are functional and covered by tests, but their
-surface may still change in a minor release -- the stable reference is
-``rlmesh.numpy``. Every class labelled "Experimental" carries the label in
-exactly this sense.
+They work and are tested, but may change in a minor release; ``rlmesh.numpy`` is stable.
 """
 
 from __future__ import annotations
@@ -90,20 +87,9 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 
 
 def asarray(tensor: Tensor | bool | int | float) -> JaxArray:
-    """Return an immutable JAX array for an RLMesh tensor.
+    """A JAX array of an RLMesh tensor or a number.
 
-    Imports over DLPack: XLA shares 64-byte-aligned buffers (zero copy, the
-    result may alias the wire buffer) and copies otherwise. Either way JAX
-    arrays are immutable, so there is no mutation hazard and no ``copy=``
-    knob. Scalar primitives (``bool``/``int``/``float``) are accepted for
-    symmetry with :func:`rlmesh.torch.as_tensor` and become 0-d arrays.
-
-    Args:
-        tensor: RLMesh tensor or scalar primitive to convert.
-
-    Returns:
-        JAX array (immutable); shares the tensor buffer when XLA can, and
-        copies otherwise.
+    It shares the tensor's memory when XLA can, and copies it otherwise.
     """
     ensure_available()
     import jax.numpy as jnp
@@ -114,20 +100,12 @@ def asarray(tensor: Tensor | bool | int | float) -> JaxArray:
 
 
 def from_array(array: object) -> Tensor | PrimitiveValue:
-    """Encode a JAX array as an RLMesh value.
-
-    Args:
-        array: JAX array to encode.
-
-    Returns:
-        Tensor for non-scalar arrays, or a primitive for scalar values.
-    """
+    """A JAX array as an RLMesh tensor, a 0-d one as a Python number."""
     ensure_available()
     import jax
 
     if not isinstance(array, jax.Array):
         raise TypeError("from_array() expects a jax.Array")
-    # jax's own annotations are partially untyped; treat it as Any locally.
     jax_any = cast(Any, jax)
     jax_array = cast(Any, array)
     if jax_array.ndim == 0:
@@ -152,7 +130,6 @@ def _encode_leaf(value: object) -> object:
 def _stack_leaf(values: list[object]) -> object:
     import jax.numpy as jnp
 
-    # A ragged leaf cannot fuse and a None leaf is rejected, matching the numpy and torch bridges.
     if any(v is None for v in values):
         raise ValueError(
             f"cannot fuse a None observation leaf across {len(values)} lanes; a "
@@ -193,7 +170,7 @@ def _unstack_leaf(value: object, n: int) -> list[object]:
 
 
 def _as_jax_device(device: object) -> object:
-    """Resolve a device string to a ``jax.Device`` (``device_put`` rejects strings)."""
+    """``device_put`` rejects strings."""
     if not isinstance(device, str):
         return device
     import jax
@@ -232,26 +209,21 @@ _jax_bridge: ValueBridge = FrameworkBridge(
 
 
 def space_from_spec(spec: SpaceSpec) -> Space[JaxValue]:
-    """Create a JAX-adapted space wrapper for a native space spec."""
+    """The space of a native spec, with JAX values."""
     return _space_from_spec(spec, bridge=_jax_bridge)
 
 
 @final
 class RemoteEnv(RemoteEnvBase[JaxValue, JaxValue], GymEnv):  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride]
-    """Experimental JAX-backed remote client for one environment.
+    """Experimental JAX client for one environment: arrays come and go as JAX arrays.
 
-    Tensor leaves decode to JAX arrays while Python primitives and nested
-    containers are preserved. Decoded arrays are immutable (see
-    :func:`asarray`), so there is no wire-buffer mutation hazard.
+    With Gymnasium installed it is a ``gymnasium.Env`` with the env's own spaces.
 
     Args:
-        address: The env's session address: ``"127.0.0.1:5555"`` (short for
-            ``"127.0.0.1:5555/env"``), a named participant such as
-            ``"lab:7447/cartpole"``, or the address an ``EnvServer`` reports.
-        connect_timeout_seconds: Optional dial timeout in seconds; ``None``
-            uses the native default.
-        request_timeout_seconds: Optional per-request (reset/step/render)
-            timeout in seconds; ``None`` waits indefinitely.
+        address: The env's address: ``"127.0.0.1:5555"`` (short for ``"127.0.0.1:5555/env"``),
+            ``"lab:7447/cartpole"``, or the one an ``EnvServer`` reports.
+        connect_timeout_seconds: Optional dial timeout.
+        request_timeout_seconds: Optional timeout per call; ``None`` waits for as long as it takes.
 
     Examples:
         >>> from rlmesh.jax import RemoteEnv
@@ -269,20 +241,14 @@ class RemoteEnv(RemoteEnvBase[JaxValue, JaxValue], GymEnv):  # pyright: ignore[r
 
 @final
 class RemoteVectorEnv(RemoteVectorEnvBase[JaxValue, JaxValue], GymVectorEnv):  # pyright: ignore[reportIncompatibleMethodOverride, reportIncompatibleVariableOverride]
-    """Experimental JAX-backed remote client for vectorized environments.
+    """Experimental JAX client for a vectorized environment: batches come and go as JAX arrays.
 
-    A vector client connects one model process to an endpoint that owns
-    multiple environment instances. Batched observations, rewards,
-    terminations, and truncations decode into JAX values.
+    With Gymnasium installed it is a ``gymnasium.vector.VectorEnv``.
 
     Args:
-        address: The env's session address: ``"127.0.0.1:5555"`` (short for
-            ``"127.0.0.1:5555/env"``), a named participant such as
-            ``"lab:7447/cartpole"``, or the address an ``EnvServer`` reports.
-        connect_timeout_seconds: Optional dial timeout in seconds; ``None``
-            uses the native default.
-        request_timeout_seconds: Optional per-request (reset/step/render)
-            timeout in seconds; ``None`` waits indefinitely.
+        address: The env's address, as for :class:`RemoteEnv`.
+        connect_timeout_seconds: Optional dial timeout.
+        request_timeout_seconds: Optional timeout per call; ``None`` waits for as long as it takes.
 
     Examples:
         >>> from rlmesh.jax import RemoteVectorEnv
@@ -296,18 +262,9 @@ class RemoteVectorEnv(RemoteVectorEnvBase[JaxValue, JaxValue], GymVectorEnv):  #
 
 
 class Model(ModelBase[_ObsT, _ActT]):
-    """Experimental JAX-backed model: ``predict`` works in JAX values.
+    """Experimental model whose ``predict`` works in JAX arrays: wrap a callable, or subclass it.
 
-    The JAX-typed :class:`~rlmesh._models.base.ModelBase`: wrap a predict
-    callable (``Model(fn, spec=...)``) or subclass and override ``predict``;
-    ``run(env, seeds=[...])`` returns a typed ``RunResult``. Observations
-    arrive as immutable JAX arrays. See
-    :class:`~rlmesh._models.base.ModelBase`.
-
-    Generic over the observation/action types, defaulting to ``JaxValue``:
-    wrapping an annotated predict callable infers them (``Model(predict)`` with
-    ``def predict(obs: X) -> Y`` is a ``Model[X, Y]``, and its ``bind`` a
-    ``Binding[X, Y]``); subclasses and unannotated sources bind ``JaxValue``.
+    The types of an annotated callable carry over to the model; else they are ``JaxValue``.
 
     Examples:
         >>> from rlmesh.jax import Model
@@ -322,20 +279,14 @@ class Model(ModelBase[_ObsT, _ActT]):
 
 @final
 class SandboxEnv(SandboxEnvBase[JaxValue, JaxValue]):
-    """Experimental JAX-backed owned sandbox session for one environment.
-
-    The sandbox starts an isolated environment process, connects a JAX remote
-    client to it, and stops the owned container when closed.
+    """Experimental: one environment in a Docker container of its own, stopped on close, in JAX.
 
     Args:
-        source: A gym id / ``gym://`` / ``hf://`` source built from source, or a
-            prebuilt rlmesh-serving image (``docker://img`` / bare ``img:tag``).
-        build: Optional :class:`SandboxBuild` -- build-from-source infrastructure;
-            ignored for a prebuilt image.
-        runtime: Optional :class:`SandboxRuntime` -- ``docker run`` settings
-            (``gpus`` / ``devices`` / ``volumes``); prebuilt-image source only.
-        **params: Environment construction params -- the binding forwarded to the
-            factory's ``make`` (validated in the container before construction).
+        source: A Gymnasium id, ``gym://`` or ``hf://`` to build an image, or an image that serves
+            an env (``docker://img``, ``img:tag``).
+        build: A :class:`SandboxBuild`: how to build; ignored for an image.
+        runtime: A :class:`SandboxRuntime`: how to run an image.
+        **params: The arguments of the env's ``make``.
 
     Examples:
         >>> from rlmesh.jax import SandboxEnv, SandboxBuild
@@ -351,22 +302,15 @@ class SandboxEnv(SandboxEnvBase[JaxValue, JaxValue]):
 
 @final
 class SandboxVectorEnv(SandboxVectorEnvBase[JaxValue, JaxValue]):
-    """Experimental JAX-backed owned sandbox session for vectorized environments.
-
-    The sandbox starts multiple isolated environment instances and exposes them
-    through the same vector client interface as a separately served endpoint.
+    """Experimental: a vector environment in a Docker container of its own, stopped on close, in JAX.
 
     Args:
-        source: A gym id / ``gym://`` / ``hf://`` source built from source, or a
-            prebuilt rlmesh-serving image (``docker://img`` / bare ``img:tag``).
-        num_envs: Number of environment instances to create.
-        vectorization_mode: Vectorization mode requested inside the sandbox.
-        build: Optional :class:`SandboxBuild` -- build-from-source infrastructure;
-            ignored for a prebuilt image.
-        runtime: Optional :class:`SandboxRuntime` -- ``docker run`` settings
-            (``gpus`` / ``devices`` / ``volumes``); prebuilt-image source only.
-        **params: Environment construction params -- the binding forwarded to the
-            factory's ``make`` (validated in the container before construction).
+        source: As for :class:`SandboxEnv`.
+        num_envs: How many lanes.
+        vectorization_mode: ``"sync"`` or ``"async"``; ``None`` lets the container choose.
+        build: A :class:`SandboxBuild`: how to build; ignored for an image.
+        runtime: A :class:`SandboxRuntime`: how to run an image.
+        **params: The arguments of the env's ``make``.
 
     Examples:
         >>> from rlmesh.jax import SandboxVectorEnv
@@ -400,21 +344,16 @@ _robot_bridge: ValueBridge = FrameworkBridge(
 class Robot(_Robot[JaxArray]):
     """A :class:`rlmesh.Robot` whose commands are JAX arrays.
 
-    JAX copies a buffer it cannot share, and its arrays are immutable.
-    ``publish`` takes JAX arrays on any device.
+    ``publish`` takes arrays on any device.
     """
 
     _bridge: ClassVar[ValueBridge] = _robot_bridge
 
 
 class EnvFactory(_EnvFactory, ABC):
-    """JAX-backed :class:`~rlmesh.EnvFactory`: served envs speak JAX arrays.
+    """A :class:`~rlmesh.EnvFactory` whose envs take and give JAX arrays, however they are served.
 
-    The producer-side mirror of :class:`Model` (the author's own class). Subclass
-    and implement ``make`` as for :class:`rlmesh.EnvFactory`; the JAX framework
-    rides this class, so every serve route types the obs/action seam as JAX without
-    a per-entrypoint flag. To serve a plain (already-built) env, hand it to the
-    neutral ``rlmesh.EnvServer(env, framework="jax")`` instead.
+    For an env you already have, use ``rlmesh.EnvServer(env, framework="jax")``.
     """
 
     _bridge: ClassVar[ValueBridge | None] = _jax_bridge
