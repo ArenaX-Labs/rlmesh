@@ -26,9 +26,10 @@ The gate is `mise run release:check`. One of its steps, `test:sandbox:docker --r
 
 The tag push starts the release workflow:
 
-1. The Linux and Windows wheels build on a Linux runner, and the macOS wheels on a macOS runner. Each runner system-tests the artifacts it built.
-2. A publish job checks the assembled matrix of 14 wheels and publishes it to PyPI through trusted publishing, and to crates.io when that is switched on, as [publish order](#publish-order) describes.
-3. It creates the GitHub Release with the curated release notes.
+1. Six jobs build the wheels side by side: one for each Linux and Windows target, on Linux runners, and one for both macOS targets, which also system-tests its arm64 wheels.
+2. A job checks that all 14 wheels are there and uploadable, and system-tests the Linux x86_64 ones.
+3. A publish job waits for that check and for the approval of the `release` environment. It publishes the wheels to PyPI through trusted publishing, and to crates.io when that is switched on, as [publish order](#publish-order) describes.
+4. It creates the GitHub Release with the curated release notes.
 
 Retry failed jobs only, so the successful builders keep their artifacts, as [what 0.2 publishes](#what-02-publishes) explains. Registry pushes skip package versions that already exist. In 0.2 the GitHub Release has no native distribution assets.
 
@@ -125,10 +126,12 @@ Each release gets one unscoped annotated tag, `vX.Y.Z`. The old `rust/v*` and `p
 
 ## Wheels
 
-RLMesh publishes wheels only. Do not build or upload an sdist. Wheel builds depend on the host, and CI runs both halves in parallel. `mise run release:python:wheels` builds the half its host can:
+RLMesh publishes wheels only. Do not build or upload an sdist. Wheel builds depend on the host. `mise run release:python:wheels` builds the half its host can, and CI gives each Linux job one target of it (`mise run release:python:wheels linux-musl-arm`):
 
 - macOS builds the macOS arm64 and x86_64 wheels.
 - Linux builds the Linux and Windows wheels. The Windows wheels cross-build through maturin's embedded cargo-xwin. Like the other Windows cross-builds, they archive and link with the pinned Rust toolchain's `llvm-tools` and `rust-lld` (`tools/dev/xwin-env.sh`). The host supplies only `clang`.
+
+The release jobs compile from source, with no compiler cache. They download their few tools anew and check them against `mise.lock` (`tools/release/install-tools.sh`). The one thing they take from a cache is the unpacked Windows SDK that CI on `main` keeps. `tools/release/windows_sdk.py` compares it with `tools/release/windows-sdk.sha256`, and drops one that differs, so that the build downloads it from Microsoft. After such a warning, build the Windows wheels locally, check that `python tools/release/windows_sdk.py --print` gives the digest that the warning names, and commit it.
 
 `python python/tools/check_python_wheels.py python/dist` checks the ABI and platform tags and the payload. Release validation rejects plain `linux_*` tags, since uploadable Linux wheels use `manylinux` or `musllinux`. The publish job validates license payloads (`tools/release/check_release_artifact_licenses.py`) over the merged wheel matrix and freshly packaged crates before anything uploads.
 
