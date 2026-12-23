@@ -22,9 +22,7 @@ use build::{Builder, DockerBuilder, build_args, checked_envelope, load_args, scr
 use imagetools::{DockerImagetools, Imagetools, existing_manifest};
 use source::{Child, attestation_errors, docker_list_error, resolve_source};
 use table::{write_build_table, write_table};
-use tags::{
-    Existing, TagState, check_tag, create_args, report_tags, same_index, tag_states, target_tags,
-};
+use tags::{Existing, TagState, check_tag, create_args, report_tags, tag_states, target_tags};
 use validate::{
     VariantImage, annotation_dropped, check_variants, index_disagreements, index_package,
 };
@@ -343,7 +341,7 @@ fn manifest_plan(
                 .then(|| tools.create(&create_args(&[target.to_owned()], index, &checked, true)))
                 .and_then(Result::ok)
                 .and_then(|preview| serde_json::from_str::<Value>(&preview).ok());
-            if assembled.is_some_and(|assembled| same_index(raw, &assembled)) {
+            if assembled.is_some_and(|assembled| *raw == assembled) {
                 return Ok(ManifestPlan::Finish(sources));
             }
         }
@@ -711,7 +709,7 @@ fn push_target(
         )
     })?;
     let problem = explicit.and_then(|_| annotation_dropped(&raw)).or_else(|| {
-        (!same_index(&raw, index)).then(|| {
+        (raw != *index).then(|| {
             "an index other than the one assembled (its manifests, annotations or media \
                  type differ)"
                 .to_owned()
