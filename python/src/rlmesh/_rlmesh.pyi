@@ -99,6 +99,7 @@ __all__ = [
     "check_execution_horizon",
     "close_gate",
     "current_workflow_edition",
+    "default_signal",
     "describe_envelope_normalize",
     "described_driver_defaults",
     "dict_space_spec",
@@ -145,6 +146,7 @@ __all__ = [
     "threads_inside",
     "tuple_space_spec",
     "validate_workflow_edition",
+    "wait_for_the_robots",
     "waits_for_poll",
 ]
 
@@ -1138,6 +1140,12 @@ def current_workflow_edition() -> builtins.str:
     participant that declares none runs at the oldest one instead.
     """
 
+def default_signal(signum: builtins.int) -> None:
+    r"""
+    Give `signum` its default action, whatever handles it. Python still runs its handler for one
+    that came before.
+    """
+
 def describe_envelope_normalize(kind: builtins.str, pieces_json: builtins.str, generated_at: typing.Optional[builtins.str] = None) -> builtins.str:
     r"""
     The canonical describe envelope for ``"env"`` or ``"model"``, the same bytes from every
@@ -1326,6 +1334,12 @@ def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...
 def validate_workflow_edition(edition: builtins.str) -> builtins.str:
     r"""
     The edition, trimmed; raises for one this build does not know.
+    """
+
+def wait_for_the_robots(limit_s: builtins.float, stops: builtins.bool) -> None:
+    r"""
+    Wait until every run on a robot that a signal stopped has given it back, `limit_s` at most.
+    `stops` every such run first.
     """
 
 def waits_for_poll() -> builtins.bool:

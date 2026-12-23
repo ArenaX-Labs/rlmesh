@@ -542,27 +542,33 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
 }
 
 pub(crate) fn signal_poll(
-    error: LastPyError,
+    signalled: LastPyError,
     cancel: impl Fn() + Send + Sync + 'static,
 ) -> Arc<dyn Fn() + Send + Sync> {
-    Arc::new(move || {
-        if let Err(err) = crate::client::check_signals() {
-            error.keep_first(err);
-            cancel();
-        }
-    })
+    run_poll(signalled, LastPyError::default(), None, cancel)
 }
 
-/// [`signal_poll`] for a run, which also ends for an exit that it could only keep. A binding's
-/// close would be cut off by it.
+/// Ends a run by what a signal raises, and by an error in `kept` that ends the program: a hook's.
+///
+/// `refuse` raises once a signal is ending the program. That ends the run too: one that began in
+/// that moment did not hear of it.
 pub(crate) fn run_poll(
-    error: LastPyError,
-    cancel: impl Fn() + Clone + Send + Sync + 'static,
+    signalled: LastPyError,
+    kept: LastPyError,
+    refuse: Option<Py<PyAny>>,
+    cancel: impl Fn() + Send + Sync + 'static,
 ) -> Arc<dyn Fn() + Send + Sync> {
-    let look = signal_poll(error.clone(), cancel.clone());
+    let refused = move || {
+        let refuse = refuse.as_ref();
+        refuse.is_some_and(|refuse| crate::gate::attach(|py| refuse.call1(py, (false,)).is_err()))
+    };
     Arc::new(move || {
-        look();
-        if error.ends_program() {
+        let raised = crate::client::check_signals();
+        let ends = raised.is_err() || kept.ends_program() || refused();
+        if let Err(err) = raised {
+            signalled.keep_signalled(err);
+        }
+        if ends {
             cancel();
         }
     })

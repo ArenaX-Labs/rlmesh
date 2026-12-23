@@ -984,7 +984,8 @@ def is_ours(name, is_ours=_exit._is_ours):
     return is_ours(name)
 
 sys.meta_path.insert(0, Slow())
-signal.signal(signal.SIGUSR1, lambda *_: sys.exit(7))
+for name in ("SIGUSR1", "SIGTERM"):
+    signal.signal(getattr(signal, name), lambda *_: sys.exit(7))
 os.register_at_fork(after_in_parent=lambda: [name for name in "a later hook"])
 threading.Thread(target=importlib.import_module, args=("rlmesh.slow",)).start()
 assert began.wait(20)
@@ -1008,7 +1009,11 @@ print("child ended with", os.wait()[1], flush=True)
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
 @pytest.mark.parametrize(
     ("signum", "raised"),
-    [("SIGINT", "KeyboardInterrupt()"), ("SIGUSR1", "SystemExit(7)")],
+    [
+        ("SIGINT", "KeyboardInterrupt()"),
+        ("SIGUSR1", "SystemExit(7)"),
+        ("SIGTERM", "SystemExit(7)"),
+    ],
 )
 def test_a_signal_while_a_fork_waits_for_an_import_is_raised_after_the_fork(
     signum: str, raised: str

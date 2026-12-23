@@ -139,6 +139,19 @@ impl LastPyError {
         }
     }
 
+    /// For what a signal's handler raised: a later one replaces it, unless the first is an exit.
+    pub(crate) fn keep_signalled(&self, err: PyErr) {
+        let first = self.take();
+        let err = crate::gate::attach(|py| match first {
+            Some(first) if first.is_instance_of::<pyo3::exceptions::PySystemExit>(py) => first,
+            first => {
+                err.set_context(py, first);
+                err
+            }
+        });
+        self.put(err, |_, _| true);
+    }
+
     pub(crate) fn ends_program(&self) -> bool {
         self.slot().as_ref().is_some_and(|kept| kept.ends)
     }
@@ -151,9 +164,24 @@ impl LastPyError {
         kept.map(|kept| kept.err.clone_ref(py))
     }
 
+    /// The kept error, else `error`.
     pub(crate) fn take_or(&self, error: rlmesh::Error) -> PyErr {
         self.take()
             .unwrap_or_else(|| crate::types::to_py_err(error))
+    }
+}
+
+/// What comes out of a call: what a signal raised goes before an error that was `kept`, but an exit
+/// before both.
+pub(crate) fn what_ends(
+    py: Python<'_>,
+    signalled: Option<PyErr>,
+    kept: Option<PyErr>,
+) -> Option<PyErr> {
+    let exits = |err: &PyErr| err.is_instance_of::<pyo3::exceptions::PySystemExit>(py);
+    match (signalled, kept) {
+        (Some(raised), Some(kept)) if exits(&kept) && !exits(&raised) => Some(kept),
+        (raised, kept) => raised.or(kept),
     }
 }
 

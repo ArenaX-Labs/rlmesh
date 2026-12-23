@@ -60,20 +60,21 @@ impl PyBinding {
             rlmesh::binding::lock::lend(&self.inner, |binding| {
                 self.last_error.take();
                 let cancel = rlmesh::binding::model::binding_cancellation(binding);
-                let error = self.last_error.clone();
-                let poll = crate::facade::signal_poll(error, move || cancel.cancel());
+                let signalled = LastPyError::default();
+                let poll = crate::facade::signal_poll(signalled.clone(), move || cancel.cancel());
                 let out = rlmesh::binding::model::with_caller_poll(poll, || call(binding));
-                (out, self.last_error.take())
+                (out, signalled.take(), self.last_error.take())
             })
         });
-        let (out, kept) = outcome.ok_or_else(|| {
+        let (out, signalled, kept) = outcome.ok_or_else(|| {
             pyo3::exceptions::PyRuntimeError::new_err("a binding operation is already in progress")
         })?;
-        match (out, kept) {
-            // A Ctrl-C the env took while it closed, which a binding's close outlives.
-            (Ok(_), Some(kept)) if crate::types::ends_program(py, &kept) => Err(kept),
-            (Ok(out), _) => Ok(out),
-            (Err(err), kept) => Err(kept.unwrap_or_else(|| to_py_err(err))),
+        // A Ctrl-C the env took while it closed outlives a binding's close.
+        let kept = kept.filter(|kept| out.is_err() || crate::types::ends_program(py, kept));
+        match (out, crate::model::what_ends(py, signalled, kept)) {
+            (_, Some(raised)) => Err(raised),
+            (Ok(out), None) => Ok(out),
+            (Err(err), None) => Err(to_py_err(err)),
         }
     }
 }
