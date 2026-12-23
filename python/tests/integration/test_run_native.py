@@ -1361,3 +1361,56 @@ def test_a_signal_ends_a_bindings_episode_and_leaves_it_open() -> None:
         (3, False, None),
     ]
     assert result.stop_reason == "enough"
+
+
+_BIG = 2**53 + 1
+_INT64 = gym.spaces.Box(-(2**62), 2**62, (), np.int64)
+_PAIR = gym.spaces.Box(-(2**62), 2**62, (2,), np.int64)
+_MIXED = gym.spaces.Dict(
+    {"n": gym.spaces.Discrete(2**60), "x": gym.spaces.Box(-9, 9, (), np.float32)}
+)
+
+
+@pytest.mark.parametrize(
+    ("space", "given"),
+    [
+        (gym.spaces.Discrete(2**60), _BIG),
+        (gym.spaces.Discrete(2**60), np.int64(_BIG)),
+        (gym.spaces.Discrete(2), True),
+        (_INT64, np.int64(_BIG)),
+        (_PAIR, [_BIG, 3]),
+        (_MIXED, {"n": _BIG, "x": 1}),
+    ],
+    ids=["int", "np.int64", "bool", "Box of shape ()", "list", "Dict"],
+)
+def test_a_hook_replaces_a_value_by_the_very_number_it_returns(
+    space: gym.Space[Any], given: Any
+) -> None:
+    played: list[Any] = []
+
+    class Echo(gym.Env[Any, Any]):
+        observation_space = action_space = space
+
+        def reset(self, **_: Any) -> tuple[Any, dict[str, Any]]:
+            return space.sample(), {}
+
+        def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+            played.append(action)
+            return space.sample(), 0.0, True, False, {}
+
+    class Replaces(rlmesh.RunHooks):
+        def transform_observation(self, observation: Any, **_: Any) -> Any:
+            return given
+
+        def transform_action(self, action: Any, **_: Any) -> Any:
+            return given
+
+        def on_step(self, event: rlmesh.StepEvent) -> None:
+            seen.extend((event.observation, event.action))
+
+    seen: list[Any] = []
+    read: list[Any] = []
+    model = rlmesh.numpy.Model(lambda observation: read.append(observation) or given)
+    model.run(Echo(), episodes=1, hooks=Replaces())
+    for value in (*read, *seen, *played):
+        np.testing.assert_equal(value, given)
