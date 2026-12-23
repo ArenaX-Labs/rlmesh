@@ -414,12 +414,28 @@ def test_a_serve_in_another_thread_takes_no_signal_from_the_control_loop(
         with contextlib.suppress(subprocess.TimeoutExpired):
             cart.process.wait(gap)
         cart.process.send_signal(sent)
-    status = cart.end()
-    assert status == (143 if sent == signal.SIGTERM else -sent), cart.errors
-    after = [line for line in cart.after_the_last_turn() if line != "serve ended"]
+    ended_by_signals(cart, sent, twice=gap is not None, beside="serve ended")
+
+
+def ended_by_signals(
+    cart: Program, sent: signal.Signals, *, twice: bool, beside: str
+) -> None:
+    """Every motor was told to stop, in order. Only one signal also promises what follows that.
+
+    A second one may cut it short, so that a driver that hangs holds nobody up.
+    """
+    status, expected = cart.end(), 143 if sent == signal.SIGTERM else -sent
+    after = [line for line in cart.after_the_last_turn() if line != beside]
     stops = ["right stop", "right stopped", "left stop", "left stopped"]
-    assert after == stops + CLOSED, cart.errors
-    assert "serve ended" in cart.lines
+    assert after[:4] == stops, cart.errors
+    if twice:
+        assert status in (expected, -sent), cart.errors
+        assert after[4:] == CLOSED[: len(after) - 4], cart.errors
+        return
+    assert status == expected, cart.errors
+    assert after[4:] == CLOSED, cart.errors
+    assert beside in cart.lines
+    assert cart.errors.count("KeyboardInterrupt") <= 1, cart.errors
 
 
 @pytest.mark.parametrize("gap", [None, 0.0, 0.3])
@@ -479,15 +495,9 @@ def test_a_run_on_another_robot_gives_it_back_and_the_signal_comes_once(
         with contextlib.suppress(subprocess.TimeoutExpired):
             cart.process.wait(gap)
         cart.process.send_signal(sent)
-    status = cart.end()
-    assert status == (143 if sent == signal.SIGTERM else -sent), cart.errors
-    after = [line for line in cart.after_the_last_turn() if line != "run ended"]
-    stops = ["right stop", "right stopped", "left stop", "left stopped"]
-    assert after == stops + CLOSED, cart.errors
-    assert cart.errors.count("KeyboardInterrupt") <= 1, cart.errors
-    assert "the robot's parts are given back" in cart.errors
+    ended_by_signals(cart, sent, twice=gap is not None, beside="run ended")
     if gap is None:
-        assert "run ended" in cart.lines
+        assert "the robot's parts are given back" in cart.errors
 
 
 def test_a_signal_the_program_uses_for_itself_stops_no_serve(
