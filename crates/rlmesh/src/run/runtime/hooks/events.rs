@@ -3,6 +3,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec};
 
+use crate::run::runtime::spec::EpisodeSummary;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeEnvContext {
     pub env_id: String,
@@ -93,6 +95,25 @@ pub struct EpisodeCompletedEvent {
     /// Per-step means; `None` for an episode that completed before its first step.
     pub predict_ms: Option<f64>,
     pub step_ms: Option<f64>,
+}
+
+impl EpisodeCompletedEvent {
+    pub(crate) fn summary(&self) -> EpisodeSummary {
+        EpisodeSummary {
+            episode_index: self.episode_index,
+            env_index: self.env_index,
+            seed: self.seed,
+            trial_index: self.trial_index,
+            step_count: self.step_count,
+            cumulative_reward: self.cumulative_reward,
+            terminated: self.terminated,
+            truncated: self.truncated,
+            duration_ms: self.duration_ms,
+            success: self.success,
+            predict_ms: self.predict_ms,
+            step_ms: self.step_ms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

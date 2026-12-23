@@ -173,26 +173,7 @@ where
             let env_index = i32::try_from(completed.env_index).unwrap_or(i32::MAX);
             let seed = state.seed_for_episode(&completed.episode_id);
             let trial_index = state.trial_for_episode(&completed.episode_id);
-            if self.spec.max_episodes.is_some() {
-                state.record_episode_summary(crate::run::runtime::spec::EpisodeSummary {
-                    episode_index: record.as_ref().map_or(0, |record| record.index),
-                    env_index,
-                    seed,
-                    trial_index,
-                    step_count: completed.step_count,
-                    cumulative_reward: completed.cumulative_reward,
-                    terminated: completed.terminated,
-                    truncated: completed.truncated,
-                    duration_ms: completed.duration.as_millis() as i64,
-                    success: success_from_info(
-                        &self.spec.driver_defaults.success_info_keys,
-                        completed.final_info.as_ref(),
-                    ),
-                    predict_ms,
-                    step_ms,
-                });
-            }
-            events.push(EpisodeCompletedEvent {
+            let event = EpisodeCompletedEvent {
                 session_id: state.session_id().to_string(),
                 route: context.clone(),
                 episode_id: completed.episode_id.clone(),
@@ -213,7 +194,11 @@ where
                 trial_index,
                 predict_ms,
                 step_ms,
-            });
+            };
+            if self.spec.max_episodes.is_some() {
+                state.record_episode_summary(event.summary());
+            }
+            events.push(event);
         }
         events
     }

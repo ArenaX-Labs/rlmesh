@@ -1466,18 +1466,8 @@ impl RuntimeHooks for HookRelay {
                 .await;
         }
         let result = EpisodeResult {
-            index: event.episode_index - 1,
-            seed: event.seed,
-            steps: event.step_count,
-            reward: event.cumulative_reward,
-            terminated: event.terminated,
-            truncated: event.truncated,
-            success: event.success,
-            duration_s: event.duration_ms as f64 / 1000.0,
-            predict_ms: event.predict_ms,
-            step_ms: event.step_ms,
-            trial: event.trial_index.map(|trial| trial as i64),
             end_reason,
+            ..results::episode_from_summary(&event.summary())
         };
         {
             let mut state = lock(&self.state);
