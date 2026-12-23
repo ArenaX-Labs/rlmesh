@@ -66,7 +66,7 @@ impl PyPredict {
             return Err(self.internal(PyErr::from_value(action.clone())));
         }
         let edge = Some(&self.edge);
-        let action =
+        let (action, _) =
             value_at_edge(py, action, space, ValueBackend::Native, edge).map_err(|err| {
                 from_predict
                     .then(|| self.chunk_misfit(action, space))
