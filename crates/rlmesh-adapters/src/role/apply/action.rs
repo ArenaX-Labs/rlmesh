@@ -3,6 +3,7 @@ use crate::role::apply::geometry::convert_rotation_with;
 use crate::role::apply::state::{apply_affine, map_range};
 use crate::role::plan::{ActionPlan, ActionSegment};
 use rlmesh_protocol::spec::apply::ApplyError;
+use rlmesh_protocol::spec::rotation::proper;
 
 impl ActionPlan {
     /// The env action vector for one model action (`f32`, in model order).
@@ -15,7 +16,19 @@ impl ActionPlan {
                 action.len()
             )));
         }
-        if plan.drops_nonfinite && action.iter().any(|v| !v.is_finite()) {
+        // A rotation with no direction left would convert into no turn at all, which nobody meant.
+        let faint = |s: &ActionSegment| {
+            let turn = action.get(s.start as usize..s.stop as usize);
+            let turn = turn.map(|turn| turn.iter().map(|v| f64::from(*v)).collect::<Vec<_>>());
+            s.fill.is_none()
+                && s.src_encoding
+                    .zip(turn)
+                    .is_some_and(|(from, turn)| proper(&turn, from).is_none())
+        };
+        let lost = |plan: &ActionPlan| {
+            action.iter().any(|v| !v.is_finite()) || plan.segments.iter().any(faint)
+        };
+        if plan.drops_nonfinite && lost(plan) {
             let width = |s: &ActionSegment| match (s.fill, s.dst_encoding) {
                 (Some((width, _)), _) => width,
                 (None, Some(encoding)) => encoding.width(),

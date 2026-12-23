@@ -100,9 +100,9 @@ pub struct Actuator {
     /// see `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
-    /// The SI size of one unit of this command: of the model's raw output before its own
-    /// `scale`, or of what the env's controller takes (0.0174533 for degrees). A per-axis scale
-    /// is not part of it.
+    /// The SI size of one unit of this command (0.0174533 for degrees), on the env's or robot's
+    /// side of this side's own `scale` and `offset`: of what they give, or of what the env's
+    /// controller takes.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

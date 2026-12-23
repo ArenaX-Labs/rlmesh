@@ -127,7 +127,7 @@ The resolver no longer makes a lossy fit between a model's spec and an env's tag
 | Fit                                                                                                             | Allowed by      |
 | --------------------------------------------------------------------------------------------------------------- | --------------- |
 | Both sides declare a gripper `polarity`, and they differ: the value is reversed into the declared range.        | `flip_gripper`  |
-| Both sides declare a delta `unit`, and they differ: the command is rescaled.                                    | `convert_units` |
+| Both sides declare a `unit`, and they differ: the command or the reading is rescaled.                           | `convert_units` |
 | A model state input reads the leading `dim` elements of a wider env state field.                                | `select_state`  |
 | A model camera input is fed from the env's only camera under another role (a wrist input, a third-person view). | `rebind_camera` |
 | A model output no env actuator consumes is discarded.                                                           | `drop_action`   |

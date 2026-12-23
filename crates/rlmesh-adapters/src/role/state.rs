@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::advisory::Advisory;
-use crate::role::action::ModelOutputs;
+use crate::role::action::{ModelOutputs, tidy, twice};
 use crate::role::bind::{
     LeafKey, Projections, Result, check_geometry, check_provenance, err, seek,
 };
@@ -704,11 +704,25 @@ fn check_state_unit(
         (Some(src), Some(dst)) if src != dst && span(src) != 0.0 => span(dst) / span(src),
         _ => 1.0,
     };
-    let delivered = env_unit / (range_gain * component.scale.unwrap_or(1.0)).abs();
+    // The model's own scale comes after its unit, so it is no part of the gain between the two.
+    let delivered = env_unit / range_gain.abs();
     if ((model_unit - delivered) / model_unit).abs() <= 1e-9 {
         return Ok(None);
     }
     let factor = delivered / model_unit;
+    let means = |scale: f64| {
+        format!(
+            "1.0 in SI reads as {} for the model",
+            tidy(scale / model_unit)
+        )
+    };
+    twice(
+        &format!("model input {at}: state role {}", quoted(role)),
+        (component.scale, component.axis_scale.as_deref()),
+        (model_unit, delivered),
+        factor,
+        means,
+    )?;
     projections.apply(
         Projection::ConvertUnits,
         format!(
@@ -719,7 +733,7 @@ fn check_state_unit(
         ErrorCode::ConventionMismatch,
         format!(
             "model input {at}: state role {} reaches the model in units of {delivered} (the \
-             env's unit is {env_unit}, through the range map and scale) but the model reads \
+             env's unit is {env_unit}, through the range map) but the model reads \
              units of {model_unit}",
             quoted(role)
         ),

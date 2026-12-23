@@ -2198,7 +2198,7 @@ struct StatePart {
   std::optional<PartSource> source{};  ///< `Observation`; `Action` is the previous action
   std::vector<Provenance> provenance{};
   std::optional<Polarity> polarity{};
-  double unit = 0;  ///< the SI size of one unit the model reads
+  double unit = 0;  ///< the SI size of one unit, before this part's own scale
   bool optional = false;
   double fill = 0;
   std::optional<uint32_t> index{};
@@ -2306,7 +2306,7 @@ struct Actuator {
   std::optional<std::string> part{};
   std::optional<Reference> reference{};
   std::optional<Polarity> polarity{};
-  double unit = 0;  ///< the SI size of one command unit
+  double unit = 0;  ///< the SI size of one unit, after this side's own scale
   bool binary = false, invert = false, clip = false, optional = false;
   double fill = 0;
   std::optional<double> threshold{}, scale{}, offset{};

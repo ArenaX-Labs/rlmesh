@@ -2,9 +2,10 @@
 //!
 //! Each side declares its own convention and the resolver compares them; a difference is refused
 //! unless the model spec allows the projection that converts it (`flip_gripper`,
-//! `convert_units`). A side that declares nothing is not checked. Both describe a side's raw
-//! value: the model's output before its own `invert` and `scale`, and the env's input at its
-//! declared range.
+//! `convert_units`). A side that declares nothing is not checked. `polarity` describes a side's
+//! raw value: the model's output before its own `invert` and `scale`, and the env's input at its
+//! declared range. `unit` describes the value on the env's side of the model's own `scale` and
+//! `offset`: after them for a command, before them for a reading.
 
 use serde::{Deserialize, Serialize};
 

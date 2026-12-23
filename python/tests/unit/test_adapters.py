@@ -3274,10 +3274,12 @@ def test_a_reading_in_another_unit_is_refused_until_allowed_and_a_silent_one_is_
     for tag, state in [
         (adapt.StateTag(adapt.EEF_POS), centimetres),
         (metres, adapt.State(adapt.EEF_POS, dim=3)),
-        (metres, adapt.State(adapt.EEF_POS, dim=3, unit=0.01, scale=100.0)),
+        (metres, adapt.State(adapt.EEF_POS, dim=3, unit=1.0, scale=100.0)),
     ]:
         scaled = raw * (state.scale or 1.0)
         np.testing.assert_allclose(read(tag, state).transform_obs(obs), scaled)
+    with pytest.raises(adapt.AdapterResolutionError, match="convert twice"):
+        read(metres, dataclasses.replace(centimetres, scale=100.0), ("convert_units",))
     with pytest.raises(ValueError, match="unit must be a positive number"):
         adapt.State(adapt.EEF_POS, unit=-1)
 

@@ -631,12 +631,21 @@ fn check_unit(
         (Some(src), Some(dst)) if !same_range && span(src) != 0.0 => span(dst) / span(src),
         _ => 1.0,
     };
-    let gain = range_gain * model.scale.unwrap_or(1.0).abs() * env.scale.unwrap_or(1.0).abs();
+    // The model's own scale comes before its unit, so it is no part of the gain between the two.
+    let gain = range_gain * env.scale.unwrap_or(1.0).abs();
     let delivered = env_unit * gain;
     if ((model_unit - delivered) / model_unit).abs() <= 1e-9 {
         return Ok(None);
     }
     let factor = model_unit / delivered;
+    let means = |scale: f64| format!("1.0 from the model is {} in SI", tidy(model_unit * scale));
+    twice(
+        &format!("action role {}", quoted(role)),
+        (model.scale, model.axis_scale.as_deref()),
+        (model_unit, delivered),
+        factor,
+        means,
+    )?;
     projections.apply(
         Projection::ConvertUnits,
         format!(
@@ -646,11 +655,49 @@ fn check_unit(
         ErrorCode::ConventionMismatch,
         format!(
             "action role {}: one model unit is {model_unit} but reaches the env as {delivered} \
-             (env unit {env_unit} through the range map and scales)",
+             (env unit {env_unit} through the range map and the env's scale)",
             quoted(role)
         ),
     )?;
     Ok(Some(factor))
+}
+
+/// Refuses a model whose own scale already is the `factor` between its unit and the one `delivered`.
+/// The unit is on the env's side of the scale, so the two together would convert twice, and either
+/// may be the one that was meant. `means` says what the model's values are at a scale.
+pub(super) fn twice(
+    of: &str,
+    (scale, axis_scale): (Option<f64>, Option<&[f64]>),
+    (unit, delivered): (f64, f64),
+    factor: f64,
+    means: impl Fn(f64) -> String,
+) -> Result<()> {
+    let sizes = scale
+        .as_slice()
+        .iter()
+        .chain(axis_scale.unwrap_or_default());
+    let same = |scale: &f64| (scale.abs() / factor.abs() - 1.0).abs() <= 1e-2;
+    if sizes.clone().count() == 0 || !sizes.clone().all(same) {
+        return Ok(());
+    }
+    let (once, both) = (tidy(factor.abs()), tidy(factor * factor));
+    let delivered = tidy(delivered);
+    Err(err(
+        ErrorCode::ConventionMismatch,
+        format!(
+            "{of}: the scale {once} already converts between the unit {unit} and the env's \
+             {delivered}, and the unit is on the env's side of the spec's own scale and offset, so \
+             together they convert twice. If {}, keep the scale and write unit={delivered}. If {}, \
+             write unit={delivered} and scale={both}",
+            means(1.0),
+            means(factor.abs())
+        ),
+    ))
+}
+
+/// `value` to six significant digits.
+pub(super) fn tidy(value: f64) -> f64 {
+    format!("{value:.5e}").parse().unwrap_or(value)
 }
 
 #[cfg(test)]

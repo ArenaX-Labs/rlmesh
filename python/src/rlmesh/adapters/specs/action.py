@@ -99,16 +99,16 @@ class Actuator:
             both sides' ``invert`` and ``scale``, or resolution is refused
             unless the model allows ``"flip_gripper"``, which then reverses the
             command as ``invert`` does. Keyword-only.
-        unit: The SI size of one unit of this command: ``0.05`` for a delta
-            controller whose ``1.0`` moves 5 cm, ``0.0174533`` for joints in
-            degrees, ``1.0`` for metres or radians. A per-axis ``scale`` is not
-            part of it. On a model, the unit of its raw output; on an env, the one
-            its controller takes. When both declare one, a model unit must be
-            the same step through the range map and both scales, or resolution
-            is refused unless the model allows ``"convert_units"``. A robot is
-            refused unless a model states it, and there a per-axis ``scale``
-            of one size, such as ``[57.3, -57.3]``, is refused beside it: give
-            the size once, as ``unit``, and the signs as ``scale``.
+        unit: The SI size of one unit of this command, on the env's or robot's
+            side of this side's own ``scale`` and ``offset``: of what they give.
+            ``1.0`` for metres or radians, ``0.0174533`` for degrees, ``0.05``
+            for a delta controller whose ``1.0`` moves 5 cm. A policy of
+            ``0.25 * action + stand`` radians is ``scale=0.25, offset=stand,
+            unit=1.0``. When both sides declare one and they differ through the
+            range map, resolution is refused unless the model allows
+            ``"convert_units"``. A ``scale`` that already is that conversion is
+            refused beside the unit, since the two would convert twice. A robot
+            is refused unless a model states it.
             Keyword-only.
 
     ``scale``, ``offset``, ``invert``, and ``threshold`` declare a side's actuator

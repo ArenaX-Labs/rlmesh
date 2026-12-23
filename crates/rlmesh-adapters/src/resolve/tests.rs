@@ -1488,19 +1488,29 @@ mod convention {
             "{}",
             refused.message
         );
+        let scaled = |model: &str, allow: &str| {
+            resolve_pair("", r#", "unit": 0.05"#, "", "", model, "", allow)
+        };
+        for own in [r#""scale": 20.0"#, r#""axis_scale": [20.0, 20.0, 20.0]"#] {
+            let adapter = scaled(&format!(r#", "unit": 0.05, {own}"#), "").expect("agrees");
+            assert!(adapter.projections().is_empty());
+            assert_eq!(act(&adapter, &[0.25, 0.0, 0.0, 0.0])[0], 5.0);
+            // Twice the conversion: refused, whatever the spec allows.
+            for allow in ["", r#", "allow": ["convert_units"]"#] {
+                let twice = scaled(&format!(r#", "unit": 1.0, {own}"#), allow).expect_err("twice");
+                assert_eq!(twice.code, ErrorCode::ConventionMismatch);
+                for said in ["convert twice", "unit=0.05.", "unit=0.05 and scale=400"] {
+                    assert!(twice.message.contains(said), "{said}: {}", twice.message);
+                }
+            }
+        }
+        // The unit is that of the scaled value: half of 1.0 m is 10 of the env's steps of 5 cm.
+        let half = r#", "unit": 1.0, "scale": 0.5, "offset": 0.1"#;
+        let adapter = scaled(half, r#", "allow": ["convert_units"]"#).expect("allowed");
+        let moved = act(&adapter, &[1.0, 0.0, 0.0, 0.0]);
         assert!(
-            resolve_pair(
-                "",
-                r#", "unit": 0.05"#,
-                "",
-                "",
-                r#", "unit": 1.0, "scale": 20.0"#,
-                "",
-                ""
-            )
-            .expect("agrees")
-            .projections()
-            .is_empty()
+            (moved[0] - 12.0).abs() < 1e-5 && (moved[1] - 2.0).abs() < 1e-5,
+            "{moved:?}"
         );
         let adapter = resolve_pair(
             "",

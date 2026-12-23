@@ -440,17 +440,17 @@ fn a_unit_mismatch_is_the_factor_that_rescales_it() {
         ),
         (
             "both scales, by magnitude",
-            side(Some(0.06), None, Some(-2.0)),
-            side(Some(0.01), None, Some(3.0)),
+            side(Some(0.06), None, Some(-5.0)),
+            side(Some(0.01), None, Some(-3.0)),
             false,
-            None,
+            Some(2.0),
         ),
         (
             "the model's scale alone",
             side(Some(0.06), None, Some(2.0)),
             side(Some(0.01), None, None),
             false,
-            Some(3.0),
+            Some(6.0),
         ),
         (
             "the env's scale alone",

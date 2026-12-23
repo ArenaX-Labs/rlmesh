@@ -425,13 +425,15 @@ class State:
             ``scale``. An env reading of the other one is refused unless the
             spec allows ``"flip_gripper"``. Keyword-only and omitted from the
             wire when unset.
-        unit: The SI size of one unit of the value the checkpoint reads, after
-            this part's own ``scale``: ``0.0174533`` for a model that reads
-            degrees, ``1.0`` for one that reads radians or metres. A per-axis
-            ``scale`` is not part of it. An env that declares another unit is
-            refused unless the spec allows ``"convert_units"``, and a robot is
-            refused unless this is stated. Keyword-only and omitted from the
-            wire when unset.
+        unit: The SI size of one unit of this reading, on the env's or robot's
+            side of this part's own ``scale`` and ``offset``: of what they take.
+            ``1.0`` for a model that scales radians or metres, ``0.0174533`` for
+            one that takes degrees. A model that reads ``0.05 * velocity`` in
+            rad/s is ``scale=0.05, unit=1.0``. An env that declares another unit
+            is refused unless the spec allows ``"convert_units"``, a ``scale``
+            that already is the conversion is refused beside the unit, and a
+            robot is refused unless this is stated. Keyword-only and omitted
+            from the wire when unset.
         pad_to: Zero-pad the resulting vector to this length. Padding is the
             last step: every part is converted, ranged and scaled, the parts are
             concatenated in order, and only then is the result padded.

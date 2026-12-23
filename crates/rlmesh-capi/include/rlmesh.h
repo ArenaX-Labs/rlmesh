@@ -1345,7 +1345,7 @@ typedef struct RLMeshStatePart {
   RLMeshPartSource source;        /* OBSERVATION; ACTION is the previous action */
   RLMeshProvenance provenance[4]; /* a list */
   RLMeshPolarity polarity;
-  double unit; /* the SI size of one unit the model reads */
+  double unit; /* the SI size of one unit, before this part's own scale */
   bool optional;
   double fill;
   const uint32_t* index;
@@ -1397,7 +1397,7 @@ typedef struct RLMeshActuator {
   const char* part;
   RLMeshReference reference;
   RLMeshPolarity polarity;
-  double unit; /* the SI size of one command unit */
+  double unit; /* the SI size of one unit, after this side's own scale */
   bool binary;
   bool invert;
   bool clip;

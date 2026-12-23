@@ -107,9 +107,9 @@ pub struct ConcatPart {
     /// `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<crate::spec::Polarity>,
-    /// The SI size of one unit of the value the checkpoint reads, after this part's own `scale`
-    /// (0.0174533 for degrees); a per-axis scale is not part of it. An env that declares another
-    /// one is refused unless the spec allows `convert_units`.
+    /// The SI size of one unit of this reading (0.0174533 for degrees), on the env's or robot's
+    /// side of this part's own `scale` and `offset`: of what they take. An env that declares
+    /// another one is refused unless the spec allows `convert_units`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<f64>,
     /// Unrecognized additive fields, retained for round-trip and surfaced to the
