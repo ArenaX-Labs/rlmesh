@@ -56,6 +56,7 @@ def test_root_namespace_is_small() -> None:
         "StopRun",
         "TelemetryRow",
         "Tensor",
+        "UnsafeError",
         "Variant",
         "Vector",
         "View",
