@@ -183,7 +183,12 @@ pub(crate) fn decode_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
         return Ok(Value::Bytes(bytes.as_bytes().to_vec()));
     }
     if value.cast::<PyBool>().is_ok() {
-        return Ok(Value::Number(f64::from(value.extract::<bool>()?)));
+        return Ok(Value::Bool(value.extract()?));
+    }
+    if value.cast::<PyInt>().is_ok()
+        && let Ok(number) = value.extract()
+    {
+        return Ok(Value::Int(number));
     }
     if value.cast::<PyInt>().is_ok() || value.cast::<PyFloat>().is_ok() {
         return Ok(Value::Number(value.extract()?));
