@@ -59,7 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
   - A stepped run or a `RemoteEnv` pointed at a robot's address raises `ValueError` at once and says to use the wall clock.
 
 - **For a `Tuple` action space, a tuple is the parts and a list is the actions.** This holds for `predict` on a vector env, `predict_chunk`, `predict_batch` and `predict_chunk_batch`, in every framework and in `rlmesh.Model`, and for a `Tuple` in a `Tuple` or a `Dict` as well:
-  - A tuple is the parts, each one batched: `(arms, grips)`, or `tuple(zip(*actions))`.
+  - A tuple is the parts, each one batched: `(arms, grips)`. `tuple(zip(*actions))` gives that when no part is itself a `Tuple` or a `Dict`.
   - A list of tuples is one action for each lane or step: `list(actions)`.
   - Anything else is refused at the first call, by an error that names both forms.
 

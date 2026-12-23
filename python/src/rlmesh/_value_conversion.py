@@ -218,9 +218,9 @@ def holds_lanes(
             for item in value
         ):
             raise ValueError(
-                f"for a Tuple space of {parts} parts return a tuple of the parts, each batched, as "
-                "tuple(zip(*actions)) is, or a list of one tuple for each lane or step, as "
-                f"list(actions) is; got a {type(value).__name__} of {size} items that is neither"
+                f"for a Tuple space of {parts} parts return a tuple of the parts, each batched, or a "
+                "list of one tuple for each lane or step, as list(actions) is; got a "
+                f"{type(value).__name__} of {size} items that is neither"
             )
     if size != n:
         raise ValueError(
