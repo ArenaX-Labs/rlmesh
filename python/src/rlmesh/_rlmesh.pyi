@@ -1306,9 +1306,10 @@ def taken_signal() -> typing.Optional[builtins.int]:
 
 def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
 
-def threads_inside() -> builtins.list[builtins.int]:
+def threads_inside(arriving: builtins.bool = ...) -> builtins.list[builtins.int]:
     r"""
-    The other threads that run Python code called from this extension, by `threading.get_ident()`.
+    The other threads that run Python code called from this extension, by `threading.get_ident()`,
+    or only those that still wait for Python's lock to get there.
     """
 
 def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...

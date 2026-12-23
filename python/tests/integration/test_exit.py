@@ -363,6 +363,59 @@ def test_a_forked_child_does_not_wait_for_its_parents_threads() -> None:
     assert ended.stdout == "True\n", ended.stderr
 
 
+def test_no_thread_comes_to_python_for_the_first_time_while_it_shuts_down() -> None:
+    env = """
+        class Never(Env):
+            def step(self, action):
+                print("in a step", flush=True)
+                time.sleep(1000)
+        server = rlmesh.EnvServer(Never(), ":0/env")
+        server.start()
+        print(server.address, flush=True)
+        server.wait()
+    """
+    ended = _ends(
+        """
+        import subprocess
+        other = subprocess.Popen(
+            [sys.executable, "-c", sys.argv[1]], stdout=subprocess.PIPE, text=True
+        )
+        class Ends(Lingers):
+            def flush(self):
+                if sys.is_finalizing():
+                    # The run hears of it on a thread that Python has not seen yet.
+                    other.kill()
+                super().flush()
+        sys.stdout = Ends(sys.stdout)
+        class Told(Model):
+            def on_episode_end(self, *_):
+                os.write(1, b"told in a Python that shuts down\\n")
+        run(Told(), other.stdout.readline().strip())
+        assert other.stdout.readline() == "in a step\\n"
+        """,
+        PRELUDE + textwrap.dedent(env),
+    )
+    assert (ended.returncode, ended.stdout) == (0, ""), ended.stderr
+
+
+def test_the_exit_lets_a_thread_that_waits_for_pythons_lock_arrive() -> None:
+    ended = _ends(
+        """
+        server = rlmesh.EnvServer(Env(), ":0/env")
+        server.start()
+        run(env=server.address)
+        # From one `sleep` to the next nobody else gets the lock.
+        sys.setswitchinterval(1000)
+        while not native.threads_inside(arriving=True):
+            time.sleep(0)
+        sys.setswitchinterval(0.005)
+        arrived = _exit._leave_python(native, _exit._LIMIT_S)
+        print(arrived, native.threads_inside(arriving=True), flush=True)
+        """
+    )
+    assert (ended.returncode, ended.stdout) == (0, "True []\n"), ended.stderr
+
+
 def test_a_step_that_uses_rlmesh_itself_finishes() -> None:
     ended = _ends(
         """
