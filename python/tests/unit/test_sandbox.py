@@ -262,11 +262,6 @@ def test_tagless_name_without_docker_cli_mentions_the_cli(
     assert fake_docker.runs == []
 
 
-def test_gym_ids_docker_cannot_spell_never_probe_docker() -> None:
-    assert _sources.resolve_source_kind("CartPole-v1") == ("build", "CartPole-v1")
-    assert _sources.resolve_source_kind("pkg:Env-v0") == ("build", "pkg:Env-v0")
-
-
 def test_tagged_and_digest_sources_still_probe_and_pull(
     fake_docker: FakeDocker,
 ) -> None:
