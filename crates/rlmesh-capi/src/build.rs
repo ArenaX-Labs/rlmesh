@@ -4,6 +4,7 @@ use std::ffi::{CString, c_char, c_void};
 use std::sync::LazyLock;
 
 use crate::abi::status::{CapiError, RLMeshStatus, callback_message, guard, guard_value};
+use crate::user_data::UserData;
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,20 +175,7 @@ type WarningHandlerFn =
 
 struct CHandler {
     handler: WarningHandlerFn,
-    user_data: *mut c_void,
-    free_user_data: Option<unsafe extern "C" fn(*mut c_void)>,
-}
-
-// SAFETY: the handler contract requires the handler and its `user_data` to be thread-safe.
-unsafe impl Send for CHandler {}
-unsafe impl Sync for CHandler {}
-
-impl Drop for CHandler {
-    fn drop(&mut self) {
-        if let Some(free) = self.free_user_data {
-            unsafe { free(self.user_data) };
-        }
-    }
+    user_data: UserData,
 }
 
 impl CHandler {
@@ -196,7 +184,7 @@ impl CHandler {
         let category = RLMeshWarningCategory::of(warning.category) as i32;
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status = guard_value(-1, || unsafe {
-            (self.handler)(self.user_data, category, message.as_ptr())
+            (self.handler)(self.user_data.ptr(), category, message.as_ptr())
         });
         if status == 0 {
             return Ok(());
@@ -234,8 +222,7 @@ pub unsafe extern "C" fn rlmesh_set_warning_handler(
         };
         let installed = CHandler {
             handler,
-            user_data,
-            free_user_data,
+            user_data: UserData::new(user_data, free_user_data),
         };
         rlmesh::set_warning_handler(Some(Box::new(move |warning: &rlmesh::Warning| {
             installed.call(warning)

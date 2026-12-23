@@ -7,6 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use crate::border::Out;
+use crate::user_data::UserData;
 use crate::value::dtype::static_str;
 use rlmesh::{ErrorClass, ErrorCode, ModelErrorCode};
 
@@ -204,20 +205,9 @@ fn model_code_from_wire(value: c_int) -> Option<ModelErrorCode> {
     })
 }
 
-// The pointer is owned by the slot. Its deleter may run on any thread.
 struct OpaquePayload {
-    pointer: *mut c_void,
-    free: Option<unsafe extern "C" fn(*mut c_void)>,
+    data: UserData,
     tag: usize,
-}
-// SAFETY: the host promises that payload destruction is thread-safe.
-unsafe impl Send for OpaquePayload {}
-impl Drop for OpaquePayload {
-    fn drop(&mut self) {
-        if let Some(free) = self.free {
-            unsafe { free(self.pointer) };
-        }
-    }
 }
 type HostPayload = Arc<Mutex<Option<OpaquePayload>>>;
 thread_local! {
@@ -284,8 +274,7 @@ pub extern "C" fn rlmesh_ext_callback_set_tagged_error_payload(
 ) {
     let previous = CALLBACK_PAYLOAD.with(|slot| {
         slot.replace(Some(Arc::new(Mutex::new(Some(OpaquePayload {
-            pointer,
-            free,
+            data: UserData::new(pointer, free),
             tag: tag as usize,
         })))))
     });
@@ -312,11 +301,11 @@ pub unsafe extern "C" fn rlmesh_ext_last_error_take_payload_owned(
         out.clear()?;
         free.write(None)?;
         tag.write(std::ptr::null())?;
-        if let Some(mut owned) = take_last_payload() {
-            out.write(owned.pointer)?;
-            // C owns the payload with its deleter, so dropping `owned` must not free it.
-            free.write(owned.free.take())?;
-            tag.write(owned.tag as *const c_void)?;
+        if let Some(payload) = take_last_payload() {
+            let (pointer, deleter) = payload.data.into_parts();
+            out.write(pointer)?;
+            free.write(deleter)?;
+            tag.write(payload.tag as *const c_void)?;
         }
         Ok(())
     })

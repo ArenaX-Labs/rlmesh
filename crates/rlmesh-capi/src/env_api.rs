@@ -6,6 +6,7 @@ use crate::abi::{
 use crate::border::{Handle, Out};
 use crate::ffi::{self, callback_result};
 use crate::space_handle::RLMeshSpace;
+use crate::user_data::{Free, UserData};
 use crate::value::handle::RLMeshValue;
 use rlmesh::spaces::Space;
 use rlmesh::{Env, Error, InfoDict, Metadata, Value, VectorEnv, VectorSeed};
@@ -51,7 +52,6 @@ type VectorStep = unsafe extern "C" fn(
 type Plan = unsafe extern "C" fn(*mut c_void, *const *const RLMeshValue, usize) -> i32;
 type Render = unsafe extern "C" fn(*mut c_void, *mut *mut RLMeshValue) -> i32;
 type Close = unsafe extern "C" fn(*mut c_void) -> i32;
-type Free = unsafe extern "C" fn(*mut c_void);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshEnvVtable {
@@ -127,20 +127,6 @@ unsafe fn attributes(
         id: unsafe { ffi::text(id) }?,
     })
 }
-struct UserData {
-    ptr: *mut c_void,
-    free: Option<Free>,
-}
-// SAFETY: constructors require that callback state may move between threads;
-// a handle's mutex and exclusive lease serialize every callback.
-unsafe impl Send for UserData {}
-impl Drop for UserData {
-    fn drop(&mut self) {
-        if let Some(f) = self.free {
-            unsafe { f(self.ptr) };
-        }
-    }
-}
 pub(crate) struct CEnv {
     vt: RLMeshEnvVtable,
     ud: UserData,
@@ -190,7 +176,7 @@ fn render(ud: &UserData, slot: Option<Render>, closed: bool) -> rlmesh::Result<O
     };
     let mut out = std::ptr::null_mut();
     let _callback_frame = crate::abi::status::CallbackFrame::enter();
-    let status = unsafe { f(ud.ptr, &mut out) };
+    let status = unsafe { f(ud.ptr(), &mut out) };
     let value = unsafe { ffi::take(out) };
     callback_result("env", status)?;
     Ok(value)
@@ -201,7 +187,7 @@ fn close(ud: &UserData, slot: Option<Close>, closed: &mut bool) -> rlmesh::Resul
     }
     if let Some(f) = slot {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        callback_result("env", unsafe { f(ud.ptr) })?;
+        callback_result("env", unsafe { f(ud.ptr()) })?;
     }
     Ok(())
 }
@@ -242,7 +228,7 @@ impl Env for CEnv {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status = unsafe {
             self.vt.reset.expect("validated reset")(
-                self.ud.ptr,
+                self.ud.ptr(),
                 seed.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
                 options
                     .as_ref()
@@ -264,7 +250,7 @@ impl Env for CEnv {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status = unsafe {
             self.vt.step.expect("validated step")(
-                self.ud.ptr,
+                self.ud.ptr(),
                 action.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
                 &mut obs,
                 &mut reward,
@@ -285,7 +271,7 @@ impl Env for CEnv {
         let actions: Vec<_> = actions.iter().map(std::ptr::from_ref).collect();
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         callback_result("env", unsafe {
-            f(self.ud.ptr, actions.as_ptr(), actions.len())
+            f(self.ud.ptr(), actions.as_ptr(), actions.len())
         })
     }
     attrs!();
@@ -315,7 +301,7 @@ impl VectorEnv for CVectorEnv {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status = unsafe {
             self.vt.reset.expect("validated reset")(
-                self.ud.ptr,
+                self.ud.ptr(),
                 seed.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
                 seed.as_ref().map_or(0, Vec::len),
                 options
@@ -342,7 +328,7 @@ impl VectorEnv for CVectorEnv {
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
         let status = unsafe {
             self.vt.step.expect("validated step")(
-                self.ud.ptr,
+                self.ud.ptr(),
                 &actions,
                 &mut obs,
                 rewards.as_mut_ptr(),
@@ -385,10 +371,7 @@ pub unsafe extern "C" fn rlmesh_env_new(
         let value = RLMeshEnv {
             inner: Arc::new(Mutex::new(Box::new(CEnv {
                 vt,
-                ud: UserData {
-                    ptr: user_data,
-                    free: vt.free_user_data,
-                },
+                ud: UserData::new(user_data, vt.free_user_data),
                 attrs,
                 closed: false,
             }))),
@@ -428,10 +411,7 @@ pub unsafe extern "C" fn rlmesh_vector_env_new(
         let value = RLMeshVectorEnv {
             inner: Arc::new(Mutex::new(Box::new(CVectorEnv {
                 vt,
-                ud: UserData {
-                    ptr: user_data,
-                    free: vt.free_user_data,
-                },
+                ud: UserData::new(user_data, vt.free_user_data),
                 attrs,
                 num_envs: a.num_envs,
                 closed: false,

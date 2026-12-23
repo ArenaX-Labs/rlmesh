@@ -1,29 +1,14 @@
 #![allow(unsafe_code)]
 use super::*;
+use crate::user_data::{Free, UserData};
 use a::AdapterBase;
-use std::sync::atomic::{AtomicBool, Ordering};
 type TransformFn =
     unsafe extern "C" fn(*mut c_void, *const RLMeshValue, *mut *mut RLMeshValue) -> i32;
-type Free = unsafe extern "C" fn(*mut c_void);
-struct Owner {
-    user: usize,
-    free: Option<Free>,
-    owned: AtomicBool,
-}
-impl Drop for Owner {
-    fn drop(&mut self) {
-        if self.owned.load(Ordering::Acquire)
-            && let Some(f) = self.free
-        {
-            unsafe { f(self.user as *mut c_void) }
-        }
-    }
-}
-fn value_call(f: TransformFn, user: usize, input: Value) -> rlmesh::Result<Value> {
+fn value_call(f: TransformFn, user: &UserData, input: Value) -> rlmesh::Result<Value> {
     let input = RLMeshValue::new(input);
     let mut out = std::ptr::null_mut();
     let _callback_frame = crate::abi::status::CallbackFrame::enter();
-    let status = unsafe { f(user as *mut c_void, &input, &mut out) };
+    let status = unsafe { f(user.ptr(), &input, &mut out) };
     let value = unsafe { ffi::take(out) };
     if status != 0 {
         return Err(ffi::callback_error("context", status));
@@ -40,16 +25,12 @@ pub unsafe extern "C" fn rlmesh_obs_transform_new(
     guard(|| {
         out.clear()?;
         let f = f.ok_or_else(|| CapiError::type_error("transform function is required"))?;
-        let owner = Arc::new(Owner {
-            user: user as usize,
-            free,
-            owned: AtomicBool::new(false),
-        });
+        let owner = Arc::new(UserData::lent(user, free));
         let captured = Arc::clone(&owner);
         let value =
-            a::ObsTransform::from(move |input: &Value| value_call(f, captured.user, input.clone()));
+            a::ObsTransform::from(move |input: &Value| value_call(f, &captured, input.clone()));
         out.give(RLMeshObsTransform(value))?;
-        owner.owned.store(true, Ordering::Release);
+        owner.own();
         Ok(())
     })
 }

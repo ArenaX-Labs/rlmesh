@@ -8,6 +8,7 @@ use crate::cancel::RLMeshExtCancelToken;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, RLMeshEnv, RLMeshVectorEnv};
 use crate::env_server::RLMeshEnvTags;
 use crate::ffi::{self, callback_result};
+use crate::user_data::UserData;
 use crate::value::handle::{RLMeshValue, value_ref};
 use crate::variant::RLMeshVariantSink;
 use rlmesh::{EnvFactory, EnvFactoryExt, Error, MadeEnv, Metadata, TagParam, Value, Variant};
@@ -79,26 +80,12 @@ pub struct RLMeshExtEnvFactoryServeOptions {
 type GateCollection = Arc<Mutex<Vec<MadeGate>>>;
 struct Data {
     vt: RLMeshEnvFactoryVtable,
-    ud: *mut c_void,
-    owned: AtomicBool,
+    ud: UserData,
     tags: Option<rlmesh::adapters::EnvTags>,
     params: Vec<TagParam>,
     reset_options: Vec<String>,
     edition: Option<String>,
     serve_gates: Mutex<Option<GateCollection>>,
-}
-// SAFETY: callback state is allowed to move between threads. Exclusive factory
-// admission serializes every hook; attribute reads access only immutable copies.
-unsafe impl Send for Data {}
-unsafe impl Sync for Data {}
-impl Drop for Data {
-    fn drop(&mut self) {
-        if self.owned.load(Ordering::Acquire)
-            && let Some(f) = self.vt.free_user_data
-        {
-            unsafe { f(self.ud) };
-        }
-    }
 }
 pub struct RLMeshEnvFactory {
     data: Arc<Data>,
@@ -196,7 +183,7 @@ impl EnvFactory for Factory {
         let params = RLMeshValue::new(Value::Dict(params.clone()));
         let mut out = std::ptr::null_mut();
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status = unsafe { callback(data.ud, &params, &mut out) };
+        let status = unsafe { callback(data.ud.ptr(), &params, &mut out) };
         let error = (status != 0).then(|| ffi::callback_error("env", status));
         let tags = if out.is_null() {
             None
@@ -215,14 +202,14 @@ impl EnvFactory for Factory {
         };
         let mut sink = RLMeshVariantSink(Vec::new());
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        callback_result("env", unsafe { callback(data.ud, &mut sink) })?;
+        callback_result("env", unsafe { callback(data.ud.ptr(), &mut sink) })?;
         Ok(Some(sink.0))
     }
     fn prepare(&mut self) -> rlmesh::Result<()> {
         let d = current();
         if let Some(f) = d.vt.prepare {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            callback_result("env", unsafe { f(d.ud) })?;
+            callback_result("env", unsafe { f(d.ud.ptr()) })?;
         }
         Ok(())
     }
@@ -230,7 +217,7 @@ impl EnvFactory for Factory {
         let d = current();
         if let Some(f) = d.vt.close {
             let _callback_frame = crate::abi::status::CallbackFrame::enter();
-            callback_result("env", unsafe { f(d.ud) })?;
+            callback_result("env", unsafe { f(d.ud.ptr()) })?;
         }
         Ok(())
     }
@@ -239,8 +226,9 @@ impl EnvFactory for Factory {
         let kwargs = RLMeshValue::new(Value::Dict(kwargs.clone()));
         let (mut env, mut vector) = (std::ptr::null_mut(), std::ptr::null_mut());
         let _callback_frame = crate::abi::status::CallbackFrame::enter();
-        let status =
-            unsafe { d.vt.make.expect("validated make")(d.ud, &kwargs, &mut env, &mut vector) };
+        let status = unsafe {
+            d.vt.make.expect("validated make")(d.ud.ptr(), &kwargs, &mut env, &mut vector)
+        };
         let error = (status != 0).then(|| ffi::callback_error("env", status));
         let env = if env.is_null() {
             None
@@ -358,8 +346,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
         }
         let data = Arc::new(Data {
             vt,
-            ud,
-            owned: AtomicBool::new(false),
+            ud: UserData::lent(ud, vt.free_user_data),
             tags,
             params,
             reset_options: resets,
@@ -368,7 +355,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_new(
         });
         let _scope = Scope::new(Arc::clone(&data));
         rlmesh::binding::env_factory_check::<Factory>()?;
-        data.owned.store(true, Ordering::Release);
+        data.ud.own();
         out.give(RLMeshEnvFactory {
             data,
             busy: Arc::new(AtomicBool::new(false)),
