@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any, ClassVar, Generic, Literal, TypeVar, cast
 
 from .._value_conversion import ValueBridge
-from ..spaces import Space, space_from_spec
+from ..spaces import Space, space_from_spec, to_gymnasium_space
 from ..specs import EnvContract, SpaceSpec
 from ..types import Metadata
 from . import _gym
 from ._endpoint import check_address, normalize_connect_address, redact_address
-from ._metadata import EMPTY_METADATA
 
 _GYM_SPEC_KEY = "rlmesh.gym.spec"
 _UNASSIGNED: Any = object()
@@ -100,7 +100,7 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         """The env's metadata."""
         metadata = self._env_contract.metadata
         if metadata is None:
-            return self._adapt_metadata(EMPTY_METADATA)
+            return self._adapt_metadata(MappingProxyType({}))
         metadata = {k: v for k, v in metadata.items() if k != _GYM_SPEC_KEY}
         return self._adapt_metadata(cast("Mapping[str, object]", metadata))
 
@@ -169,11 +169,11 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
     def _load_observation_space(self) -> Space[ValueT]:
         spec = self._space_spec("observation")
         if self._gym_active:
-            return cast("Space[ValueT]", _gym.gym_space(spec))
+            return cast("Space[ValueT]", to_gymnasium_space(spec))
         return cast("Space[ValueT]", space_from_spec(spec, bridge=self._bridge))
 
     def _load_action_space(self) -> Space[ActionT]:
         spec = self._space_spec("action")
         if self._gym_active:
-            return cast("Space[ActionT]", _gym.gym_space(spec))
+            return cast("Space[ActionT]", to_gymnasium_space(spec))
         return cast("Space[ActionT]", space_from_spec(spec, bridge=self._bridge))
