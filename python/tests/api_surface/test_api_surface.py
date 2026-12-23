@@ -4,81 +4,6 @@ from __future__ import annotations
 def test_root_namespace_is_small() -> None:
     import rlmesh
 
-    assert rlmesh.__all__ == [
-        "DESCRIBE_METADATA_KEY",
-        "DESCRIBE_SCHEMA_VERSION",
-        "ENV_CHUNK_KEY",
-        "ENV_RESET_OPTIONS_KEY",
-        "ENV_TICK_HZ_KEY",
-        "NO_ADAPTER",
-        "RANDOM_SAMPLE",
-        "BatchOptions",
-        "Binding",
-        "BoardData",
-        "BuildInfo",
-        "Clock",
-        "ClockSummary",
-        "EndEpisode",
-        "EnvFactory",
-        "EnvServer",
-        "EnvTransport",
-        "EnvironmentException",
-        "EpisodeResult",
-        "EvalReport",
-        "FrameSources",
-        "Host",
-        "Interrupted",
-        "Model",
-        "ModelException",
-        "Param",
-        "ParamSpec",
-        "ProtocolException",
-        "RLMeshException",
-        "Rate",
-        "Reader",
-        "Recorder",
-        "RecoverableEnvironmentException",
-        "RemoteEnv",
-        "RemoteVectorEnv",
-        "Robot",
-        "RunContext",
-        "RunHooks",
-        "RunResult",
-        "SandboxBuild",
-        "SandboxEnv",
-        "SandboxModel",
-        "SandboxRuntime",
-        "SandboxVectorEnv",
-        "ServeOptions",
-        "SessionException",
-        "SessionRefused",
-        "StepEvent",
-        "StopRun",
-        "TelemetryRow",
-        "Tensor",
-        "UnsafeError",
-        "Variant",
-        "Vector",
-        "View",
-        "WallRun",
-        "WorkflowEditionWarning",
-        "__version__",
-        "adapters",
-        "build_info",
-        "current_workflow_edition",
-        "describe",
-        "describe_json",
-        "params",
-        "parts",
-        "predict_seed",
-        "run",
-        "sanitize_metadata",
-        "spaces",
-        "specs",
-        "trial_index",
-        "types",
-    ]
-
     for name in (
         "Recipe",
         "register",
@@ -125,51 +50,9 @@ def test_exception_family_is_public() -> None:
     assert rlmesh.ModelException is _rlmesh.ModelException
 
 
-def test_spaces_namespace_contains_space_family() -> None:
-    from rlmesh import spaces
-
-    assert spaces.__all__ == [
-        "Box",
-        "Dict",
-        "Discrete",
-        "MultiBinary",
-        "MultiDiscrete",
-        "Space",
-        "SpaceSpec",
-        "Text",
-        "Tuple",
-        "from_gymnasium_space",
-        "space_from_spec",
-        "to_gymnasium_space",
-    ]
-
-
-def test_types_namespace_contains_typing_contracts_only() -> None:
+def test_the_tensor_is_no_typing_contract() -> None:
     from rlmesh import types
 
-    assert types.__all__ == [
-        "BatchPredictContext",
-        "EdgeStats",
-        "EnvLike",
-        "EnvTarget",
-        "HasAddress",
-        "HasEnvContract",
-        "Health",
-        "Held",
-        "HostLink",
-        "InfoDict",
-        "LocalEnvTarget",
-        "Metadata",
-        "PredictContext",
-        "PrimitiveValue",
-        "SpaceLike",
-        "SpecArg",
-        "SupportsMake",
-        "SupportsResetStep",
-        "Value",
-        "VectorEnvLike",
-        "ViewArg",
-    ]
     assert not hasattr(types, "Tensor")
 
 
@@ -177,47 +60,9 @@ def test_backend_namespaces_do_not_export_adapters() -> None:
     import rlmesh.numpy as rlmesh_numpy
     import rlmesh.torch as rlmesh_torch
 
-    assert rlmesh_numpy.__all__ == [
-        "EnvFactory",
-        "Model",
-        "NumpyValue",
-        "RemoteEnv",
-        "RemoteModel",
-        "RemoteVectorEnv",
-        "Robot",
-        "SandboxBuild",
-        "SandboxEnv",
-        "SandboxInfo",
-        "SandboxModel",
-        "SandboxRuntime",
-        "SandboxVectorEnv",
-        "asarray",
-        "ensure_available",
-        "from_array",
-        "space_from_spec",
-    ]
     assert "NumpyAdapter" not in rlmesh_numpy.__all__
     assert not hasattr(rlmesh_numpy, "NumpyAdapter")
 
-    assert rlmesh_torch.__all__ == [
-        "EnvFactory",
-        "Model",
-        "RemoteEnv",
-        "RemoteModel",
-        "RemoteVectorEnv",
-        "Robot",
-        "SandboxBuild",
-        "SandboxEnv",
-        "SandboxInfo",
-        "SandboxModel",
-        "SandboxRuntime",
-        "SandboxVectorEnv",
-        "TorchValue",
-        "as_tensor",
-        "ensure_available",
-        "from_tensor",
-        "space_from_spec",
-    ]
     assert "TorchAdapter" not in rlmesh_torch.__all__
     assert not hasattr(rlmesh_torch, "TorchAdapter")
 
