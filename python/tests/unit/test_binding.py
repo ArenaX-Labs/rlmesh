@@ -1088,3 +1088,65 @@ else:
 """
     # A process of its own: a deadlock over Python's lock could not be timed out from within.
     subprocess.run([sys.executable, "-c", program, call], check=True, timeout=60)
+
+
+@pytest.mark.parametrize("env", ["Env()", "server.address"])
+def test_a_program_that_fails_with_a_binding_open_ends(env: str) -> None:
+    ended = _fails_with_a_binding_open(env, step="pass", ends="pass")
+    assert ended.returncode == 1
+    assert ended.stdout == "episode end\n"
+    assert ended.stderr.endswith("KeyError: 'mine'\n"), ended.stderr
+
+
+@pytest.mark.parametrize(
+    ("step", "ends"),
+    [("pass", "threading.Event().wait()"), ("stuck.set(); time.sleep(1000)", "pass")],
+)
+def test_a_program_does_not_wait_for_a_binding_that_does_not_close(
+    step: str, ends: str
+) -> None:
+    ended = _fails_with_a_binding_open("server.address", step=step, ends=ends)
+    assert "KeyError: 'mine'\n" in ended.stderr
+
+
+def _fails_with_a_binding_open(
+    env: str, *, step: str, ends: str
+) -> subprocess.CompletedProcess[str]:
+    program = f"""
+import threading, time
+import gymnasium as gym
+import rlmesh
+from rlmesh._models import _serving
+
+stuck = threading.Event()
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(3)
+    def reset(self, **_):
+        return 0, {{}}
+    def step(self, action):
+        {step}
+        return 0, 0.0, False, False, {{}}
+class Model(rlmesh.Model):
+    def predict(self, observation):
+        return 1
+    def on_episode_end(self, episode_id=""):
+        print("episode end", flush=True)
+        {ends}
+def main():
+    server = rlmesh.EnvServer(Env(), "127.0.0.1:0")
+    server.start()
+    binding = Model().bind({env})
+    binding.reset()
+    if {"stuck" in step}:
+        threading.Thread(target=binding.step, daemon=True).start()
+        assert stuck.wait(20)
+    else:
+        binding.step()
+    raise KeyError("mine")
+_serving._LIMIT_S = 0.5 if {"wait" in ends} else 5.0
+main()
+"""
+    # A process of its own, as it is about its end.
+    return subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True, timeout=60
+    )

@@ -600,6 +600,11 @@ class PyBinding:
     def step(self, action: typing.Optional[typing.Any] = None) -> tuple[typing.Any, builtins.float, builtins.bool, builtins.bool, builtins.dict[builtins.str, typing.Any]]: ...
     def render(self) -> typing.Optional[typing.Any]: ...
     def close(self) -> None: ...
+    def close_at_exit(self, seconds: builtins.float) -> builtins.bool:
+        r"""
+        Closes the binding for a program that ends, and waits at most `seconds` for it: whether it
+        is closed. One that another thread is using is left to that thread.
+        """
 
 @typing.final
 class PyEnvClient:

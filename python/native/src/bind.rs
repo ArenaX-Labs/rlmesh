@@ -171,6 +171,27 @@ impl PyBinding {
         }
         self.with(py, |b| b.close())
     }
+    /// Closes the binding for a program that ends, and waits at most `seconds` for it: whether it
+    /// is closed. One that another thread is using is left to that thread.
+    fn close_at_exit(&self, py: Python<'_>, seconds: f64) -> bool {
+        let taken = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(mut binding) = taken else {
+            return true;
+        };
+        if self.process != std::process::id() {
+            std::mem::forget(binding);
+            return true;
+        }
+        py.detach(|| {
+            let (closed, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = binding.close();
+                let _ = closed.send(());
+            });
+            let limit = std::time::Duration::try_from_secs_f64(seconds).unwrap_or_default();
+            wait.recv_timeout(limit).is_ok()
+        })
+    }
 }
 
 impl Drop for PyBinding {
