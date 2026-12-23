@@ -37,11 +37,14 @@ static DEFERRED_INTERRUPT: std::sync::Mutex<Option<Deferred>> = std::sync::Mutex
 /// Hand `interrupt`, raised in a callback native code cannot fail, to this thread's next
 /// [`check_signals`]; the SIGINT handler runs in whatever Python code runs next.
 pub(crate) fn defer_interrupt(interrupt: PyErr) {
-    let interrupt = (std::thread::current().id(), interrupt);
+    // One that is not kept is dropped after the lock: that can run Python.
+    let mut interrupt = Some((std::thread::current().id(), interrupt));
     let mut deferred = DEFERRED_INTERRUPT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    deferred.get_or_insert(interrupt);
+    if deferred.is_none() {
+        *deferred = interrupt.take();
+    }
 }
 
 fn take_deferred() -> PyResult<()> {
