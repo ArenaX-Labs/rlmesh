@@ -30,27 +30,21 @@ pub(super) fn by_parts<'py>(
                 return Ok(value.clone());
             };
             let parts = spec.spaces.len();
-            let rows: Option<Vec<Vec<Bound<'py, PyAny>>>> =
-                items.iter().map(|item| action(item, spec)).collect();
-            let either = parts > 1 && items.len() == parts && value.is_instance_of::<PyList>();
-            let columns = match rows {
-                Some(_) if either => {
-                    return Err(PyValueError::new_err(format!(
-                        "a list of {parts} items for a Tuple space with {parts} parts can mean \
-                         {parts} actions or the parts; return a tuple of {parts} arrays, one for \
-                         each part",
-                    )));
-                }
-                Some(rows) if items.len() != parts => (0..parts)
-                    .map(|part| {
-                        let column = rows.iter().map(|row| &row[part]);
-                        PyList::new(py, column).map(Bound::into_any)
-                    })
-                    .collect::<PyResult<Vec<_>>>()?,
-                _ if items.len() == parts => items,
-                _ => return Ok(value.clone()),
-            };
-            let columns = columns
+            let rows = items.iter().all(|item| is_action(item, spec));
+            if rows && items.len() != parts {
+                return by_rows(py, items, space);
+            }
+            if rows && parts > 1 && value.is_instance_of::<PyList>() {
+                return Err(PyValueError::new_err(format!(
+                    "a list of {parts} items for a Tuple space with {parts} parts can mean \
+                     {parts} actions or the parts; return a tuple of {parts} arrays, one for \
+                     each part",
+                )));
+            }
+            if items.len() != parts {
+                return Ok(value.clone());
+            }
+            let columns = items
                 .iter()
                 .zip(&spec.spaces)
                 .map(|(column, child)| by_parts(column, child))
@@ -85,14 +79,39 @@ pub(super) fn chunk_len(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> Option<u
     }
 }
 
-/// The parts of `item`, if its nesting can be that of one action of `spec`.
-fn action<'py>(item: &Bound<'py, PyAny>, spec: &TupleSpec) -> Option<Vec<Bound<'py, PyAny>>> {
-    let parts = sequence(item).filter(|parts| parts.len() == spec.spaces.len())?;
-    let nested = |(part, child): (&Bound<'py, PyAny>, &SpaceSpec)| match child.spec.as_ref() {
-        Some(SpaceKind::Tuple(inner)) => action(part, inner).is_some(),
-        _ => true,
+/// The actions in `rows` as one batched value.
+fn by_rows<'py>(
+    py: Python<'py>,
+    rows: Vec<Bound<'py, PyAny>>,
+    space: &SpaceSpec,
+) -> PyResult<Bound<'py, PyAny>> {
+    let Some(SpaceKind::Tuple(spec)) = space.spec.as_ref() else {
+        return Ok(PyList::new(py, rows)?.into_any());
     };
-    parts.iter().zip(&spec.spaces).all(nested).then_some(parts)
+    let columns = spec
+        .spaces
+        .iter()
+        .enumerate()
+        .map(|(part, child)| {
+            let column = rows.iter().map(|row| row.get_item(part));
+            by_rows(py, column.collect::<PyResult<_>>()?, child)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(PyTuple::new(py, columns)?.into_any())
+}
+
+/// Whether the nesting of `item` can be that of one action of `spec`.
+fn is_action(item: &Bound<'_, PyAny>, spec: &TupleSpec) -> bool {
+    sequence(item).is_some_and(|parts| {
+        parts.len() == spec.spaces.len()
+            && parts
+                .iter()
+                .zip(&spec.spaces)
+                .all(|(part, child)| match child.spec.as_ref() {
+                    Some(SpaceKind::Tuple(inner)) => is_action(part, inner),
+                    _ => true,
+                })
+    })
 }
 
 fn holds_tuple(space: &SpaceSpec) -> bool {
