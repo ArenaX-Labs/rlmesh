@@ -21043,7 +21043,6 @@ rust = [
   { path = "rlmesh::RunHooks::take_flow", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_action", rule = "R-25" },
   { path = "rlmesh::RunHooks::transform_observation", rule = "R-25" },
-  { path = "rlmesh::lock::lend", rule = "R-25" },
   { path = "rlmesh::recorder::RecorderCaptureOptions::record", rule = "R-25" },
   { path = "rlmesh::realtime::bind", rule = "R-25" },
   { path = "rlmesh::realtime::BindError", rule = "R-25" },
