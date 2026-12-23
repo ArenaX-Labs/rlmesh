@@ -1,7 +1,6 @@
 //! The sans-IO core of a real-time RLMesh session: no runtime, sockets, threads, clock reads or
 //! randomness. Every time is an injected nanosecond count.
 
-#![warn(missing_docs)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
