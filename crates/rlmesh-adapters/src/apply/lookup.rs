@@ -1,32 +1,9 @@
 use std::collections::BTreeMap;
-use std::fmt;
 
 use super::value::{self, Value};
 use crate::error::ApplyError;
 use crate::path::{NodePath, PathSeg};
 use crate::plans::{OBS_ROOT_KEY, envelope_key};
-
-struct PathDisplay<'a>(&'a [PathSeg]);
-
-impl fmt::Display for PathDisplay<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.is_empty() {
-            return f.write_str("<root>");
-        }
-        for (position, segment) in self.0.iter().enumerate() {
-            match segment {
-                PathSeg::Key(key) => {
-                    if position > 0 {
-                        f.write_str(".")?;
-                    }
-                    f.write_str(key)?;
-                }
-                PathSeg::Index(index) => write!(f, "[{index}]")?,
-            }
-        }
-        Ok(())
-    }
-}
 
 macro_rules! resolve_walk {
     (
@@ -87,14 +64,14 @@ pub fn resolve_source<'obs>(
             let available: Vec<String> = map.keys().map(|key| format!("'{key}'")).collect();
             ApplyError::new(format!(
                 "observation path '{}' is missing key '{key}'; available: [{}]",
-                PathDisplay(path),
+                NodePath(path.to_vec()),
                 available.join(", ")
             ))
         },
         |index, _items, len| {
             ApplyError::new(format!(
                 "observation path '{}' index [{index}] is out of range (len {len})",
-                PathDisplay(path)
+                NodePath(path.to_vec())
             ))
         },
         |segment, other| {
@@ -104,7 +81,7 @@ pub fn resolve_source<'obs>(
             };
             ApplyError::new(format!(
                 "observation path '{}' expected {want} at {at}, got {}",
-                PathDisplay(path),
+                NodePath(path.to_vec()),
                 value_kind(other)
             ))
         },
