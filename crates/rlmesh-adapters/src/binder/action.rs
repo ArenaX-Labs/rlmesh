@@ -4,13 +4,14 @@ use crate::advisory::Advisory;
 use crate::binder::bind::{
     LeafKey, Projections, Result, check_geometry, err, find_leaf, index_by_key,
 };
+use crate::binder::custom::own_packing;
 use crate::binder::error::ErrorCode;
 use crate::binder::fmt::{missing_role_hint, quoted, quoted_encoding, quoted_leaf_keys};
 use crate::binder::frames::Attr;
 use crate::binder::plan::{ActionPlan, ActionSegment};
 use crate::binder::state::{check_axis_width, label_permutation, part_suffix};
 use crate::roles::registry;
-use crate::spec::Actuator;
+use crate::spec::{ActionEncoding, Actuator};
 use rlmesh_protocol::spec::projection::Projection;
 use rlmesh_protocol::spec::rotation::Rotation;
 
@@ -362,6 +363,11 @@ pub(super) fn plan_action(
             model_component.reference.as_ref(),
             advisories,
         )?;
+        let custom = model_component.encoding.as_ref();
+        if let Some(custom) = custom.and_then(ActionEncoding::custom) {
+            let of = format!("action role {}", quoted(role));
+            advisories.push(own_packing(&of, custom));
+        }
         let same_range = model_component.range == env_component.range;
         let flip = check_polarity(
             role,
