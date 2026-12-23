@@ -1,5 +1,3 @@
-//! [`Metadata`] on the wire.
-
 use rlmesh_spaces::{MetaMap, MetaValue};
 
 use super::{Metadata, Value};

@@ -1,5 +1,3 @@
-//! Values formatted as Python's `repr` prints them.
-
 use crate::Value;
 
 pub(crate) fn py_repr(value: &Value) -> String {

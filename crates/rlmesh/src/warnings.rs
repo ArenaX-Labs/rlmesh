@@ -1,5 +1,3 @@
-//! Warnings with RLMesh's categories.
-
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};

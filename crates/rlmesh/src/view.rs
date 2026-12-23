@@ -1,4 +1,3 @@
-//! Live viewer configuration and session driver.
 use crate::value::repr::{py_float, py_str};
 use crate::{Error, Result, Value};
 use std::{fmt, str::FromStr, time::Duration};
@@ -300,43 +299,28 @@ pub(crate) fn read_frame(read: &crate::ReadFn, camera: &str) -> Option<Frame> {
     frame(&read(&image.into()).ok()?)
 }
 
-/// HUD payload, formatted per-backend (JSON for HTTP, a line for the terminal).
-///
-/// `fps` is filled in by the viewer; the caller supplies every other field each step. A
-/// sentinel of `0` (or `-1` for `seed`) means unknown, and the backends omit it.
+/// What the backends show beside the frame. `0` (`-1` for `seed`) is unknown, and they omit it.
 #[allow(missing_docs)]
 #[derive(Clone)]
 #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
 pub struct Hud {
-    /// Steps in the current episode.
     pub step: i64,
-    /// Return so far in the current episode.
     pub reward: f64,
-    /// Episode status (`running`, `terminated`, `truncated`).
     pub outcome: String,
-    /// Viewer draw rate (frames/sec actually painted); set by the viewer, not the caller.
+    /// Set by the viewer: the frames it painted.
     pub fps: f64,
-    /// Smoothed model forward time in ms (the `predict` cost; ~0 on chunk-replay steps).
     pub model_ms: f64,
-    /// Smoothed env `step()` time in ms (the simulator cost).
     pub env_ms: f64,
-    /// Smoothed eval throughput in env steps/sec (distinct from the draw `fps`).
     pub sps: f64,
-    /// Wall-clock seconds since the current episode's reset.
     pub elapsed_s: f64,
-    /// 1-based current episode index; `0` when unknown (hand-driven loop).
+    /// 1-based.
     pub episode: i64,
-    /// Total episodes in the run; `0` when unknown.
     pub episodes: i64,
-    /// Current episode seed; `-1` when none/unknown.
     pub seed: i64,
-    /// Selected source frame width; `0` until the first frame is fed.
     pub width: u32,
-    /// Selected source frame height; `0` until the first frame is fed.
     pub height: u32,
-    /// 1-based position within the current action chunk; `0` when not chunking.
+    /// 1-based.
     pub chunk_pos: i64,
-    /// Action-chunk length (execution horizon); `0`/`1` when not chunking.
     pub chunk_len: i64,
 }
 

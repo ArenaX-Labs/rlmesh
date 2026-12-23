@@ -1,6 +1,3 @@
-//! Space values as [`Value`]s: the wire `SpaceValue` a space samples and
-//! checks, read and written against its spec.
-
 use std::borrow::Cow;
 
 use rlmesh_spaces::spaces::SpaceKind as WireKind;
@@ -301,8 +298,8 @@ fn integers(
     Ok(numbers)
 }
 
-/// A Box value as a tensor of the space's shape. A contiguous tensor that holds the space's
-/// elements in their order shares its storage, so a frame is not copied on its way to the wire.
+/// A contiguous tensor that holds the space's elements in their order shares its storage: a frame
+/// is not copied on its way to the wire.
 fn box_tensor(
     value: &Value,
     spec: &WireSpec,

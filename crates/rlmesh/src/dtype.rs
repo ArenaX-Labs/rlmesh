@@ -1,5 +1,3 @@
-//! Element dtypes and memory devices.
-
 use std::fmt;
 
 use rlmesh_spaces::DType as CoreDType;

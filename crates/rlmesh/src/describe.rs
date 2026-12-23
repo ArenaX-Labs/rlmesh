@@ -1,5 +1,3 @@
-//! An env factory's or a model's metadata envelope.
-
 use std::fmt;
 
 use rlmesh_adapters::v1::{build_describe_envelope, space_spec_to_json};
@@ -71,7 +69,7 @@ enum Target<'a> {
         decl: PolicyDecl,
         spec: Option<SpecArg>,
         execution_horizon: Option<u32>,
-        /// A model already built, whose `load()` can no longer set a spec.
+        /// `load()` can no longer set its spec.
         built: bool,
     },
     Factory(Box<dyn FactoryForm + 'a>),
@@ -232,7 +230,6 @@ fn served_spec(served: &ServedRead<'_>) -> Result<Json> {
 struct BuiltSpec {
     spec: Json,
     id: String,
-    /// The autoreset mode the env is served with, when it was built.
     served_mode: Option<rlmesh_spaces::AutoresetMode>,
 }
 

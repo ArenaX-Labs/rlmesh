@@ -1,4 +1,3 @@
-//! The borrowed downcasts behind `Space::as_box` / `as_discrete` / `as_dict`.
 #![allow(unsafe_code)]
 
 use super::{Box, Dict, Discrete, Space};

@@ -1,5 +1,3 @@
-//! `Box` and its bounds.
-
 use std::fmt;
 
 use rlmesh_spaces::scalar::{Scalar, decode_scalars};

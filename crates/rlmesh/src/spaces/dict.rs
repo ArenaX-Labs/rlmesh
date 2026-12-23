@@ -1,5 +1,3 @@
-//! `Dict` and its read-only mapping.
-
 use std::collections::HashSet;
 use std::iter::FusedIterator;
 use std::ops::Index;

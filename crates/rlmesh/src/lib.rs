@@ -1,13 +1,9 @@
 //! The Rust API of RLMesh, a rollout runtime for any model and any environment.
 //!
 //! RLMesh runs any model against any environment, across processes, languages
-//! and machines, over a session at an address such as `:0/env`. This crate is the Rust facade
-//! over the transport, wire, and runtime crates. RLMesh uses
-//! the same nouns and constructs in every language, following each
-//! language's conventions. Use this crate to serve or drive environments
-//! and models from Rust.
+//! and machines, over a session at an address such as `:0/env`.
 //!
-//! # The two roles
+//! # Roles
 //!
 //! - **Serve an environment.** Implement [`Env`] (or [`VectorEnv`]) in
 //!   Gymnasium shape and host it with [`EnvServer`], or implement
@@ -174,7 +170,6 @@ pub mod ext;
 mod lifecycle;
 #[doc(hidden)]
 pub mod lock;
-/// The v2 session protocol engine the bindings drive; hidden and semver-exempt.
 #[doc(hidden)]
 pub mod lockstep;
 mod model;
@@ -191,7 +186,6 @@ mod timing;
 pub mod types;
 mod value;
 mod view;
-/// The live viewer engine behind [`View`]; hidden and semver-exempt.
 #[cfg(feature = "viewer")]
 #[doc(hidden)]
 pub mod viewer;
