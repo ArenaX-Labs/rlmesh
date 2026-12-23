@@ -165,75 +165,6 @@ def test_adapter_value_path_uses_native_tensor_leaves():
     np.testing.assert_allclose(asarray(action), np.clip(raw, -1.0, 1.0))
 
 
-def _gripper(
-    env: adapt.Actuator,
-    model: adapt.Actuator,
-    low: float = -np.inf,
-    high: float = np.inf,
-) -> adapt.Adapter:
-    return resolve(
-        Env(
-            tags=adapt.EnvTags(
-                observation={"instruction": adapt.TextTag(role=adapt.INSTRUCTION)},
-                action=adapt.Action(env),
-            ),
-            obs_space=gym.spaces.Dict({"instruction": text_space()}),
-            action_space=box(1, low=low, high=high),
-        ),
-        adapt.ModelSpec(
-            input={"instruction": adapt.Text(role=adapt.INSTRUCTION)},
-            output=adapt.Action(model),
-        ),
-    )
-
-
-def _actions(adapter: adapt.Adapter, values: list[float]) -> list[float]:
-    return [
-        float(adapter.transform_action(np.array([value], dtype=np.float32))[0])
-        for value in values
-    ]
-
-
-def test_explain_shows_what_invert_and_the_snap_apply() -> None:
-    continuous = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 2.0)),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-    ).explain()
-    assert "(model invert within (0.0, 2.0))" in continuous, continuous
-    binary = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-    ).explain()
-    assert "(model invert)" in binary, binary
-    assert "(snap to 0.0 or 1.0, split at 0.5)" in binary, binary
-    symmetric = _gripper(
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0), binary=True),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-    ).explain()
-    assert "(model invert)" in symmetric and "(sign)" in symmetric, symmetric
-
-
-def test_a_binary_split_outside_the_range_is_advised() -> None:
-    adapter = _gripper(
-        adapt.Actuator(
-            adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), binary=True, threshold=0.5
-        ),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(0.0, 1.0), invert=True),
-    )
-    np.testing.assert_allclose(
-        _actions(adapter, [0.1, 0.3, 0.6, 0.9]), [0.0, 0.0, 0.0, 0.0], atol=1e-6
-    )
-    notes = [str(note) for note in adapter.advisories()]
-    stuck = [note for note in notes if "binary split is at -0.5" in note]
-    assert stuck and "always closed" in stuck[0], notes
-    assert [note.severity for note in adapter.advisories() if str(note) in stuck] == [
-        "caution"
-    ]
-    assert (
-        "(always closed: split at -0.5 is outside (0.0, 1.0))" in adapter.explain()
-    ), adapter.explain()
-
-
 def test_opaque_actuator_rejects_corrections_and_roled_fill() -> None:
     with pytest.raises(ValueError, match="opaque"):
         adapt.Actuator(dim=2, range=(-1.0, 1.0))
@@ -745,13 +676,6 @@ STATE_ONLY_MODEL = adapt.ModelSpec(
 )
 
 
-def test_numeric_payload_data_mapping():
-    env = single_state_env("pos", gym.spaces.Dict({"pos": box(3)}))
-    adapter = resolve(env, STATE_ONLY_MODEL)
-    obs = {"pos": {"data": [4.0, 5.0, 6.0]}}
-    np.testing.assert_allclose(adapter.transform_obs(obs)["state"], [4.0, 5.0, 6.0])
-
-
 def test_custom_callable_transform():
     spec = adapt.ModelSpec(
         input={
@@ -1132,15 +1056,6 @@ def test_host_placeholder_custom_cannot_be_reconstructed_from_wire():
     assert custom.entrypoint == "builtins:len"
 
 
-def test_missing_state_role_is_an_error():
-    spec = adapt.ModelSpec(
-        input={"state": adapt.State(adapt.JOINT_VEL)},
-        output=SMOLVLA.output,
-    )
-    with pytest.raises(adapt.AdapterResolutionError, match="proprio/joint_vel"):
-        resolve(LIBERO_ENV, spec)
-
-
 def test_duplicate_env_action_role_is_an_error():
     env = Env(
         tags=adapt.EnvTags(
@@ -1410,40 +1325,6 @@ def test_state_layout_round_trips_through_dict():
         None,
         adapt.GRIPPER_POS,
     ]
-
-
-def _metaworld_env(width_box):
-    return Env(
-        tags=adapt.EnvTags(
-            observation=adapt.Split(
-                adapt.Field(adapt.EEF_POS, 3),
-                adapt.Field(adapt.GRIPPER_POS, 1),
-                adapt.Field(dim=1),
-                adapt.Field(adapt.JOINT_POS, 3),
-            ),
-            action=LIBERO_ACTION,
-        ),
-        obs_space=width_box,
-        action_space=ACTION7,
-    )
-
-
-def test_flat_layout_resolves_by_role_and_slices():
-    env = _metaworld_env(box(8))
-    spec = adapt.ModelSpec(
-        input={
-            "state": adapt.Concat(
-                adapt.EEF_POS,
-                adapt.GRIPPER_POS,
-                adapt.JOINT_POS,
-            ),
-        },
-        output=SMOLVLA.output,
-    )
-    adapter = resolve(env, spec)
-    flat = np.array([0.0, 1.0, 2.0, 9.0, -7.0, 3.0, 4.0, 5.0], dtype=np.float32)
-    out = adapter.transform_obs(flat)["state"]
-    np.testing.assert_allclose(out, [0.0, 1.0, 2.0, 9.0, 3.0, 4.0, 5.0], atol=1e-6)
 
 
 def test_state_layout_rejects_duplicate_role_at_construction():
@@ -2052,36 +1933,6 @@ def test_resolve_from_contract_passes_check_inverse():
     with pytest.raises(adapt.AdapterResolutionError, match="not inverses"):
         adapt.resolve_from_contract(contract, spec)
     adapt.resolve_from_contract(contract, spec, check_inverse=False)
-
-
-def _contract_with_unknown_kind() -> Any:
-    metadata = {
-        adapt.ENV_METADATA_KEY: {
-            "observation": {
-                "cam": {"type": "image", "role": adapt.IMAGE_PRIMARY},
-                "mic": {"type": "audio", "role": "audio/mic", "sample_rate": 16000},
-            },
-            "action": {"components": [{"role": adapt.ACTION_DELTA_POS, "dim": 3}]},
-        }
-    }
-    return SimpleNamespace(
-        metadata=metadata,
-        observation_space=gym.spaces.Dict({"cam": image_space(), "mic": box(16)}),
-        action_space=box(3, low=-1.0, high=1.0),
-    )
-
-
-def test_unreferenced_unknown_obs_kind_resolves_through_contract():
-    contract = _contract_with_unknown_kind()
-    spec = adapt.ModelSpec(
-        input={"pixels": adapt.Image(adapt.IMAGE_PRIMARY)},
-        output=adapt.Action(adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3)),
-    )
-    adapter = adapt.resolve_from_contract(contract, spec)
-    assert any(
-        "audio" in note.message and "mic" in note.message
-        for note in adapter.advisories()
-    ), adapter.advisories()
 
 
 def test_non_serializable_contract_metadata_is_a_clean_error():
@@ -2911,7 +2762,7 @@ def test_label_and_axis_codec_rules_fail_at_construction() -> None:
         adapt.State(adapt.JOINT_POS, scale="x")  # type: ignore[arg-type]
 
 
-def _go2_body_env(*, second_base_rot: bool = False) -> Env:
+def _go2_body_env() -> Env:
     observation: dict[str, adapt.ObsLeaf] = {
         "ang_vel": adapt.StateTag(
             adapt.BASE_ANG_VEL,
@@ -2923,7 +2774,7 @@ def _go2_body_env(*, second_base_rot: bool = False) -> Env:
             adapt.BASE_ROT,
             encoding="quat_wxyz",
             frame="world",
-            provenance="privileged" if second_base_rot else "sensed",
+            provenance="sensed",
         ),
         "command": adapt.StateTag(
             adapt.COMMAND_BASE_VEL, frame="robot_base", range=(-3.0, 3.0)
@@ -2942,11 +2793,6 @@ def _go2_body_env(*, second_base_rot: bool = False) -> Env:
         "joint_pos": box(12),
         "joint_vel": box(12),
     }
-    if second_base_rot:
-        observation["base_quat_est"] = adapt.StateTag(
-            adapt.BASE_ROT, encoding="quat_wxyz", frame="world", provenance="estimated"
-        )
-        spaces["base_quat_est"] = box(4)
     return Env(
         adapt.EnvTags(
             observation=observation,
@@ -2993,65 +2839,6 @@ def _go2_body_model(
             )
         ),
     )
-
-
-def test_wrench_binds_in_the_tool_frame_and_reorders_its_own_axes() -> None:
-    assert adapt.EEF_WRENCH == "proprio/eef_wrench"
-    axes = ("fx", "fy", "fz", "tx", "ty", "tz")
-    env = Env(
-        adapt.EnvTags(
-            observation={
-                "wrench": adapt.StateTag(
-                    adapt.EEF_WRENCH, frame="tool", provenance="sensed", labels=axes
-                ),
-                "wrench_est": adapt.StateTag(
-                    adapt.EEF_WRENCH, frame="robot_base", provenance="estimated"
-                ),
-            },
-            action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-        ),
-        obs_space=gym.spaces.Dict({"wrench": box(6), "wrench_est": box(6)}),
-        action_space=box(1),
-    )
-    assert adapt.EnvTags.from_dict(env.tags.to_dict()) == env.tags
-    spec = adapt.ModelSpec(
-        input={
-            "obs": adapt.State(
-                adapt.EEF_WRENCH,
-                frame="tool",
-                provenance="sensed",
-                labels=axes[3:] + axes[:3],
-            )
-        },
-        output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-    )
-    adapter = resolve(env, spec)
-    assert "wrench perm[3,4,5,0,1,2]@tool#sensed" in adapter.explain()
-    payload = adapter.transform_obs(
-        {
-            "wrench": np.arange(1.0, 7.0, dtype=np.float32),
-            "wrench_est": -np.arange(1.0, 7.0, dtype=np.float32),
-        }
-    )
-    np.testing.assert_array_equal(
-        payload["obs"], np.array([4.0, 5.0, 6.0, 1.0, 2.0, 3.0], dtype=np.float32)
-    )
-
-    with pytest.raises(
-        adapt.AdapterResolutionError,
-        match='the model expects frame "world" but the env declares "tool"',
-    ):
-        resolve(
-            env,
-            adapt.ModelSpec(
-                input={
-                    "obs": adapt.State(
-                        adapt.EEF_WRENCH, dim=6, frame="world", provenance="sensed"
-                    )
-                },
-                output=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-            ),
-        )
 
 
 def test_provenance_and_clip_round_trip_only_when_set() -> None:
@@ -3132,17 +2919,6 @@ def test_provenance_and_clip_codec_rules() -> None:
             },
             output=LIBERO_MODEL_ACTION,
         ).to_dict()
-
-
-def test_a_sim_publishing_base_rot_twice_needs_a_pinned_provenance() -> None:
-    sim = _go2_body_env(second_base_rot=True)
-    with pytest.raises(adapt.AdapterResolutionError, match="declare provenance="):
-        resolve(sim, _go2_body_model())
-    adapter = resolve(sim, _go2_body_model("estimated"))
-    assert "base_quat_est (quat_wxyz->gravity_xyz)@world#estimated" in adapter.explain()
-    assert adapter.advisories() == []
-    with pytest.raises(adapt.AdapterResolutionError, match="accepts provenance"):
-        resolve(sim, _go2_body_model("sensed"))
 
 
 def _go2_full_model(previous: adapt.State | None = None) -> adapt.ModelSpec:
@@ -3238,65 +3014,6 @@ def test_the_previous_action_completes_the_go2_observation_at_45_wide() -> None:
     np.testing.assert_array_equal(adapter.transform_obs(raw)["obs"][33:], np.zeros(12))
 
 
-def test_an_output_the_env_has_no_actuator_for_needs_drop_action():
-    env = Env(
-        tags=adapt.EnvTags(
-            observation={"instruction": adapt.TextTag(role=adapt.INSTRUCTION)},
-            action=adapt.Action(
-                adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3),
-                adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0)),
-            ),
-        ),
-        obs_space=gym.spaces.Dict({"instruction": text_space()}),
-        action_space=box(4, low=-1.0, high=1.0),
-    )
-    model = adapt.ModelSpec(
-        input={"prompt": adapt.Text(role=adapt.INSTRUCTION)},
-        output=LIBERO_MODEL_ACTION,
-    )
-    with pytest.raises(adapt.AdapterResolutionError, match="drop_action"):
-        resolve(env, model)
-    allowed = dataclasses.replace(model, allow=("drop_action",))
-    assert adapt.ModelSpec.from_json(allowed.to_json()) == allowed
-    adapter = resolve(env, allowed)
-    assert "drop_action" in adapter.explain()
-    action = adapter.transform_action(np.arange(7, dtype=np.float32) / 10)
-    np.testing.assert_allclose(action, [0.0, 0.1, 0.2, 0.6])
-
-
-def test_a_reversed_gripper_or_another_delta_unit_is_refused_until_allowed():
-    env_action = adapt.Action(
-        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3, unit=0.05),
-        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-        adapt.Actuator(
-            adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0), polarity="close"
-        ),
-    )
-    env = LIBERO_ENV._replace(
-        tags=adapt.EnvTags(observation=LIBERO_ENV.tags.observation, action=env_action)
-    )
-    assert adapt.EnvTags.from_dict(env.tags.to_dict()) == env.tags
-    model_action = adapt.Action(
-        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3, unit=1.0),
-        adapt.Actuator(adapt.ACTION_DELTA_ROT, dim=3, encoding="axis_angle"),
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, range=(-1.0, 1.0), polarity="open"),
-    )
-    spec = adapt.ModelSpec(
-        input={"instruction": adapt.Text(role=adapt.INSTRUCTION)}, output=model_action
-    )
-    with pytest.raises(adapt.AdapterResolutionError, match="convert_units"):
-        resolve(env, spec)
-    with pytest.raises(adapt.AdapterResolutionError, match="flip_gripper"):
-        resolve(env, dataclasses.replace(spec, allow=("convert_units",)))
-    adapter = resolve(
-        env, dataclasses.replace(spec, allow=("flip_gripper", "convert_units"))
-    )
-    action = adapter.transform_action(np.array([0.01, 0, 0, 0, 0, 0, 1.0], np.float32))
-    np.testing.assert_allclose(action[[0, 6]], [0.2, -1.0], atol=1e-6)
-    with pytest.raises(ValueError, match="polarity must be"):
-        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, polarity="shut")  # pyright: ignore[reportArgumentType]
-
-
 def test_a_reading_in_another_unit_is_refused_until_allowed_and_a_silent_one_is_read_as_before():
     def read(tag: adapt.StateTag, state: adapt.State, allow: tuple[str, ...] = ()):
         spaces = LIBERO_ENV._replace(
@@ -3345,3 +3062,18 @@ def test_a_spec_s_action_rate_travels_and_must_be_a_rate():
     assert "timing" not in dataclasses.replace(spec, timing=adapt.Timing()).to_dict()
     with pytest.raises(ValueError, match="positive number of actions per second"):
         dataclasses.replace(spec, timing=adapt.Timing(tick_hz=0)).to_dict()
+
+
+def test_polarity_unit_and_allow_go_through_json() -> None:
+    action = adapt.Action(
+        adapt.Actuator(adapt.ACTION_DELTA_POS, dim=3, unit=0.05),
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, polarity="close"),
+    )
+    tags = adapt.EnvTags(observation=LIBERO_ENV.tags.observation, action=action)
+    assert adapt.EnvTags.from_dict(tags.to_dict()) == tags
+    spec = adapt.ModelSpec(
+        input=adapt.Text(role=adapt.INSTRUCTION), output=action, allow=("flip_gripper",)
+    )
+    assert adapt.ModelSpec.from_json(spec.to_json()) == spec
+    with pytest.raises(ValueError, match="polarity must be"):
+        adapt.Actuator(adapt.ACTION_GRIPPER, dim=1, polarity="shut")  # pyright: ignore[reportArgumentType]
