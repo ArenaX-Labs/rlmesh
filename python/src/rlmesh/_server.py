@@ -96,7 +96,9 @@ def _check_expected_branch(env: object) -> None:
 
 
 class EnvServer:
-    """Serves an environment.
+    """Serves an environment, from :meth:`start` (in the background) or :meth:`serve` (blocking) on.
+
+    ``with EnvServer(...) as server:`` only shuts it down at the end: call ``server.start()`` inside.
 
     One driver holds the env at a time. When its process ends, the env is free at once. When its
     machine or link vanishes without closing, the env is free after 10 to 12 s: until then another

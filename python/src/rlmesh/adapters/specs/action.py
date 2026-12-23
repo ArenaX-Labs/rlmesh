@@ -171,7 +171,7 @@ class Action:
 
     They are passed positionally::
 
-        Action(Actuator(DELTA_POS, 3), Actuator(GRIPPER, 1))
+        Action(Actuator(ACTION_DELTA_POS, 3), Actuator(ACTION_GRIPPER, 1))
 
     Attributes:
         components: Action actuators in vector order.

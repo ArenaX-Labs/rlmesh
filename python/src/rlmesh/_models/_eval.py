@@ -60,9 +60,11 @@ class EpisodeResult:
         steps: Env steps taken.
         reward: Total reward.
         terminated: Whether the env reported a terminal state.
-        truncated: Whether it was cut short, by the env, a cap or a hook.
-        success: What the env reported in the last step's ``info``; ``None`` when it reported
-            nothing. Never inferred from ``terminated``.
+        truncated: Whether it was cut short, by the env, a cap or a hook. The env's own truncation
+            and a cap look the same: compare ``steps`` with the cap you gave.
+        success: What the env reported in the last step's ``info``, under ``is_success``,
+            ``success`` or ``task_success``; ``None`` when it reported nothing. Never inferred from
+            ``terminated``.
         duration_s: Seconds from its reset to its end.
         predict_ms: Mean time per step spent in ``predict``, a chunk's spread over the steps it
             served. ``None`` when no step was timed.
@@ -70,7 +72,8 @@ class EpisodeResult:
         trial: Its trial ordinal, ``trial_index_base + index``, also for an env that does not
             take the option. ``None`` for a hand-driven reset without one and for an env that
             resets itself.
-        end_reason: The reason of the :class:`EndEpisode` or :class:`StopRun` that ended it.
+        end_reason: The reason of the :class:`EndEpisode` or :class:`StopRun` that ended it;
+            ``None`` for any other end, a cap's among them.
     """
 
     index: int
@@ -234,6 +237,8 @@ class RunResult:
     def success_rate(self) -> float | None:
         """Successes over episodes, or ``None`` when no episode reported an outcome.
 
+        An env reports it in the ``info`` of an episode's last step: the first of ``is_success``,
+        ``success`` and ``task_success`` that holds a bool or a number.
         An episode that reported none counts as a failure; ``terminated`` says nothing about it.
         """
         return success_rate(e.success for e in self.episodes)

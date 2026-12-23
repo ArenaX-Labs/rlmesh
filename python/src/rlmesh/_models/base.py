@@ -1438,9 +1438,11 @@ class ModelBase(Generic[ObsT, ActT]):
         """Serve this model at a local address until closed or interrupted (blocking).
 
         It listens at ``address`` (``"127.0.0.1:7447"``, ``":0"`` for a free port) under ``name``.
-        ``Model("127.0.0.1:7447/policy")`` reaches it from this machine; from another one, dial the
-        address it prints, whose key is a credential. ``batching`` puts the predicts of several drivers
-        together.
+        ``Model("127.0.0.1:7447/policy")`` reaches it from this machine. From another one a driver needs
+        the address with its key, a credential: ``rlmesh host-identity new --address HOST:PORT
+        --participant NAME`` prints it, and the identity to serve under in ``RLMESH_HOST_IDENTITY``.
+        Nothing is printed here, so give a port rather than ``":0"``. ``batching`` puts the predicts
+        of several drivers together.
 
         ``options`` or ``RLMESH_PAIR_PROTECTION`` sets the protection: by default encrypted, and
         integrity only on a loopback address. With ``RLMESH_READY_FILE`` set, that file exists while
