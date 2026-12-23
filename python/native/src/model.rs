@@ -80,10 +80,27 @@ impl LastPyError {
         }
     }
 
+    /// For what a signal's handler raised: a later one replaces it, unless the first ends the program.
+    pub(crate) fn keep_signalled(&self, err: PyErr) {
+        let first = self.take();
+        self.keep(crate::gate::attach(|py| match first {
+            Some(first) if first.is_instance_of::<pyo3::exceptions::PySystemExit>(py) => first,
+            first => {
+                err.set_context(py, first);
+                err
+            }
+        }));
+    }
+
     pub(crate) fn interrupt(&self, py: Python<'_>) -> Option<PyErr> {
         // The copy runs no Python code: whoever keeps an error has read it before.
         let kept = self.slot().as_ref().map(|err| err.clone_ref(py));
         kept.filter(|err| err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py))
+    }
+
+    /// What a signal raised, or an interrupt that `other` kept.
+    pub(crate) fn raised_or_interrupt(&self, other: &Self, py: Python<'_>) -> Option<PyErr> {
+        self.take().or_else(|| other.interrupt(py))
     }
 
     /// The kept error, else `error`.

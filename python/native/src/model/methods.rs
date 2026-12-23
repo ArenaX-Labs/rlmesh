@@ -178,7 +178,8 @@ impl PyModel {
             hooks: Some(&mut hooks),
             ..parsed.options
         };
-        let poll = crate::facade::signal_poll(last_error.clone(), move || signal_cancel.cancel());
+        let signalled = LastPyError::default();
+        let poll = crate::facade::signal_poll(signalled.clone(), move || signal_cancel.cancel());
         let result = crate::gate::detach(py, || {
             rlmesh::binding::model::with_caller_poll(poll, || {
                 rlmesh::binding::model::run_prepared(
@@ -189,15 +190,15 @@ impl PyModel {
             })
         });
         match result {
-            Ok(result) => match last_error.interrupt(py) {
-                // A Ctrl-C the env took while it closed, which a finished run outlives.
+            Ok(result) => match signalled.raised_or_interrupt(&last_error, py) {
+                // One that came as the run ended, or a Ctrl-C the env took while it closed.
                 Some(interrupt) => Err(interrupt),
                 None => Ok(crate::facade::result_to_py(py, &result)?
                     .into_any()
                     .unbind()),
             },
             Err(error) => {
-                Err(match last_error.take() {
+                Err(match signalled.take().or_else(|| last_error.take()) {
                     Some(raised) => crate::types::said_more(py, raised, error),
                     // A run on a robot takes Ctrl-C itself and then sends it on to Python.
                     None => match py.check_signals() {

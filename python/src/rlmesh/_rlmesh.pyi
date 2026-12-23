@@ -98,6 +98,7 @@ __all__ = [
     "build_info",
     "close_gate",
     "current_workflow_edition",
+    "default_signal",
     "describe_envelope_normalize",
     "described_driver_defaults",
     "dict_space_spec",
@@ -1166,6 +1167,12 @@ def current_workflow_edition() -> builtins.str:
     r"""
     The newest `YYYY.MM` workflow edition this build knows, to paste into a declaration. A
     participant that declares none runs at the oldest one instead.
+    """
+
+def default_signal(signum: builtins.int) -> None:
+    r"""
+    Give `signum` its default action, whatever handles it. Python still runs its handler for one
+    that came before.
     """
 
 def describe_envelope_normalize(kind: str, pieces_json: str, generated_at: str | None = None) -> str: ...

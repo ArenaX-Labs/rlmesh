@@ -83,15 +83,18 @@ impl PyBinding {
             rlmesh::binding::lock::lend(&self.inner, |binding| {
                 self.last_error.take();
                 let cancel = rlmesh::binding::model::binding_cancellation(binding);
-                let error = self.last_error.clone();
-                let poll = crate::facade::signal_poll(error, move || cancel.cancel());
+                let signalled = LastPyError::default();
+                let poll = crate::facade::signal_poll(signalled.clone(), move || cancel.cancel());
                 let out = rlmesh::binding::model::with_caller_poll(poll, || call(binding));
-                (out, self.last_error.take())
+                (out, signalled.take(), self.last_error.take())
             })
         });
-        let (out, kept) = outcome.ok_or_else(|| {
+        let (out, signalled, kept) = outcome.ok_or_else(|| {
             pyo3::exceptions::PyRuntimeError::new_err("a binding operation is already in progress")
         })?;
+        if let Some(raised) = signalled {
+            return Err(raised);
+        }
         match (out, kept) {
             // A Ctrl-C the env took while it closed, which a binding's close outlives.
             (Ok(_), Some(kept)) if kept.is_instance_of::<PyKeyboardInterrupt>(py) => Err(kept),

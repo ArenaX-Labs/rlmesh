@@ -189,6 +189,10 @@ pub fn end_at_next_signal() {
     crate::env::signals::end_at_next();
 }
 
+pub fn default_signal(signal: i32) {
+    crate::env::signals::to_default(signal);
+}
+
 pub fn end_by_signal(signal: i32) {
     crate::env::signals::end_by(signal);
 }
@@ -299,10 +303,19 @@ pub fn env_server_in_callback(server: &crate::EnvServer) -> bool {
     server.in_own_callback()
 }
 
-/// Unless the program handles SIGINT itself. A second Ctrl-C ends the process.
-pub fn interruptible<R>(token: &crate::ext::CancelToken, run: impl FnOnce() -> R) -> R {
-    let _signals = crate::env::signals::enter_run(token.clone());
-    run()
+/// Unless the program handles SIGINT itself. A second Ctrl-C ends the process, and so does one that
+/// `run` does not tell of: `cancelled` says whether its error does.
+pub fn interruptible<T, E>(
+    token: &crate::ext::CancelToken,
+    cancelled: impl FnOnce(&E) -> bool,
+    run: impl FnOnce() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let signals = crate::env::signals::enter_run(token.clone());
+    let ran = run();
+    if let Some(signals) = signals {
+        signals.end(ran.as_ref().is_err_and(cancelled));
+    }
+    ran
 }
 
 pub fn env_server_ask_to_stop(server: &crate::EnvServer) {

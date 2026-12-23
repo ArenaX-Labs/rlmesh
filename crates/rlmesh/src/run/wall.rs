@@ -287,13 +287,6 @@ pub(crate) fn wait<T>(
     })
 }
 
-/// On the library's own thread: a `predict` that never returns holds nothing up.
-struct Release {
-    trigger: ShutdownTrigger,
-    scope: SignalScope,
-    watch: tokio::task::JoinHandle<()>,
-}
-
 fn given_back(HandedBack { to, not_to }: &HandedBack) -> String {
     let names = |of: &[ParticipantId]| {
         let names: Vec<String> = of.iter().map(ToString::to_string).collect();
@@ -314,8 +307,8 @@ fn given_back(HandedBack { to, not_to }: &HandedBack) -> String {
     }
 }
 
-impl Release {
-    fn at_a_signal(
+impl Signals {
+    fn at_which_it_releases(
         controller: &Arc<Controller>,
         cancelled: &CancellationToken,
         mode: RunMode,
@@ -344,34 +337,43 @@ impl Release {
         });
         Self {
             trigger,
-            scope,
-            watch,
+            scope: Some(scope),
+            watch: Some(watch),
+            told: false,
         }
     }
 
-    async fn end(self) -> Signals {
+    /// `cancelled`: whether the run's outcome says so.
+    fn run_is_over(&mut self, cancelled: bool) {
+        self.told = cancelled && self.scope.as_ref().is_some_and(SignalScope::interrupted);
+        self.wait_for_the_release();
+    }
+
+    fn wait_for_the_release(&mut self) {
+        let Some(watch) = self.watch.take() else {
+            return;
+        };
         match self.trigger.reason() {
-            Some(_) => drop(self.watch.await),
-            None => self.watch.abort(),
-        }
-        Signals {
-            trigger: self.trigger,
-            scope: Some(self.scope),
+            Some(_) => _ = crate::drive::block_on_library(watch),
+            None => watch.abort(),
         }
     }
 }
 
-/// Dropped only after the caller's last hook: that passes on a signal that came.
+/// Dropped only after the caller's last hook: that passes on every signal that came.
 pub(crate) struct Signals {
     trigger: ShutdownTrigger,
     scope: Option<SignalScope>,
+    /// On the library's own thread: a `predict` that never returns holds nothing up.
+    watch: Option<tokio::task::JoinHandle<()>>,
+    told: bool,
 }
 
 impl Drop for Signals {
     fn drop(&mut self) {
-        self.scope.take();
-        if let Some(reason) = self.trigger.reason() {
-            signals::pass_on(&reason);
+        self.wait_for_the_release();
+        if let Some(scope) = self.scope.take() {
+            scope.end(self.told && !std::thread::panicking());
         }
     }
 }
@@ -548,7 +550,7 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
     };
     let controller = Arc::new(controller);
     let cancelled = cancelled.child_token();
-    let release_at = Release::at_a_signal(&controller, &cancelled, settings.mode);
+    let mut signals = Signals::at_which_it_releases(&controller, &cancelled, settings.mode);
     let stop = || controller.stop();
     let hooks = hooks.filter(|hooks| hooks.observes());
     let mut predictor =
@@ -590,7 +592,7 @@ fn drive(bound: Bound<'_, '_>, name: String) -> Ended {
         }
         wall.refused = refused;
     }
-    let signals = crate::drive::block_on_library(release_at.end());
+    signals.run_is_over(matches!(outcome, Err(Error::Cancelled)));
     let forget = async move {
         if let Some(setup) = &setup
             && let Err(err) = setup
