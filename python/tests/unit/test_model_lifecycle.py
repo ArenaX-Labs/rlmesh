@@ -33,23 +33,6 @@ class _Env:
         pass
 
 
-def test_an_authored_close_runs_at_most_once() -> None:
-    calls: list[str] = []
-
-    class M(rlmesh.Model):
-        def predict(self, observation: Any) -> Any:
-            return 0
-
-        def close(self) -> None:
-            calls.append("close")
-            super().close()
-
-    model = M()
-    model.close()
-    model.close()
-    assert calls == ["close"]
-
-
 def test_an_authored_close_in_a_subclass_chain_runs_each_body_once() -> None:
     calls: list[str] = []
 

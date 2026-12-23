@@ -47,6 +47,7 @@ def test_local_env_and_hook_callbacks_keep_the_callers_thread(path: str) -> None
             contexts.append(context)
 
         def on_episode_start(self, **kwargs: Any) -> None:
+            assert threading.get_ident() == caller
             render = contexts[0].frame_sources().render
             assert render is not None
             assert render() is env.frame
@@ -122,7 +123,7 @@ def test_viewer_truncation_evicts_model_state_before_the_next_reset() -> None:
         binding._view = cast(ViewerDriver, Skip())
         binding.reset()
         assert binding.step()[3] is False
-        assert binding.step()[3] is True
+        assert binding.step()[2:4] == (False, True)
         assert len(ended) == 1
         assert binding.done
     assert len(ended) == 1

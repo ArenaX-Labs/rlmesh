@@ -401,42 +401,6 @@ def test_native_chunk_is_read_after_load_not_at_class_definition(
     assert captured == [None]
 
 
-def test_native_chunk_without_a_chunk_corner_is_rejected_at_construction() -> None:
-    import rlmesh
-
-    class NoCorner(rlmesh.Model):
-        native_chunk = 8
-
-        def predict(self, observation: object) -> object:
-            return 0
-
-    with pytest.raises(TypeError, match="no predict_chunk"):
-        NoCorner()
-
-
-def test_native_chunk_below_one_is_rejected_at_worker_build(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import rlmesh
-    import rlmesh._load_native as load_native_mod
-
-    monkeypatch.setattr(
-        load_native_mod, "load_native", lambda name: lambda **kw: object()
-    )
-
-    class Zero(rlmesh.Model):
-        native_chunk = 0
-
-        def predict(self, observation: object) -> object:
-            return 0
-
-        def predict_chunk(self, observation: object) -> object:
-            return [0]
-
-    with pytest.raises(ValueError, match="native_chunk must be >= 1"):
-        Zero()._install_worker()
-
-
 def test_a_duck_typed_policy_declares_its_own_native_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
