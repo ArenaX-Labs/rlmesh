@@ -144,6 +144,7 @@ __all__ = [
     "text_space_spec",
     "tuple_space_spec",
     "validate_workflow_edition",
+    "wait_for_the_robots",
     "waits_for_poll",
 ]
 
@@ -1459,6 +1460,12 @@ def validate_workflow_edition(edition: builtins.str) -> builtins.str:
     r"""
     Refuse a workflow edition this build does not know, naming it, the editions
     this build knows, and the remedy; return it trimmed otherwise.
+    """
+
+def wait_for_the_robots(limit_s: builtins.float, stops: builtins.bool) -> None:
+    r"""
+    Wait until every run on a robot that a signal stopped has given it back, `limit_s` at most.
+    `stops` every such run first.
     """
 
 def waits_for_poll() -> builtins.bool:

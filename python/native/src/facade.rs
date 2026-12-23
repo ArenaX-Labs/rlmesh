@@ -561,9 +561,25 @@ pub(crate) fn signal_poll(
     error: LastPyError,
     cancel: impl Fn() + Send + Sync + 'static,
 ) -> Arc<dyn Fn() + Send + Sync> {
+    run_poll(error, None, cancel)
+}
+
+/// `refuse` raises once a signal is ending the program. That ends the run too: one that began in
+/// that moment did not hear of it.
+pub(crate) fn run_poll(
+    error: LastPyError,
+    refuse: Option<Py<PyAny>>,
+    cancel: impl Fn() + Send + Sync + 'static,
+) -> Arc<dyn Fn() + Send + Sync> {
+    let refused = move || {
+        let refuse = refuse.as_ref();
+        refuse.is_some_and(|refuse| Python::attach(|py| refuse.call1(py, (false,)).is_err()))
+    };
     Arc::new(move || {
         if let Err(err) = crate::client::check_signals() {
             crate::model::keep_signalled(&error, err);
+            cancel();
+        } else if refused() {
             cancel();
         }
     })

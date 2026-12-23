@@ -317,10 +317,12 @@ impl Signals {
         mode: RunMode,
     ) -> Self {
         let trigger = ShutdownTrigger::new();
-        let scope = signals::enter_robot(trigger.clone());
+        let is_back = CancellationToken::new();
+        let scope = signals::enter_robot(trigger.clone(), is_back.clone());
         let (controller, cancelled) = (Arc::clone(controller), cancelled.clone());
         let signalled = trigger.cancelled_owned();
         let watch = crate::drive::runtime().spawn(async move {
+            let _is_back = is_back.drop_guard();
             signalled.await;
             controller.stop();
             cancelled.cancel();

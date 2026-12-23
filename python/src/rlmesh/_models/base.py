@@ -1438,6 +1438,7 @@ class ModelBase(Generic[ObsT, ActT]):
           for that lane alone.
         - A result with ``latency`` cannot be compared with one without it.
         """
+        from .._control import _signals  # pyright: ignore[reportPrivateUsage]
         from ._eval import Interrupted, NativeRunContext, as_hooks
         from ._facade import EnvTarget, FacadeHookRelay, result_from_native
         from ._view import ViewerDriver, resolve_view
@@ -1481,6 +1482,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     mode=mode,
                     priority=priority,
                     resume=resume,
+                    refuse=_signals.look_before_a_run,
                 ),
             )
             failed = False
