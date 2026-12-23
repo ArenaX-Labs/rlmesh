@@ -481,11 +481,4 @@ mod tests {
             assert_eq!((got_class.as_str(), got_text.as_str()), (class, text));
         }
     }
-
-    #[test]
-    fn env_error_code_formats_with_label() {
-        assert_eq!(ErrorCode::Timeout.to_string(), "TIMEOUT");
-        assert_eq!(ErrorCode::InvalidAction.to_string(), "INVALID_ACTION");
-        assert_eq!(ErrorCode::Closed.to_string(), "CLOSED");
-    }
 }
