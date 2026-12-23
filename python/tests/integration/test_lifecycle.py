@@ -911,6 +911,55 @@ def test_a_fork_during_the_first_run_waits_for_its_imports() -> None:
     assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
 
 
+_FORKS_WITH_A_LOCK = """
+import importlib, importlib.machinery, logging, os, signal, sys, threading, rlmesh
+from rlmesh import _exit
+
+_exit._IMPORTS_S = 0.3
+held = logging._lock if sys.argv[1] == "logging's lock" else threading.Lock()
+began = threading.Event()
+
+class Wants:
+    def find_spec(self, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, self) if name == "rlmesh.wants" else None
+    def create_module(self, spec):
+        return None
+    def exec_module(self, module):
+        began.set()
+        with held:
+            pass
+
+sys.meta_path.insert(0, Wants())
+signal.alarm(20)  # ends a fork that waits for ever
+with held:
+    wants = threading.Thread(target=importlib.import_module, args=("rlmesh.wants",))
+    wants.start()
+    assert began.wait(20)
+    child = os.fork()
+    if child == 0:
+        os._exit(0)
+wants.join()
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("lock", ["the program's lock", "logging's lock"])
+def test_a_fork_ends_though_an_import_wants_a_lock_of_the_forking_thread(
+    lock: str,
+) -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_WITH_A_LOCK, lock],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
+
+
 _FORKS_AFTER_A_RUN_ELSEWHERE = """
 import os, signal, sys, rlmesh
 

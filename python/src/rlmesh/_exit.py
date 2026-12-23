@@ -13,9 +13,9 @@ And so it may, on 3.14 too, when a Ctrl-C ends the exit's wait.
 
 from __future__ import annotations
 
+import _thread
 import atexit
 import contextlib
-import importlib
 import os
 import sys
 import time
@@ -44,6 +44,7 @@ _LIMIT_S = 5.0
 _TELL_S = 1.0
 #: At least, also when the bindings used up the limit: such a thread only needs Python's lock.
 _ARRIVE_S = 1.0
+_IMPORTS_S = 2.0
 _PYTHON_STOPS_THREADS = sys.version_info >= (3, 14)
 
 
@@ -130,15 +131,16 @@ _ = atexit.register(_at_exit)
 def _finish_imports() -> None:
     """Wait for the modules of ours that another thread is importing, as a first run does.
 
-    A forked child would wait for that thread for ever.
+    A forked child would wait for that thread for ever. The wait has an end, as that thread may need
+    a lock that this one holds.
     """
     locks = getattr(sys.modules.get("importlib._bootstrap"), "_module_locks", {})
-    waited: set[str] = set()
-    while names := {name for name in list(locks) if _is_ours(name)} - waited:
-        for name in names:
-            with contextlib.suppress(Exception):
-                importlib.import_module(name)
-        waited |= names
+    ends, here = time.monotonic() + _IMPORTS_S, _thread.get_ident()
+    while time.monotonic() < ends:
+        held = [lock() for name, lock in list(locks.items()) if _is_ours(name)]
+        if all(lock is None or lock.owner in (None, here) for lock in held):
+            return
+        time.sleep(0.001)
 
 
 def _is_ours(name: object) -> bool:
