@@ -220,8 +220,8 @@ mod tests {
     use image::ImageEncoder;
 
     use super::{NodeBuilder, decode_frame, transform_obs};
-    use crate::apply::{CustomTransform, Value};
     use crate::error::ApplyError;
+    use crate::host::{CustomTransform, Value};
     use crate::path::NodePath;
     use crate::plans::{CustomPlan, ObsPlan};
 

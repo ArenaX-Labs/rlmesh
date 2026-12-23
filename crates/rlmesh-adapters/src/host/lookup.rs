@@ -171,7 +171,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::numeric_vector;
-    use crate::apply::Value;
+    use crate::host::Value;
 
     #[test]
     fn a_numeric_input_reads_a_data_mapping_and_refuses_bytes() {

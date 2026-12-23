@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use rlmesh_spaces::scalar::encode_i64_scalars;
 use rlmesh_spaces::{SpaceKind, SpaceSpec, SpaceValue, Tensor};
 
-use crate::apply::value::{cast, to_f64_vec};
-use crate::apply::{CustomTransform, Value};
 use crate::error::ApplyError;
+use crate::host::value::{cast, to_f64_vec};
+use crate::host::{CustomTransform, Value};
 use crate::path::NodePath;
 use crate::plans::{Binding as ResolvedAdapter, ImagePlan, ObsPlan, StackedPlacement};
 use crate::spec::StackPad;
@@ -239,7 +239,7 @@ impl<const N: usize> From<[Tensor; N]> for Window {
 
 fn black_frame(frame: &Tensor, plan: &ImagePlan) -> Result<Tensor, ApplyError> {
     let level = plan.normalize.map_or(0.0, |(low, _)| f64::from(low as f32));
-    crate::apply::value::encode_f64_to(
+    crate::host::value::encode_f64_to(
         vec![level; frame.numel()],
         frame.shape().to_vec(),
         frame.dtype(),
@@ -310,18 +310,14 @@ pub fn assemble_obs(
     } else {
         None
     };
-    let mut payload = crate::apply::obs::transform_obs(
-        &adapter.obs_plans,
-        raw_obs,
-        customs,
-        previous.as_deref(),
-    )?;
+    let mut payload =
+        crate::host::obs::transform_obs(&adapter.obs_plans, raw_obs, customs, previous.as_deref())?;
     encodings.repack_obs(&mut payload)?;
     let stacked = adapter.stacked_placements();
     if !stacked.is_empty() {
         let windows = buffers.episode(episode_id);
         for entry in stacked {
-            let slot = crate::apply::lookup::resolve_source_mut(&mut payload, &entry.placement)?;
+            let slot = crate::host::lookup::resolve_source_mut(&mut payload, &entry.placement)?;
             if !matches!(slot, Value::Tensor(_)) {
                 return Err(ApplyError::new(format!(
                     "frame-stacked input '{}' must be a tensor",
@@ -360,7 +356,7 @@ pub fn observe_obs(
     if stacked.is_empty() {
         return Ok(());
     }
-    let frames = crate::apply::obs::observe_obs(&adapter.obs_plans, stacked, raw_obs)?;
+    let frames = crate::host::obs::observe_obs(&adapter.obs_plans, stacked, raw_obs)?;
     let windows = buffers.episode(episode_id);
     for (entry, frame) in stacked.iter().zip(frames) {
         let ObsPlan::Image(image_plan) = &adapter.obs_plans[entry.plan_index] else {
@@ -399,7 +395,7 @@ pub fn convert_action(
     encodings: &dyn EncodingTransform,
 ) -> Result<SpaceValue, ApplyError> {
     encodings.repack_action(action)?;
-    let env_action = crate::apply::transform_action(adapter, action)?;
+    let env_action = crate::host::transform_action(adapter, action)?;
     tensor_to_space_value(env_action, action_space)
 }
 
@@ -415,7 +411,7 @@ pub fn record_action(
     if !adapter.reads_previous_action() {
         return Ok(());
     }
-    let row = crate::apply::lookup::numeric_vector(raw_action)?;
+    let row = crate::host::lookup::numeric_vector(raw_action)?;
     if row.len() != adapter.action_plan.in_dim as usize {
         return Err(ApplyError::new(format!(
             "cannot record the action executed at step {step}: it has {} elements but the \

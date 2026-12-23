@@ -2,10 +2,10 @@
 //! plans. Within `v1` the JSON only gains optional fields, and the vectors in `conformance/` pin
 //! it.
 
-mod apply;
 mod binder;
 mod envelope;
 mod error;
+mod host;
 mod join;
 mod keys;
 mod resolve;
@@ -23,12 +23,12 @@ pub mod v1 {
     pub use crate::roles;
 
     pub use crate::advisory::{Advisory, AdvisorySeverity};
-    pub use crate::apply::{
+    pub use crate::envelope::{EnvelopeError, Kind, build_describe_envelope};
+    pub use crate::error::{AdapterResolutionError, ErrorCode};
+    pub use crate::host::{
         ApplyError, CustomTransform, Jpeg, NoCustoms, RESAMPLES, SkipCustoms, Value,
         transform_action, transform_obs,
     };
-    pub use crate::envelope::{EnvelopeError, Kind, build_describe_envelope};
-    pub use crate::error::{AdapterResolutionError, ErrorCode};
     pub use crate::join::{JoinError, join, join_for_author};
     pub use crate::keys::{
         DESCRIBE_METADATA_KEY, DESCRIBE_SCHEMA_VERSION, ENV_BRANCH_METADATA_KEY, ENV_METADATA_KEY,

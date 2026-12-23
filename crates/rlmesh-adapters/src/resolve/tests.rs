@@ -538,8 +538,8 @@ mod part {
 mod labels {
     use std::collections::BTreeMap;
 
-    use crate::apply::{NoCustoms, Value};
     use crate::error::ErrorCode;
+    use crate::host::{NoCustoms, Value};
     use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
@@ -619,7 +619,7 @@ mod labels {
     }
 
     fn tensor(values: &[f32]) -> Value {
-        Value::Tensor(crate::apply::value::tensor_from_f32(
+        Value::Tensor(crate::host::value::tensor_from_f32(
             vec![values.len() as i64],
             values,
         ))
@@ -649,14 +649,14 @@ mod labels {
         raw.insert("joint_pos".to_owned(), tensor(&sdk_values));
         raw.insert("joint_vel".to_owned(), tensor(&sdk_values));
         let Value::Map(payload) =
-            crate::apply::transform_obs(&adapter, &raw, &NoCustoms).expect("apply")
+            crate::host::transform_obs(&adapter, &raw, &NoCustoms).expect("apply")
         else {
             panic!("expected a map");
         };
         let Value::Tensor(obs) = &payload["obs"] else {
             panic!("expected a tensor");
         };
-        let obs = crate::apply::value::to_f32_vec(obs);
+        let obs = crate::host::value::to_f32_vec(obs);
         let expected_pos: Vec<f32> = ISAAC
             .iter()
             .enumerate()
@@ -666,8 +666,8 @@ mod labels {
             assert!((got - want).abs() < 1e-6, "{obs:?}");
         }
         assert!((obs[12] - 3.0 * 0.05).abs() < 1e-6, "{obs:?}");
-        let action = crate::apply::transform_action(&adapter, &tensor(&[1.0; 12])).expect("apply");
-        let action = crate::apply::value::to_f32_vec(&action);
+        let action = crate::host::transform_action(&adapter, &tensor(&[1.0; 12])).expect("apply");
+        let action = crate::host::value::to_f32_vec(&action);
         let expected_act: Vec<f32> = (0..12)
             .map(|j| [0.125, 0.25, 0.25][j % 3] + [0.0, 0.8, -1.5][j % 3])
             .collect();
@@ -923,7 +923,7 @@ mod labels {
         let Value::Tensor(obs) = &payload["obs"] else {
             panic!("expected a tensor");
         };
-        crate::apply::value::to_f32_vec(obs)
+        crate::host::value::to_f32_vec(obs)
     }
 
     #[test]
@@ -949,14 +949,14 @@ mod labels {
         };
         assert_eq!(plan.native_width, Some(45));
         let Value::Map(payload) =
-            crate::apply::transform_obs(&adapter, &go2_body_raw(), &NoCustoms).expect("apply")
+            crate::host::transform_obs(&adapter, &go2_body_raw(), &NoCustoms).expect("apply")
         else {
             panic!("expected a map");
         };
         let Value::Tensor(obs) = &payload["obs"] else {
             panic!("expected a tensor");
         };
-        assert_eq!(&crate::apply::value::to_f32_vec(obs)[33..], &[0.0; 12]);
+        assert_eq!(&crate::host::value::to_f32_vec(obs)[33..], &[0.0; 12]);
         let mut buffers = crate::stateful::FrameBuffers::new();
         assert_eq!(&assembled(&adapter, &mut buffers, 0)[33..], &[0.0; 12]);
         let raw: Vec<f32> = (0..12).map(|i| 0.1 * i as f32).collect();
@@ -1291,8 +1291,8 @@ mod projection {
 }
 
 mod convention {
-    use crate::apply::value::{Value, tensor_from_f32, to_f32_vec};
     use crate::error::ErrorCode;
+    use crate::host::value::{Value, tensor_from_f32, to_f32_vec};
     use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
@@ -1334,7 +1334,7 @@ mod convention {
 
     fn act(adapter: &crate::plans::Binding, values: &[f32]) -> Vec<f32> {
         let raw = Value::Tensor(tensor_from_f32(vec![values.len() as i64], values));
-        to_f32_vec(&crate::apply::transform_action(adapter, &raw).expect("apply"))
+        to_f32_vec(&crate::host::transform_action(adapter, &raw).expect("apply"))
     }
 
     #[test]
@@ -1494,7 +1494,7 @@ mod convention {
             Value::Tensor(tensor_from_f32(vec![2], &[0.25, 1.0])),
         )]);
         let Value::Tensor(state) =
-            crate::apply::transform_obs(&adapter, &obs, &crate::apply::NoCustoms).expect("apply")
+            crate::host::transform_obs(&adapter, &obs, &crate::host::NoCustoms).expect("apply")
         else {
             panic!("a lone state input is its tensor");
         };
@@ -1555,7 +1555,7 @@ mod describe {
     use std::collections::BTreeMap;
 
     use crate::advisory::AdvisorySeverity;
-    use crate::apply::{NoCustoms, Value};
+    use crate::host::{NoCustoms, Value};
     use crate::resolve::resolve;
     use crate::space_view::SpaceView;
     use crate::spec::{EnvTags, ModelSpec};
@@ -1677,7 +1677,7 @@ mod describe {
             Value::Tensor(Tensor::from_vec(vec![value; 192], vec![8, 8, 3], DType::Uint8).unwrap())
         };
         let obs = BTreeMap::from([("cam0".to_owned(), frame(7)), ("cam1".to_owned(), frame(9))]);
-        let Value::Map(payload) = crate::apply::transform_obs(&adapter, &obs, &NoCustoms).unwrap()
+        let Value::Map(payload) = crate::host::transform_obs(&adapter, &obs, &NoCustoms).unwrap()
         else {
             panic!("a keyed payload is a map");
         };

@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{
     CHANNEL_ORDERS, CROP_MODES, FRAMES, FitMode, PROVENANCES, REFERENCES, RotationEncoding,
 };
-use crate::apply::RESAMPLES;
+use crate::host::RESAMPLES;
 use rlmesh_protocol::spec::Projection;
 
 pub fn unknown_word(field: &str, word: &str) -> Option<String> {

@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use crate::advisory::Advisory;
-use crate::apply::RESAMPLES;
 use crate::binder::bind::{LeafKey, Projections, Result, dtype, err, find_leaf};
 use crate::binder::error::ErrorCode;
 use crate::binder::fmt::{quoted, quoted_leaf_keys};
 use crate::binder::path::NodePath;
 use crate::binder::plan::{CropPlan, ImagePlan};
 use crate::binder::state::part_suffix;
+use crate::host::RESAMPLES;
 use crate::roles::registry;
 use crate::spec::{CHANNEL_ORDERS, CROP_MODES, EnvImage, Image, StackPad};
 use rlmesh_protocol::spec::controller::{ImageLayout, Resample};
