@@ -5,7 +5,9 @@ pub use serve::{ServeCommand, check_serve_command, parse_serve_command, shell_wo
 use std::collections::BTreeMap;
 
 use rlmesh::binding::{Edition, PROTOCOL_GENERATION};
-use rlmesh_session::wire::version::{WIRE_REVISION, wire_revision_name};
+use rlmesh_session::wire::version::{
+    PAIR_REVISION, PAIR_SINCE_WIRE_REVISION, WIRE_REVISION, wire_revision_name,
+};
 use serde::{Deserialize, Serialize};
 
 pub const DESCRIBE_LABEL: &str = "dev.rlmesh.describe";
@@ -227,6 +229,8 @@ pub struct DescribeRuntime {
     #[serde(default)]
     pub session_wire_revision: Option<u32>,
     #[serde(default)]
+    pub pair_revision: Option<u32>,
+    #[serde(default)]
     pub workflow_edition: Option<String>,
     #[serde(default)]
     pub os: Option<String>,
@@ -445,7 +449,7 @@ pub fn check_editions(runtime: &DescribeRuntime, target: &EditionTarget) -> Chec
             report.passed.push(format!(
                 "editions: protocol generation {PROTOCOL_GENERATION}"
             ));
-            check_wire_revision(runtime.session_wire_revision, target, &mut report);
+            check_revision(runtime, target, &mut report);
         }
     }
     match runtime
@@ -486,6 +490,46 @@ pub fn check_editions(runtime: &DescribeRuntime, target: &EditionTarget) -> Chec
         )),
     }
     report
+}
+
+/// The first release with the pair is the only one whose label does not name its pair revision.
+fn unnamed_pair_revision(session: u32) -> Option<u32> {
+    (session == PAIR_SINCE_WIRE_REVISION).then_some(1)
+}
+
+impl DescribeRuntime {
+    fn spoken_pair_revision(&self) -> Option<u32> {
+        self.pair_revision
+            .or_else(|| unnamed_pair_revision(self.session_wire_revision?))
+    }
+}
+
+impl EditionTarget {
+    fn spoken_pair_revision(&self) -> Option<u32> {
+        let session = self.wire_revision?;
+        (session == WIRE_REVISION)
+            .then_some(PAIR_REVISION)
+            .or_else(|| unnamed_pair_revision(session))
+    }
+}
+
+/// An image is an env or a model, which its driver reaches over the pair: the robot session's
+/// revision decides only for an image or a target from before the pair.
+fn check_revision(runtime: &DescribeRuntime, target: &EditionTarget, report: &mut CheckReport) {
+    match (
+        runtime.spoken_pair_revision(),
+        target.spoken_pair_revision(),
+    ) {
+        (Some(image), Some(own)) if image == own => {
+            report.passed.push(format!("editions: pair revision {own}"));
+        }
+        (Some(image), Some(own)) => report.failed.push(format!(
+            "editions: the image speaks pair revision {image}, {} speaks pair revision {own}; \
+             rebuild the image with the rlmesh release {} runs",
+            target.name, target.name,
+        )),
+        _ => check_wire_revision(runtime.session_wire_revision, target, report),
+    }
 }
 
 fn check_wire_revision(image: Option<u32>, target: &EditionTarget, report: &mut CheckReport) {

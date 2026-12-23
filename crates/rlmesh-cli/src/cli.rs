@@ -395,7 +395,8 @@ pub struct CheckImageArgs {
     #[arg(long, value_name = "LIST", value_delimiter = ',')]
     pub platform_editions: Vec<String>,
     /// The session wire revision the target platform's runtime speaks
-    /// (`rlmesh.build_info().session_wire_revision` there); the image's must equal it.
+    /// (`rlmesh.build_info().session_wire_revision` there). It says which pair revision that
+    /// runtime speaks, and the image's must equal that one.
     #[arg(long, value_name = "N")]
     pub platform_wire_revision: Option<u32>,
     /// Print the report as JSON: `{"failed","warnings","not_checked","passed"}`.
