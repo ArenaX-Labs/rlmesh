@@ -180,16 +180,17 @@ impl Capture {
             .map(|(prefix, _)| prefix.clone())
             .unwrap_or_default()
     }
-    fn adopt_episode(&self) -> Vec<MediaRef> {
+    /// The videos and the seed of the episode that just ended.
+    fn adopt_episode(&self) -> (Vec<MediaRef>, Option<i64>) {
         let Some(tap) = &self.tap else {
-            return Vec::new();
+            return Default::default();
         };
         let (record, root) = {
             let mut artifacts = lock(tap);
             (artifacts.take_finished(), artifacts.root().to_path_buf())
         };
         let Some(record) = record else {
-            return Vec::new();
+            return Default::default();
         };
         let prefix = self.tree_prefix();
         let dir = super::artifacts::schema::episode_dir(record.episode_index);
@@ -202,7 +203,7 @@ impl Capture {
         {
             state.adopt(root.join(&path), format!("{prefix}/{path}"));
         }
-        record
+        let media = record
             .recordings
             .iter()
             .map(|r| MediaRef {
@@ -215,7 +216,8 @@ impl Capture {
                 height: Some(i64::from(r.height)),
                 fps: Some(f64::from(r.fps)),
             })
-            .collect()
+            .collect();
+        (media, record.seed)
     }
     fn carry(&self, source: &str, index: i64) -> Result<Option<MediaRef>> {
         let root = std::env::current_dir()
@@ -333,7 +335,7 @@ impl RunHooks for Capture {
     }
     fn on_episode_end(&mut self, result: &EpisodeResult) -> Result<()> {
         let index = lock(&self.state).workloads[self.index].episodes.len() as i64;
-        let mut media = self.adopt_episode();
+        let (mut media, seed) = self.adopt_episode();
         for (camera, cam) in std::mem::take(&mut self.writers) {
             match cam.writer.finish() {
                 Ok(stats) => {
@@ -366,14 +368,12 @@ impl RunHooks for Capture {
                 Err(err) => warn(format!("recorder: dropping env video: {err}")),
             }
         }
+        let mut record =
+            EpisodeRecord::from_result(result, index, self.options.included_in_metrics, media);
+        record.seed = record.seed.or(seed);
         lock(&self.state).workloads[self.index]
             .episodes
-            .push(EpisodeRecord::from_result(
-                result,
-                index,
-                self.options.included_in_metrics,
-                media,
-            ));
+            .push(record);
         Ok(())
     }
     fn on_run_end(&mut self, result: &RunResult) -> Result<()> {

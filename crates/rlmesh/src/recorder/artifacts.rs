@@ -495,11 +495,11 @@ impl EpisodeArtifacts {
             attempt: self.options.attempt,
             episode_index: episode.index,
             env_index: episode.env_index,
-            seed: episode
-                .info_seed
-                .or_else(|| info_seed(event.final_info.as_ref()))
-                .or(event.seed)
-                .or(episode.seed),
+            seed: event
+                .seed
+                .or(episode.seed)
+                .or(episode.info_seed)
+                .or_else(|| info_seed(event.final_info.as_ref())),
             trial_index: event.trial_index.or(episode.trial_index),
             reward: event.cumulative_reward,
             steps,

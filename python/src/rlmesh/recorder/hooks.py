@@ -257,7 +257,9 @@ class CaptureHooks(RunHooks):
     def on_episode_end(self, result: EpisodeResult) -> None:
         """Finalize this episode's media and append its record to the workload."""
         index = len(self._workload.episodes)
-        media = self._adopt_episode()
+        media, seed = self._adopt_episode()
+        if result.seed is None:
+            result = dataclasses.replace(result, seed=seed)
         for camera, cam in self._writers.items():
             try:
                 meta = cam.writer.finish()
@@ -301,20 +303,21 @@ class CaptureHooks(RunHooks):
         )
         self._writers = {}
 
-    def _adopt_episode(self) -> list[MediaRef]:
+    def _adopt_episode(self) -> tuple[list[MediaRef], int | None]:
+        """The videos and the seed of the episode that just ended."""
         if self._tree is None:
-            return []
+            return [], None
         tap, root, prefix = self._tree
         raw = tap.take_finished()
         if raw is None:
-            return []
+            return [], None
         record = json.loads(raw)
         episode_dir = f"episodes/ep{record['episodeIndex']:06d}"
         for path in [f["path"] for f in record["files"]] + [
             f"{episode_dir}/episode.json"
         ]:
             self._stager.adopt(os.path.join(root, path), f"{prefix}/{path}")
-        return [
+        media = [
             MediaRef(
                 camera=f"{r['camera']}.{r['stream']}",
                 kind="video",
@@ -327,6 +330,7 @@ class CaptureHooks(RunHooks):
             )
             for r in record["recordings"]
         ]
+        return media, record.get("seed")
 
     def on_run_end(self, result: RunResult) -> None:
         """Keep the run's telemetry; flag cameras that never yielded a frame."""

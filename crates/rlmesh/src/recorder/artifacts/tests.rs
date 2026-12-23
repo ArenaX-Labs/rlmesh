@@ -722,6 +722,67 @@ fn a_run_after_a_failed_one_overwrites_no_episode_and_lists_its_own() {
     assert_eq!(listed, kept.map(|(_, seed)| Some(seed)));
 }
 
+struct Seeded(Scene);
+impl Env for Seeded {
+    fn observation_space(&self) -> Space {
+        self.0.observation_space()
+    }
+    fn action_space(&self) -> Space {
+        self.0.action_space()
+    }
+    fn reset(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&InfoDict>,
+    ) -> Result<(Value, InfoDict)> {
+        let (observation, mut info) = self.0.reset(seed, options)?;
+        info.insert("seed", 7_i64);
+        Ok((observation, info))
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        self.0.step(action)
+    }
+}
+
+#[test]
+fn an_episode_is_recorded_under_the_runs_seed_before_the_envs() {
+    for (seeds, recorded) in [(Some(vec![41]), 41), (None, 7)] {
+        let mut recorder = Recorder::new(RecorderOptions::default()).unwrap();
+        let mut capture = recorder
+            .capture(
+                "policy",
+                "scene",
+                RecorderCaptureOptions {
+                    record: Some(RecordSpec::default()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut env = Seeded(Scene {
+            episode: 0,
+            step: 0,
+        });
+        still()
+            .run(
+                &mut env,
+                RunOptions {
+                    seeds,
+                    hooks: Some(&mut *capture),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let bundle = recorder
+            .export_(out.path().join("bundle"), RecorderExportOptions::default())
+            .unwrap();
+        let episode = "workloads/c0001/attempts/a001/episodes/ep000001/episode.json";
+        assert_eq!(read_json(&bundle.join(episode))["seed"], recorded);
+        let result = &read_json(&bundle.join("result.json"))["workloads"][0];
+        assert_eq!(result["episodes"][0]["seed"], recorded);
+    }
+}
+
 fn still() -> Model {
     Model::new(
         |_: Value| Ok(Value::List(vec![Value::Float(0.)])),

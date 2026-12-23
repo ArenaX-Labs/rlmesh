@@ -553,6 +553,33 @@ def test_an_episode_a_failed_run_did_not_report_takes_no_later_one_s_files(
     assert kept == [e["seed"] for e in workload["episodes"]] == [0, 10, 11]
 
 
+@pytest.mark.parametrize(
+    ("given", "recorded"), [({"seeds": [41, 42]}, [41, 42]), ({"episodes": 2}, [7, 7])]
+)
+def test_an_episode_is_recorded_under_the_run_s_seed_before_the_env_s(
+    tmp_path: Path, given: dict[str, Any], recorded: list[int]
+) -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {"seed": 7}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {"seed": 8}
+
+    rec = Recorder()
+    Model(lambda _: 0).run(_Env(), hooks=rec.record(model="m", env="e"), **given)
+    out = rec.export(tmp_path / "bundle")
+    workload = json.loads((out / "result.json").read_text())["workloads"][0]
+    records = sorted((out / workload["artifactRoot"]).glob("episodes/*/episode.json"))
+    assert [json.loads(path.read_text())["seed"] for path in records] == recorded
+    assert [episode["seed"] for episode in workload["episodes"]] == recorded
+
+
 def test_another_thread_reads_the_document_while_the_recorder_warns() -> None:
     program = """
 import threading, warnings
