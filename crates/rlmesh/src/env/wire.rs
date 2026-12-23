@@ -428,7 +428,7 @@ impl WireLaneAdapter {
                 options: lane_options[pos].clone(),
                 timeout_ms,
             };
-            self.lanes.reset(lane, request)
+            self.lanes.reset(lane, request, lanes.len() == 1)
         }))
         .await;
         let call_ns = elapsed_ns(call_started);
@@ -487,6 +487,7 @@ impl WireLaneAdapter {
                     action: Some(action),
                     timeout_ms,
                 },
+                lanes.len() == 1,
             )
         }))
         .await;
@@ -543,7 +544,7 @@ impl WireLaneAdapter {
             lanes
                 .iter()
                 .zip(per_lane)
-                .map(|(&lane, actions)| self.lanes.plan(lane, actions)),
+                .map(|(&lane, actions)| self.lanes.plan(lane, actions, lanes.len() == 1)),
         )
         .await;
         gather_lane_results(results?, &lanes, "plan").map(|_| ())
@@ -687,6 +688,10 @@ mod served {
 
         fn subset_step(&self) -> bool {
             true
+        }
+
+        fn stopped_by(&self, stop: tokio_util::sync::CancellationToken) {
+            self.lanes.stopped_by(stop);
         }
 
         fn steps_off_runtime(&self) -> bool {

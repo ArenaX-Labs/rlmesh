@@ -58,6 +58,8 @@ enum ServerState {
     StartingBackground,
     RunningForeground,
     RunningBackground(JoinHandle<ServeResult>),
+    /// Told to stop, and its env not closed yet.
+    Stopping,
     Stopped,
 }
 
@@ -313,7 +315,7 @@ impl PyEnvServer {
                     *state = ServerState::RunningBackground(handle);
                     None
                 }
-                ServerState::Stopped => Some(handle),
+                ServerState::Stopping => Some(handle),
                 previous => {
                     *state = previous;
                     None
@@ -322,7 +324,7 @@ impl PyEnvServer {
         };
 
         if let Some(handle) = action {
-            py.detach(|| join_background_server(handle))?;
+            return self.closed(py.detach(|| join_background_server(handle)));
         }
 
         Ok(())
@@ -333,6 +335,13 @@ impl PyEnvServer {
     fn wait(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
         let timeout = parse_wait_timeout(timeout)?;
         self.refuse_inherited()?;
+        if super::py_environment::in_server_callback(self.id) {
+            let state = self.state.lock().expect("server state mutex poisoned");
+            return Ok(matches!(
+                *state,
+                ServerState::Stopping | ServerState::Stopped
+            ));
+        }
         py.detach(|| wait_background_server(&self.state, timeout))
     }
 
@@ -346,7 +355,7 @@ impl PyEnvServer {
         if super::py_environment::in_server_callback(self.id) {
             let mut state = self.state.lock().expect("server state mutex poisoned");
             if matches!(*state, ServerState::RunningForeground) {
-                *state = ServerState::Stopped;
+                *state = ServerState::Stopping;
             }
             return Ok(());
         }
@@ -359,21 +368,28 @@ impl PyEnvServer {
 
         let action = {
             let mut state = self.state.lock().expect("server state mutex poisoned");
-            match std::mem::replace(&mut *state, ServerState::Stopped) {
+            match std::mem::replace(&mut *state, ServerState::Stopping) {
                 ServerState::Ready(resources) => ShutdownAction::Cleanup(resources),
                 ServerState::RunningBackground(handle) => ShutdownAction::Join(handle),
                 ServerState::StartingBackground
                 | ServerState::RunningForeground
-                | ServerState::Stopped => ShutdownAction::None,
+                | ServerState::Stopping => ShutdownAction::None,
+                ServerState::Stopped => {
+                    *state = ServerState::Stopped;
+                    ShutdownAction::None
+                }
             }
         };
 
         match action {
             ShutdownAction::None => Ok(()),
-            ShutdownAction::Cleanup(resources) => py
-                .detach(|| cleanup_ready_resources(*resources))
-                .map_err(serve_failed),
-            ShutdownAction::Join(handle) => py.detach(|| join_background_server(handle)),
+            ShutdownAction::Cleanup(resources) => self.closed(
+                py.detach(|| cleanup_ready_resources(*resources))
+                    .map_err(serve_failed),
+            ),
+            ShutdownAction::Join(handle) => {
+                self.closed(py.detach(|| join_background_server(handle)))
+            }
         }
     }
 }
@@ -394,6 +410,12 @@ pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) {
 }
 
 impl PyEnvServer {
+    /// Ends every [`Self::wait`]: the env has closed, with `result`.
+    fn closed(&self, result: PyResult<()>) -> PyResult<()> {
+        *self.state.lock().expect("server state mutex poisoned") = ServerState::Stopped;
+        result
+    }
+
     /// Whether a forked process inherited this server: the threads that serve and close it are its
     /// parent's, and nothing here could wait for them.
     fn inherited(&self) -> bool {
@@ -470,7 +492,9 @@ fn wait_background_server(
                         _ => unreachable!("server state changed while locked"),
                     }
                 }
-                ServerState::RunningBackground(_) | ServerState::StartingBackground => None,
+                ServerState::RunningBackground(_)
+                | ServerState::StartingBackground
+                | ServerState::Stopping => None,
                 ServerState::Stopped => return Ok(true),
                 ServerState::Ready(_) => {
                     return Err(py_runtime_err("wait() called before start()"));
@@ -533,8 +557,8 @@ fn take_resources(
                 "{action}() called while server is already running in the background"
             )))
         }
-        ServerState::Stopped => {
-            *guard = ServerState::Stopped;
+        previous @ (ServerState::Stopping | ServerState::Stopped) => {
+            *guard = previous;
             Err(py_runtime_err(format!(
                 "{action}() called after the server has been stopped"
             )))

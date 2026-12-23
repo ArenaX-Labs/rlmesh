@@ -2,7 +2,6 @@
 //! a background serve, and cleaning up what it held.
 
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::lifecycle::{ShutdownTrigger, await_close_with_timeout};
@@ -54,54 +53,30 @@ impl Shared {
     }
 }
 pub(super) struct BackgroundCancel {
-    pub(super) stop: Arc<std::sync::atomic::AtomicBool>,
     pub(super) probe: Arc<CancelProbe>,
-    pub(super) thread: Option<JoinHandle<()>>,
+    _on_fire: Arc<crate::ext::OnFire>,
 }
 impl BackgroundCancel {
     pub(super) fn start(
         subscription: crate::ext::CancelSubscription,
         trigger: ShutdownTrigger,
-    ) -> Result<Self> {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let stop = Arc::new(AtomicBool::new(false));
+    ) -> Self {
         let probe = Arc::new(CancelProbe {
             subscription,
             trigger,
             cancelled: Mutex::new(false),
         });
-        let (stop_flag, watched) = (Arc::clone(&stop), Arc::clone(&probe));
-        let thread = std::thread::Builder::new()
-            .name("rlmesh-factory-cancel".into())
-            .spawn(move || {
-                while !stop_flag.load(Ordering::SeqCst) {
-                    watched.sample();
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            })
-            .map_err(|err| {
-                Error::Internal(format!("failed to spawn cancellation watcher: {err}"))
-            })?;
-        Ok(Self {
-            stop,
+        let watched = Arc::clone(&probe);
+        let on_fire: Arc<crate::ext::OnFire> = Arc::new(move || watched.sample());
+        probe.subscription.on_fire(&on_fire);
+        on_fire();
+        Self {
             probe,
-            thread: Some(thread),
-        })
-    }
-    pub(super) fn stop(mut self) -> bool {
-        self.finish();
-        *lock(&self.probe.cancelled)
-    }
-    fn finish(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            _on_fire: on_fire,
         }
     }
-}
-impl Drop for BackgroundCancel {
-    fn drop(&mut self) {
-        self.finish();
+    pub(super) fn stop(self) -> bool {
+        *lock(&self.probe.cancelled)
     }
 }
 

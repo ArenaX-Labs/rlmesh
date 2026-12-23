@@ -196,13 +196,11 @@ fn background_cancel_records_only_the_winning_trigger() {
     for cancel_first in [false, true] {
         let token = CancelToken::new();
         let trigger = ShutdownTrigger::new();
-        let watcher = BackgroundCancel::start(token.subscribe(), trigger.clone()).unwrap();
+        let watcher = BackgroundCancel::start(token.subscribe(), trigger.clone());
         if !cancel_first {
             assert!(trigger.trigger("remote shutdown"));
         }
         token.cancel();
-        watcher.probe.sample();
-        assert_eq!(watcher.stop(), cancel_first);
         assert_eq!(
             trigger.reason().as_deref(),
             Some(if cancel_first {
@@ -211,6 +209,7 @@ fn background_cancel_records_only_the_winning_trigger() {
                 "remote shutdown"
             })
         );
+        assert_eq!(watcher.stop(), cancel_first);
         assert!(!token.take());
         token.cancel();
         assert!(token.take());
@@ -218,28 +217,9 @@ fn background_cancel_records_only_the_winning_trigger() {
 }
 #[test]
 fn early_serve_error_is_not_replaced_while_retiring_the_watcher() {
-    use std::sync::atomic::AtomicBool;
     let token = CancelToken::new();
     let (server, _) = server(&token, false, false);
-    let stop = Arc::new(AtomicBool::new(false));
-    let probe = Arc::new(CancelProbe {
-        subscription: token.subscribe(),
-        trigger: server.shutdown_handle(),
-        cancelled: Mutex::new(false),
-    });
-    let (stopping, watched) = (Arc::clone(&stop), Arc::clone(&probe));
-    let thread = std::thread::spawn(move || {
-        while !stopping.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-        token.cancel();
-        watched.sample();
-    });
-    let watcher = BackgroundCancel {
-        stop,
-        probe,
-        thread: Some(thread),
-    };
+    let watcher = BackgroundCancel::start(token.subscribe(), server.shutdown_handle());
     let result = background_outcome(
         Err(Error::Internal("injected early serve failure".into())),
         &server.shared,
@@ -252,28 +232,4 @@ fn early_serve_error_is_not_replaced_while_retiring_the_watcher() {
         server.shared.shutdown.reason().as_deref(),
         Some("serve ended")
     );
-}
-#[test]
-fn watcher_startup_failure_closes_ready_envs_and_notifies_waiters() {
-    let token = CancelToken::new();
-    let (server, closes) = server(&token, false, true);
-    let mut done = server.shared.done.subscribe();
-    assert!(!*done.borrow_and_update());
-    let result = server.spawn_background_with_watcher(
-        "start",
-        State::Starting,
-        Some(token.subscribe()),
-        |_, _| Err(Error::Internal("injected watcher spawn failure".into())),
-    );
-    assert!(
-        matches!(result, Err(Error::Internal(message)) if message == "injected watcher spawn failure")
-    );
-    assert_eq!(closes.load(Ordering::SeqCst), 1);
-    assert!(done.has_changed().unwrap(), "wake wait_async after cleanup");
-    assert!(*done.borrow_and_update());
-    assert!(server.wait(Some(Duration::ZERO)).unwrap());
-    server.shutdown().unwrap();
-    assert!(server.start().is_err());
-    token.cancel();
-    assert!(token.take(), "failed startup releases its subscription");
 }

@@ -150,6 +150,37 @@ impl Drop for ShutdownProbe {
 }
 
 #[test]
+fn wait_returns_only_once_the_env_of_a_foreground_serve_has_closed() {
+    let (closing, entered) = std::sync::mpsc::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let env = ShutdownProbe {
+        server: Arc::default(),
+        closing: Some(closing),
+        release: Some(blocked),
+        dropped: std::sync::mpsc::channel().0,
+        fail: false,
+        reenter_drop: false,
+    };
+    let server = Arc::new(EnvServer::new(env, quick()).unwrap());
+    let serving = std::thread::spawn({
+        let server = Arc::clone(&server);
+        move || server.serve()
+    });
+    while !server
+        .wait(Some(Duration::ZERO))
+        .is_err_and(|err| err.to_string().contains("foreground"))
+    {
+        std::thread::yield_now();
+    }
+    server.shutdown().unwrap();
+    entered.recv().unwrap();
+    assert!(!server.wait(Some(Duration::ZERO)).unwrap());
+    release.send(()).unwrap();
+    assert!(server.wait(None).unwrap());
+    serving.join().unwrap().unwrap();
+}
+
+#[test]
 fn shutdown_marks_reentrant_destruction_and_callback_wait() {
     for started in [false, true] {
         for close in [false, true] {

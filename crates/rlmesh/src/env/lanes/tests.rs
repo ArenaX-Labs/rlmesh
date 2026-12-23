@@ -212,7 +212,7 @@ async fn a_lane_call_may_block_in_place() {
     env.blocks_in_place = true;
     let lanes = LaneEnv::new(vec![env]).expect("one lane");
     let (result, _) = lanes
-        .step(0, spaces::request::StepRequest::default())
+        .step(0, spaces::request::StepRequest::default(), true)
         .await
         .expect("step");
     assert_eq!(result.reward, 1.0);
@@ -225,7 +225,7 @@ async fn a_lane_call_may_run_a_runtime_of_its_own() {
     env.blocks_on_a_runtime = true;
     let lanes = LaneEnv::new(vec![env]).expect("one lane");
     let (result, _) = lanes
-        .step(0, spaces::request::StepRequest::default())
+        .step(0, spaces::request::StepRequest::default(), true)
         .await
         .expect("step");
     assert_eq!(result.reward, 1.0);
@@ -238,7 +238,7 @@ async fn a_lanes_plan_runs_on_its_thread_in_order_with_its_steps() {
     let planned = std::sync::Arc::clone(&env.planned);
     let lanes = LaneEnv::new(vec![env]).unwrap();
     lanes
-        .plan(0, vec![SleepyEnv::obs(), SleepyEnv::obs()])
+        .plan(0, vec![SleepyEnv::obs(), SleepyEnv::obs()], true)
         .await
         .unwrap();
     lanes
@@ -248,6 +248,7 @@ async fn a_lanes_plan_runs_on_its_thread_in_order_with_its_steps() {
                 action: Some(SleepyEnv::obs()),
                 timeout_ms: 0,
             },
+            true,
         )
         .await
         .unwrap();
@@ -255,4 +256,41 @@ async fn a_lanes_plan_runs_on_its_thread_in_order_with_its_steps() {
     let seen = threads.lock().unwrap().clone();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0], seen[1]);
+}
+
+#[tokio::test]
+async fn a_lane_s_own_call_that_waited_for_its_thread_past_the_stop_never_reaches_the_env() {
+    let step = spaces::request::StepRequest::default;
+    let threads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let env = SleepyEnv::new(Duration::ZERO, std::sync::Arc::clone(&threads));
+    let lanes = LaneEnv::new(vec![env]).unwrap();
+    let stop = tokio_util::sync::CancellationToken::new();
+    lanes.stopped_by(stop.clone());
+    let (holding, wait) = std::sync::mpsc::channel::<()>();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn({
+        let threads = std::sync::Arc::clone(&threads);
+        move || {
+            let _held = threads.lock().unwrap();
+            holding.send(()).unwrap();
+            gone.recv().unwrap();
+        }
+    });
+    wait.recv().unwrap();
+    let mut calls = (
+        Box::pin(lanes.step(0, step(), false)),
+        Box::pin(lanes.step(0, step(), true)),
+        Box::pin(lanes.step(0, step(), false)),
+    );
+    assert!(futures::poll!(&mut calls.0).is_pending());
+    assert!(futures::poll!(&mut calls.1).is_pending());
+    assert!(futures::poll!(&mut calls.2).is_pending());
+    stop.cancel();
+    go.send(()).unwrap();
+    calls.0.await.unwrap();
+    let refused = calls.1.await.map(drop).unwrap_err().to_string();
+    assert!(refused.contains("the env stopped serving"), "{refused}");
+    calls.2.await.unwrap();
+    holder.join().unwrap();
+    assert_eq!(threads.lock().unwrap().len(), 2);
 }

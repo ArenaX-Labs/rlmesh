@@ -268,7 +268,11 @@ struct CancelState {
     generation: u64,
     subscribers: usize,
     pending: bool,
+    on_fire: Vec<std::sync::Weak<OnFire>>,
 }
+
+/// Runs in every [`CancelToken::cancel`], on its thread, while something holds it.
+pub(crate) type OnFire = dyn Fn() + Send + Sync;
 
 pub(crate) struct CancelSubscription {
     token: CancelToken,
@@ -290,6 +294,14 @@ impl CancelToken {
         if state.subscribers == 0 {
             state.pending = true;
         }
+        state.on_fire.retain(|run| run.strong_count() > 0);
+        let running: Vec<_> = state
+            .on_fire
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect();
+        drop(state);
+        running.iter().for_each(|run| run());
     }
 
     pub(crate) fn subscribe(&self) -> CancelSubscription {
@@ -333,6 +345,11 @@ pub(crate) fn or_cancelled<T>(started: Result<T>, cancels: &[CancelSubscription]
 }
 
 impl CancelSubscription {
+    pub(crate) fn on_fire(&self, run: &std::sync::Arc<OnFire>) {
+        let mut state = self.token.0.lock().unwrap_or_else(|err| err.into_inner());
+        state.on_fire.push(std::sync::Arc::downgrade(run));
+    }
+
     pub(crate) fn fired(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
             && (self.pending

@@ -369,9 +369,8 @@ impl Drop for DropCancels {
 }
 
 pub(crate) struct CancelWatcher {
-    stop: Arc<AtomicBool>,
     fired: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    _on_fire: Arc<crate::ext::OnFire>,
 }
 
 impl CancelWatcher {
@@ -379,47 +378,28 @@ impl CancelWatcher {
         cancels: Vec<crate::ext::CancelSubscription>,
         trigger: ShutdownTrigger,
     ) -> CancelWatcher {
-        let stop = Arc::new(AtomicBool::new(false));
         let fired = Arc::new(AtomicBool::new(false));
-        let (stop_flag, fired_flag) = (Arc::clone(&stop), Arc::clone(&fired));
-        let thread = if cancels.is_empty() {
-            None
-        } else {
-            std::thread::Builder::new()
-                .name("rlmesh-cancel".to_string())
-                .spawn(move || {
-                    while !stop_flag.load(Ordering::SeqCst) {
-                        if cancels.iter().any(crate::ext::CancelSubscription::fired) {
-                            fired_flag.store(true, Ordering::SeqCst);
-                            trigger.trigger("cancelled");
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                })
-                .ok()
-        };
+        let cancels = Arc::new(cancels);
+        let on_fire: Arc<crate::ext::OnFire> = Arc::new({
+            let (cancels, fired) = (Arc::clone(&cancels), Arc::clone(&fired));
+            move || {
+                if cancels.iter().any(crate::ext::CancelSubscription::fired) {
+                    fired.store(true, Ordering::SeqCst);
+                    trigger.trigger("cancelled");
+                }
+            }
+        });
+        for cancel in cancels.iter() {
+            cancel.on_fire(&on_fire);
+        }
+        on_fire();
         CancelWatcher {
-            stop,
             fired,
-            thread,
+            _on_fire: on_fire,
         }
     }
 
-    pub(crate) fn stop(mut self) -> bool {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    pub(crate) fn stop(self) -> bool {
         self.fired.load(Ordering::SeqCst)
-    }
-}
-
-impl Drop for CancelWatcher {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }

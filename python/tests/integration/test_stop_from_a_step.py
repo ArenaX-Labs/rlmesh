@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -90,3 +91,31 @@ def test_the_step_that_stops_its_server_is_answered() -> None:
 
     server.wait()
     assert env.calls == ["reset", "step", "close"]
+
+
+@pytest.mark.parametrize("serving", ["start", "serve"])
+def test_wait_returns_only_once_the_env_has_closed(serving: str) -> None:
+    closing, go = threading.Event(), threading.Event()
+
+    class Slow(Counted):
+        def close(self) -> None:
+            closing.set()
+            go.wait()
+            super().close()
+
+    env = Slow()
+    server = rlmesh.EnvServer(env, ":0/env")
+    threads = [threading.Thread(target=getattr(server, serving))]
+    threads[0].start()
+    with rlmesh.RemoteEnv(server.address) as remote:
+        remote.reset()
+    threads.append(threading.Thread(target=server.shutdown))
+    threads[1].start()
+    closing.wait()
+
+    assert not server.wait(0)
+    go.set()
+    assert server.wait()
+    assert env.calls == ["reset", "close"]
+    for thread in threads:
+        thread.join()

@@ -87,6 +87,13 @@ pub trait Served: Send + Sync + 'static {
         false
     }
 
+    /// Hands it, before its first call, what fires when its server is told to stop: an env whose
+    /// calls wait for a thread of their own looks at it there, and fails one that comes too late
+    /// with [`GymError::Stopped`]'s text.
+    fn stopped_by(&self, stop: CancellationToken) {
+        let _ = stop;
+    }
+
     /// Lane `lane`'s frame as PNG bytes, if it has one.
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError>;
 
@@ -267,6 +274,7 @@ impl GymEnv {
     /// play: each fails with [`GymError::Stopped`].
     #[must_use]
     pub fn stopped_by(mut self, stop: CancellationToken) -> Self {
+        self.env.stopped_by(stop.clone());
         self.stop = stop;
         self
     }
@@ -411,6 +419,13 @@ impl GymEnv {
         }
     }
 
+    fn failed(&self, failure: EnvironmentError) -> GymError {
+        match self.stop.is_cancelled() && failure.message == GymError::Stopped.to_string() {
+            true => GymError::Stopped,
+            false => GymError::Env(failure),
+        }
+    }
+
     fn refuse_stopped(&self) -> Result<(), GymError> {
         match self.stop.is_cancelled() {
             true => Err(GymError::Stopped),
@@ -543,7 +558,7 @@ impl GymEnv {
         self.env
             .plan(&plan.lanes, actions)
             .await
-            .map_err(GymError::Env)
+            .map_err(|err| self.failed(err))
     }
 
     async fn play_ticks(
@@ -615,7 +630,7 @@ impl GymEnv {
                 }
                 if let Err(err) = result {
                     batch.flush(out)?;
-                    return Err(GymError::Env(err));
+                    return Err(self.failed(err));
                 }
                 plan_ns = ns(planned.elapsed());
             }
@@ -643,7 +658,7 @@ impl GymEnv {
                         return Err(lost);
                     }
                     batch.flush(out)?;
-                    return Err(GymError::Env(err));
+                    return Err(self.failed(err));
                 }
             };
             let user_ns = ns(called.elapsed()).map(|user| user + plan_ns.unwrap_or(0));
@@ -758,7 +773,7 @@ impl GymEnv {
             .env
             .reset(&reset.lanes, seeds, options)
             .await
-            .map_err(GymError::Env)?;
+            .map_err(|err| self.failed(err))?;
         self.note_reset(&reset.lanes);
         let user_ns = ns(called.elapsed());
         let encoded = std::time::Instant::now();
@@ -798,7 +813,7 @@ impl GymEnv {
             .env
             .step(&step.lanes, actions)
             .await
-            .map_err(GymError::Env)?;
+            .map_err(|err| self.failed(err))?;
         let done: Vec<bool> = ok
             .terminated
             .iter()

@@ -864,6 +864,17 @@ fn a_start_that_fails_after_a_cancel_reports_the_cancel() {
 }
 
 #[test]
+fn a_cancel_has_told_the_server_to_stop_once_it_returns() {
+    let token = crate::ext::CancelToken::new();
+    let trigger = crate::lifecycle::ShutdownTrigger::new();
+    let watcher = super::facade::CancelWatcher::start(vec![token.subscribe()], trigger.clone());
+    assert_eq!(trigger.reason(), None);
+    token.clone().cancel();
+    assert_eq!(trigger.reason().as_deref(), Some("cancelled"));
+    assert!(watcher.stop());
+}
+
+#[test]
 fn dropping_a_cancel_watcher_stops_consuming_the_token() {
     let token = crate::ext::CancelToken::new();
     let trigger = crate::lifecycle::ShutdownTrigger::new();

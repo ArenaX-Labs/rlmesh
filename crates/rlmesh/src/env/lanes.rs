@@ -36,8 +36,12 @@ enum Job {
 
 struct Envelope {
     job: Job,
+    /// Whether its call names no other lane. One that does is a single step of all of them.
+    alone: bool,
     enqueued: Instant,
 }
+
+type Stop = std::sync::Arc<std::sync::OnceLock<tokio_util::sync::CancellationToken>>;
 
 const LANE_JOIN_GRACE: Duration = Duration::from_secs(5);
 
@@ -58,6 +62,7 @@ pub struct LaneEnv {
     observation_space: spaces::SpaceSpec,
     action_space: spaces::SpaceSpec,
     env_contract: spaces::EnvContract,
+    stop: Stop,
 }
 
 impl LaneEnv {
@@ -85,10 +90,11 @@ impl LaneEnv {
             }
         }
         env_contract.autoreset_mode = spaces::types::AutoresetMode::Disabled;
+        let stop = Stop::default();
         let lanes = envs
             .into_iter()
             .enumerate()
-            .map(|(index, env)| LaneActor::spawn(index, env))
+            .map(|(index, env)| LaneActor::spawn(index, env, Stop::clone(&stop)))
             .collect();
         Ok(Self {
             lanes,
@@ -97,7 +103,12 @@ impl LaneEnv {
             observation_space,
             action_space,
             env_contract,
+            stop,
         })
+    }
+
+    pub(super) fn stopped_by(&self, stop: tokio_util::sync::CancellationToken) {
+        let _ = self.stop.set(stop);
     }
 
     pub(crate) fn track_abandoned(&mut self, threads: JoinThreads) {
@@ -144,9 +155,10 @@ impl LaneEnv {
         &self,
         lane: usize,
         req: spaces::request::ResetRequest,
+        alone: bool,
     ) -> LaneReply<spaces::request::ResetResult> {
         let (tx, rx) = oneshot::channel();
-        self.lane(lane)?.send(Job::Reset(req, tx), lane)?;
+        self.lane(lane)?.send(Job::Reset(req, tx), lane, alone)?;
         await_reply(rx, lane).await
     }
 
@@ -155,23 +167,29 @@ impl LaneEnv {
         &self,
         lane: usize,
         req: spaces::request::StepRequest,
+        alone: bool,
     ) -> LaneReply<spaces::request::StepResult> {
         let (tx, rx) = oneshot::channel();
-        self.lane(lane)?.send(Job::Step(req, tx), lane)?;
+        self.lane(lane)?.send(Job::Step(req, tx), lane, alone)?;
         await_reply(rx, lane).await
     }
 
     /// Hand one lane the next actions of its chunk.
-    pub async fn plan(&self, lane: usize, actions: Vec<spaces::SpaceValue>) -> LaneReply<()> {
+    pub async fn plan(
+        &self,
+        lane: usize,
+        actions: Vec<spaces::SpaceValue>,
+        alone: bool,
+    ) -> LaneReply<()> {
         let (tx, rx) = oneshot::channel();
-        self.lane(lane)?.send(Job::Plan(actions, tx), lane)?;
+        self.lane(lane)?.send(Job::Plan(actions, tx), lane, alone)?;
         await_reply(rx, lane).await
     }
 
     /// Render one lane.
     pub async fn render(&self, lane: usize, req: RenderRequest) -> LaneReply<RenderResult> {
         let (tx, rx) = oneshot::channel();
-        self.lane(lane)?.send(Job::Render(req, tx), lane)?;
+        self.lane(lane)?.send(Job::Render(req, tx), lane, false)?;
         await_reply(rx, lane).await
     }
 
@@ -179,7 +197,7 @@ impl LaneEnv {
     pub async fn close(&self, req: CloseRequest) -> Result<(), spaces::EnvRuntimeError> {
         let closing = self.lanes.iter().enumerate().map(|(lane, actor)| {
             let (tx, rx) = oneshot::channel();
-            let sent = actor.send(Job::Close(req.clone(), tx), lane);
+            let sent = actor.send(Job::Close(req.clone(), tx), lane, false);
             async move {
                 sent?;
                 await_reply(rx, lane).await.map(drop)
@@ -227,7 +245,7 @@ impl Drop for LaneEnv {
 }
 
 impl LaneActor {
-    fn spawn<E: Env + 'static>(index: usize, mut env: E) -> Self {
+    fn spawn<E: Env + 'static>(index: usize, mut env: E, stop: Stop) -> Self {
         let (tx, rx) = mpsc::channel::<Envelope>();
         let thread = std::thread::Builder::new()
             .name(format!("rlmesh-lane-{index}"))
@@ -240,7 +258,13 @@ impl LaneActor {
                 // The env's calls run outside any `block_on`: a callback may block, start another runtime or
                 // block in place (Zenoh dropping a session), none of which a runtime context allows.
                 let _handle = runtime.enter();
-                for Envelope { job, enqueued } in rx {
+                for Envelope {
+                    job,
+                    alone,
+                    enqueued,
+                } in rx
+                {
+                    let stopped = alone && stop.get().is_some_and(|stop| stop.is_cancelled());
                     let queue_ns = elapsed_ns(enqueued);
                     let stamp = |env: &mut E| {
                         let mut phases = env.take_last_phases();
@@ -248,10 +272,16 @@ impl LaneActor {
                         phases
                     };
                     match job {
+                        Job::Reset(_, reply) if stopped => {
+                            let _ = reply.send(Err(stopped_serving()));
+                        }
                         Job::Reset(req, reply) => {
                             let result = futures::executor::block_on(env.reset(req));
                             let phases = stamp(&mut env);
                             let _ = reply.send(result.map(|ok| (ok, phases)));
+                        }
+                        Job::Step(_, reply) if stopped => {
+                            let _ = reply.send(Err(stopped_serving()));
                         }
                         Job::Step(req, reply) => {
                             let result = futures::executor::block_on(env.step(req));
@@ -262,6 +292,9 @@ impl LaneActor {
                             let result = futures::executor::block_on(env.render(req));
                             let phases = stamp(&mut env);
                             let _ = reply.send(result.map(|ok| (ok, phases)));
+                        }
+                        Job::Plan(_, reply) if stopped => {
+                            let _ = reply.send(Err(stopped_serving()));
                         }
                         Job::Plan(actions, reply) => {
                             let result = futures::executor::block_on(env.plan(actions));
@@ -280,16 +313,21 @@ impl LaneActor {
         Self { tx, thread }
     }
 
-    fn send(&self, job: Job, lane: usize) -> Result<(), spaces::EnvRuntimeError> {
+    fn send(&self, job: Job, lane: usize, alone: bool) -> Result<(), spaces::EnvRuntimeError> {
         self.tx
             .send(Envelope {
                 job,
+                alone,
                 enqueued: Instant::now(),
             })
             .map_err(|_| {
                 spaces::EnvRuntimeError::Runtime(format!("lane {lane} is no longer running"))
             })
     }
+}
+
+fn stopped_serving() -> spaces::EnvRuntimeError {
+    spaces::EnvRuntimeError::Runtime(crate::lockstep::GymError::Stopped.to_string())
 }
 
 async fn await_reply<T>(rx: oneshot::Receiver<LaneReply<T>>, lane: usize) -> LaneReply<T> {
