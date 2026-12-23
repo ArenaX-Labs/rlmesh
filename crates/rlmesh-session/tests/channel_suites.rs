@@ -91,22 +91,6 @@ async fn replies(transport: &Transport, key: &str, payload: Vec<u8>) -> Vec<Vec<
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_server_and_a_client_report_the_suite_and_level_they_ran() {
-    let _env = ENV.lock().await;
-    let serving = server(ListenOptions::default()).await.unwrap();
-    let client = connect(&serving.invite().unwrap(), ServerKind::Env, dial())
-        .await
-        .unwrap();
-    assert_eq!(client.suite(), Suite::Classical);
-    assert_eq!(client.accept().suites, [CLASSICAL_ID]);
-    let open = serving.connections();
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].generation, client.generation());
-    assert_eq!(open[0].suite, Suite::Classical);
-    assert_eq!(Some(open[0].security), client.security());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_newer_clients_handshake_up_to_the_bound_is_refused_readably_and_a_larger_one_dropped() {
     let _env = ENV.lock().await;
     let serving = server(ListenOptions::default()).await.unwrap();
@@ -207,7 +191,6 @@ async fn a_hybrid_pair_joins_over_loopback_and_a_classical_guess_redials_onto_it
         Suite::Classical,
         "the client allows classical only"
     );
-    assert_eq!(serving.connections()[0].suite, Suite::Classical);
     let required = server(ListenOptions {
         suites: Some(Suites::parse("x25519-mlkem768-hfs-experimental").unwrap()),
         ..ListenOptions::default()

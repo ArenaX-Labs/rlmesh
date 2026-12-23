@@ -27,9 +27,7 @@ pub use protection::{
     MIN_PROTECTION_VAR, PROTECTION_VAR, default_protection, parse_protection, protection_from_env,
     protection_name,
 };
-pub use server::{
-    Answers, Call, ConnectionInfo, FnHandler, Handler, Serving, ServingStats, handler_fn,
-};
+pub use server::{Answers, Call, FnHandler, Handler, Serving, ServingStats, handler_fn};
 pub use suites::{
     PQ_INTEGRITY_VAR, SUITES_VAR, allowed_suites, check_suite_policy, pq_integrity_from_env,
     suites_from_env,

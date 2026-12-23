@@ -181,14 +181,6 @@ impl Drop for Answers {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConnectionInfo {
-    pub generation: u32,
-    pub client: ParticipantId,
-    pub suite: crate::crypto::Suite,
-    pub security: crate::crypto::Security,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ServingStats {
     pub handshakes: u64,
@@ -1078,24 +1070,6 @@ impl Serving {
 
     pub fn counters(&self) -> ServerCounters {
         self.shared.lock().core.counters()
-    }
-
-    pub fn connections(&self) -> Vec<ConnectionInfo> {
-        let state = self.shared.lock();
-        let core = &state.core;
-        let security = core.config().security;
-        core.live()
-            .into_iter()
-            .filter_map(|generation| {
-                let (client, _) = core.client(generation)?;
-                Some(ConnectionInfo {
-                    generation,
-                    client: client.clone(),
-                    suite: core.suite(generation)?,
-                    security,
-                })
-            })
-            .collect()
     }
 
     pub fn stats(&self) -> ServingStats {
