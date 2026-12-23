@@ -1,5 +1,3 @@
-"""Sandbox environment bootstrap entrypoint."""
-
 from __future__ import annotations
 
 import os
@@ -19,12 +17,6 @@ def main(
     *,
     prog: str = "python -m rlmesh._bootstrap.sandbox_env",
 ) -> int:
-    """Serve a sandbox environment from a bootstrap payload.
-
-    The bootstrap spec is resolved from inline ``RLMESH_BOOTSTRAP_JSON`` (or a
-    ``bootstrap.json`` path argument). ``RLMESH_NUM_ENVS``/
-    ``RLMESH_VECTORIZATION_MODE`` set the eval shape at run time.
-    """
     argv = sys.argv[1:] if argv is None else argv
 
     try:
@@ -54,8 +46,7 @@ def main(
         env = cast("EnvLike[Any, Any] | VectorServerEnvLike", raw_env)
         framework = os.environ.get("RLMESH_FRAMEWORK") or None
         device = os.environ.get("RLMESH_DEVICE") or None
-        # RLMESH_DEVICE only applies to torch/jax; on a numpy/gym env EnvServer rejects it.
-        # Gym vectorization concatenates with numpy and breaks framework tensors, so serve those scalar.
+        # Gym vectorization goes through numpy, which breaks framework tensors.
         if framework not in ("torch", "jax"):
             device = None
         elif int(cast("str | int", spec.get("num_envs", 1) or 1)) > 1:
