@@ -156,6 +156,20 @@ def test_a_binding_renders_the_frame_of_a_served_env_as_a_remote_env_does() -> N
             assert _shown(binding.render()) == _shown(frame)
 
 
+def test_a_tensor_is_as_true_as_its_one_element() -> None:
+    def tensor(value: object, dtype: str) -> rlmesh.Tensor:
+        array = np.asarray(value, dtype)
+        return rlmesh.Tensor(array.tobytes(), array.shape, dtype)
+
+    for dtype in ("bool", "int32", "uint64", "float16", "float32"):
+        for shape in ((), (1,), (1, 1)):
+            assert not tensor(np.zeros(shape), dtype)
+            assert tensor(np.ones(shape), dtype)
+    for several in ([True, True], []):
+        with pytest.raises(ValueError, match="neither true nor false"):
+            bool(tensor(several, "bool"))
+
+
 def test_a_binding_renders_an_env_object_between_its_steps() -> None:
     env = Draws(None)
     with rlmesh.Model(lambda observation: observation).bind(env) as binding:
