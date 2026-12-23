@@ -588,9 +588,6 @@ impl RLMeshModel {
         }
     }
 }
-pub(crate) fn require(ptr: &Handle<RLMeshModel>) -> Result<&RLMeshModel, CapiError> {
-    ptr.require("model")
-}
 pub(crate) unsafe fn declaration(vt: RLMeshModelVtable) -> Result<PolicyDecl, CapiError> {
     let bits = u32::from(vt.predict.is_some())
         | u32::from(vt.predict_chunk.is_some()) << 1
@@ -740,7 +737,7 @@ pub unsafe extern "C" fn rlmesh_model_from_address(
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_model_close(model: Handle<RLMeshModel>) -> RLMeshStatus {
     guard(|| {
-        if let Held::Local { model, .. } = &require(&model)?.held {
+        if let Held::Local { model, .. } = &model.require("model")?.held {
             model.close()?;
         }
         Ok(())
@@ -754,7 +751,7 @@ pub unsafe extern "C" fn rlmesh_model_serve(
     options: *const RLMeshModelServeOptions,
 ) -> RLMeshStatus {
     guard(|| {
-        let model = require(&model)?.local("serve")?;
+        let model = model.require("model")?.local("serve")?;
         let address =
             unsafe { ffi::text(address) }?.ok_or_else(|| CapiError::invalid_arg("null address"))?;
         let options = unsafe { sizing::read(options, "RLMeshModelServeOptions") }?;

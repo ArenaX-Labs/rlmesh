@@ -31,6 +31,9 @@ mise run test:csharp:aot     # the lifetime checks under NativeAOT
 mise run bench:csharp        # step timings beside C++, never failing on time
 ```
 
+`generate:csharp` reads the C# and Unity sources, so write the call to a new C function first and then
+run it.
+
 `test:csharp` builds the C library into `target/csharp-native` and a Python package into
 `target/csharp-python`. Then it runs:
 

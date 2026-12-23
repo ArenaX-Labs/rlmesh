@@ -15,7 +15,7 @@ use rlmesh_protocol::stream::{SampleStats, check_sample};
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::{
     AuthoritySnapshot, ChannelId, Command, CtlReply, Epoch, Fingerprint, Health, Heartbeat, Lease,
-    LeaseToken, Mode, ParticipantId, ReasonCode, Request, StreamSpec, TimingSample, frame,
+    LeaseToken, Mode, ParticipantId, ReasonCode, Request, StreamSpec, TimingSample, gateway,
 };
 use wasm_bindgen::prelude::*;
 
@@ -134,15 +134,15 @@ impl Streams {
 
     /// `undefined` when the receive rules refuse the sample.
     pub fn decode(&mut self, bytes: Vec<u8>, now_ms: f64) -> Result<JsValue, JsError> {
-        if bytes.first() != Some(&frame::SAMPLE) || bytes.len() < frame::SAMPLE_HEADER {
+        if bytes.first() != Some(&gateway::SAMPLE) || bytes.len() < gateway::SAMPLE_HEADER {
             return Err(err("not a sample frame"));
         }
-        let id = frame::read_id(&bytes).ok_or_else(|| err("short frame"))?;
+        let id = gateway::read_id(&bytes).ok_or_else(|| err("short frame"))?;
         let Some(stream) = self.streams.get_mut(id as usize) else {
             return Ok(JsValue::UNDEFINED);
         };
-        let sample =
-            codec::decode_sample(Bytes::from(bytes).slice(frame::SAMPLE_HEADER..)).map_err(err)?;
+        let sample = codec::decode_sample(Bytes::from(bytes).slice(gateway::SAMPLE_HEADER..))
+            .map_err(err)?;
         let epoch = self.state.as_ref().map_or(Epoch(0), |s| s.epoch);
         if check_sample(&stream.spec, &sample).is_err()
             || !stream.stats.accept(sample.seq, sample.epoch, epoch, false)
@@ -231,7 +231,7 @@ impl ControlSession {
             request_id: u64::from(self.requests),
             command,
         });
-        let frame = frame::with_id(frame::REQUEST, self.requests, &body);
+        let frame = gateway::with_id(gateway::REQUEST, self.requests, &body);
         Ok((self.requests, frame))
     }
 
@@ -316,12 +316,12 @@ impl ControlSession {
         let now_ns = ms_to_ns(now_ms);
         let event = Object::new();
         match bytes.first() {
-            Some(&frame::STATE) => {
+            Some(&gateway::STATE) => {
                 set(&event, "type", "state");
                 let snapshot = codec::decode_state(&bytes[1..]).map_err(err)?;
                 self.take_state(snapshot, now_ns, &event);
             }
-            Some(&frame::ECHO) => {
+            Some(&gateway::ECHO) => {
                 let echo = codec::decode_echo(&bytes[1..]).map_err(err)?;
                 // The gateway's participant may have sent heartbeats of its own.
                 if self.sent.contains(&(echo.seq, echo.t1_ns)) {
@@ -334,8 +334,8 @@ impl ControlSession {
                     }
                 }
             }
-            Some(&frame::REPLY) => {
-                let id = frame::read_id(&bytes).ok_or_else(|| err("short reply"))?;
+            Some(&gateway::REPLY) => {
+                let id = gateway::read_id(&bytes).ok_or_else(|| err("short reply"))?;
                 let reply: CtlReply = codec::decode_reply(&bytes[5..]).map_err(err)?;
                 let clock = self.estimate(now_ns);
                 set(&event, "request", id);
@@ -391,7 +391,7 @@ impl ControlSession {
             chunks_accepted: 0,
             datagram: None,
         });
-        Ok(frame::tagged(frame::HEARTBEAT, &heartbeat))
+        Ok(gateway::tagged(gateway::HEARTBEAT, &heartbeat))
     }
 
     /// Session time minus this machine's, in ms (`NaN` before an estimate).
@@ -541,7 +541,7 @@ impl ControlSession {
                 now_ns,
             )
             .map_err(err)?;
-        let mut out = vec![frame::CHUNK];
+        let mut out = vec![gateway::CHUNK];
         for segment in &codec::encode_chunk(&chunk).map_err(err)?.segments {
             out.extend_from_slice(segment);
         }

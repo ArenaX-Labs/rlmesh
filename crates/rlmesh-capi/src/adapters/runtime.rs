@@ -71,9 +71,6 @@ impl RLMeshAdapter {
         Ok(f(&mut self.inner.clone())?)
     }
 }
-fn require(p: &Handle<RLMeshAdapter>) -> Result<&RLMeshAdapter, CapiError> {
-    p.require("adapter")
-}
 crate::abi::free!(rlmesh_adapter_free, RLMeshAdapter);
 unsafe fn resolve_options(p: *const RLMeshResolveOptions) -> Result<a::ResolveOptions, CapiError> {
     if p.is_null() {
@@ -129,7 +126,7 @@ pub unsafe extern "C" fn rlmesh_adapter_transform_obs(
     guard(|| {
         out.clear()?;
         let value = value_ref(&v)?.clone();
-        let value = require(&p)?.call(|a| a.transform_obs(value))?;
+        let value = p.require("adapter")?.call(|a| a.transform_obs(value))?;
         out.give(RLMeshValue::new(value))
     })
 }
@@ -142,7 +139,7 @@ pub unsafe extern "C" fn rlmesh_adapter_transform_action(
     guard(|| {
         out.clear()?;
         let value = value_ref(&v)?.clone();
-        let value = require(&p)?.call(|a| a.transform_action(value))?;
+        let value = p.require("adapter")?.call(|a| a.transform_action(value))?;
         out.give(RLMeshValue::new(value))
     })
 }
@@ -153,19 +150,19 @@ pub unsafe extern "C" fn rlmesh_adapter_observe(
 ) -> RLMeshStatus {
     guard(|| {
         let value = value_ref(&v)?.clone();
-        require(&p)?.call(|a| a.observe(value))
+        p.require("adapter")?.call(|a| a.observe(value))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_reset(p: Handle<RLMeshAdapter>) -> RLMeshStatus {
-    guard(|| require(&p)?.call(AdapterBase::reset))
+    guard(|| p.require("adapter")?.call(AdapterBase::reset))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_explain(
     p: Handle<RLMeshAdapter>,
     out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
-    guard(|| ffi::bytes(out, require(&p)?.call(|a| a.explain())?))
+    guard(|| ffi::bytes(out, p.require("adapter")?.call(|a| a.explain())?))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_adapter_advisories_len(p: Handle<RLMeshAdapter>) -> usize {
@@ -178,7 +175,7 @@ pub unsafe extern "C" fn rlmesh_adapter_advisories_get(
     out: Out<RLMeshAdvisory>,
 ) -> RLMeshStatus {
     guard(|| {
-        let state = require(&p)?;
+        let state = p.require("adapter")?;
         let n = state
             .notes
             .get(i)

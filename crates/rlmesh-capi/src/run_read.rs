@@ -58,9 +58,6 @@ impl RLMeshFrameSources {
         render.as_mut().map(RenderFn::call).transpose()
     }
 }
-fn sources(p: &Handle<RLMeshFrameSources>) -> Result<&RLMeshFrameSources, CapiError> {
-    p.require("frame sources")
-}
 fn context_sources(context: Arc<dyn rlmesh::RunContext>) -> rlmesh::Result<RLMeshFrameSources> {
     let native = context.frame_sources()?;
     // SAFETY: frame_sources borrows the RunContext pointee of this Arc, whose
@@ -110,7 +107,7 @@ pub unsafe extern "C" fn rlmesh_binding_frame_sources(
 crate::abi::free!(rlmesh_frame_sources_free, RLMeshFrameSources);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_frame_sources_roles_len(p: Handle<RLMeshFrameSources>) -> usize {
-    guard_value(0, || sources(&p).map_or(0, |p| p.roles.len()))
+    guard_value(0, || p.get().map_or(0, |p| p.roles.len()))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_frame_sources_roles_get(
@@ -119,7 +116,7 @@ pub unsafe extern "C" fn rlmesh_frame_sources_roles_get(
     out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
-        let inner = sources(&p)?;
+        let inner = p.require("frame sources")?;
         ffi::bytes(
             out,
             inner
@@ -136,7 +133,13 @@ pub unsafe extern "C" fn rlmesh_frame_sources_render_label(
     out: Out<RLMeshBytes>,
     has: Out<bool>,
 ) -> RLMeshStatus {
-    guard(|| ffi::optional_bytes(has, out, sources(&p)?.render_label.as_deref()))
+    guard(|| {
+        ffi::optional_bytes(
+            has,
+            out,
+            p.require("frame sources")?.render_label.as_deref(),
+        )
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_frame_sources_render(
@@ -147,7 +150,7 @@ pub unsafe extern "C" fn rlmesh_frame_sources_render(
     guard(|| {
         out.check()?;
         has.check()?;
-        let value = sources(&p)?.render()?;
+        let value = p.require("frame sources")?.render()?;
         has.write(value.is_some())?;
         if let Some(v) = value {
             out.give(RLMeshValue::new(v))?;

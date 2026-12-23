@@ -2,6 +2,26 @@
 
 #include "check.h"
 
+static RLMeshStatus reset(void* u, const int64_t* seed, const RLMeshValue* options,
+                          RLMeshValue** obs, RLMeshValue** info) {
+  (void)u;
+  (void)seed;
+  (void)options;
+  (void)obs;
+  (void)info;
+  return RLMESH_OK;
+}
+static RLMeshStatus step(void* u, const RLMeshValue* action, RLMeshValue** obs, double* reward,
+                         bool* terminated, bool* truncated, RLMeshValue** info) {
+  (void)u;
+  (void)action;
+  (void)obs;
+  (void)reward;
+  (void)terminated;
+  (void)truncated;
+  (void)info;
+  return RLMESH_OK;
+}
 static RLMeshStatus predict(void* u, const RLMeshValue* o, const RLMeshPredictContext* context,
                             RLMeshValue** out) {
   (void)context;
@@ -9,6 +29,35 @@ static RLMeshStatus predict(void* u, const RLMeshValue* o, const RLMeshPredictCo
   (void)o;
   (void)out;
   return RLMESH_OK;
+}
+#define READ_BY_SIZE(Type, call)                                        \
+  do {                                                                  \
+    const Type options = {0};                                           \
+    CHECK((call) == RLMESH_ERR_INVALID_ARGUMENT);                       \
+    CHECK(strstr(rlmesh_last_error_message(), #Type ".struct_size 0")); \
+  } while (0)
+static void options_are_read_by_their_size(void) {
+  RLMeshRecorder *recorder = NULL, *unused = NULL;
+  RLMeshRunHooks* hooks = NULL;
+  RLMeshValue* dict = NULL;
+  RLMeshBytes text = {0};
+  RLMeshEnv* env = NULL;
+  RLMeshModelVtable policy = RLMESH_MODEL_VTABLE_INIT;
+  policy.predict = predict;
+  RLMeshEnvVtable stepped = RLMESH_ENV_VTABLE_INIT;
+  stepped.reset = reset;
+  stepped.step = step;
+  CHECK(rlmesh_recorder_new(NULL, &recorder) == RLMESH_OK);
+  READ_BY_SIZE(RLMeshRecorderOptions, rlmesh_recorder_new(&options, &unused));
+  READ_BY_SIZE(RLMeshRecorderCaptureOptions,
+               rlmesh_recorder_capture(recorder, "m", "e", &options, &hooks));
+  READ_BY_SIZE(RLMeshRecorderToDictOptions, rlmesh_recorder_to_dict(recorder, &options, &dict));
+  READ_BY_SIZE(RLMeshRecorderExportOptions,
+               rlmesh_recorder_export(recorder, "never-written", &options, &text));
+  READ_BY_SIZE(RLMeshDescribeJsonOptions,
+               rlmesh_model_vtable_describe_json(&policy, &options, &text));
+  READ_BY_SIZE(RLMeshEnvAttributes, rlmesh_env_new(&stepped, NULL, &options, &env));
+  rlmesh_recorder_free(recorder);
 }
 static void invalid_bool_inputs(void) {
   RLMeshToDlpackOptions dlpack = RLMESH_TO_DLPACK_OPTIONS_INIT;
@@ -36,6 +85,7 @@ static void invalid_bool_inputs(void) {
 }
 int main(void) {
   invalid_bool_inputs();
+  options_are_read_by_their_size();
   RLMeshValue* scalar;
   CHECK(rlmesh_value_int(42, &scalar) == RLMESH_OK);
   int64_t number;

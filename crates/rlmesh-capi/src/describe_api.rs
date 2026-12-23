@@ -129,7 +129,7 @@ pub unsafe extern "C" fn rlmesh_model_describe_json(
 ) -> RLMeshStatus {
     guard(|| {
         out.write(RLMeshBytes::from_vec(Vec::new()))?;
-        unsafe { json(model_api::require(&v)?.local("describe")?.into(), o, out) }
+        unsafe { json(v.require("model")?.local("describe")?.into(), o, out) }
     })
 }
 #[unsafe(no_mangle)]

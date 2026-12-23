@@ -9,7 +9,7 @@ use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVec
 use crate::env_factory::{FactoryBorrow, RLMeshEnvFactory, Scope, borrow_factory};
 use crate::env_server::RLMeshEnvServer;
 use crate::ffi;
-use crate::model_api::{RLMeshModel, require};
+use crate::model_api::RLMeshModel;
 use crate::run_hooks::{self, RLMeshRunHooks};
 use crate::run_results::{self, RLMeshRunResult};
 use std::ffi::{c_char, c_void};
@@ -123,9 +123,10 @@ unsafe fn options(
 /// Held for as long as the run or binding lives; `None` is random.
 pub(crate) unsafe fn model(t: RLMeshModelTarget) -> Result<Option<Box<RLMeshModel>>, CapiError> {
     match t.kind {
-        1 => Ok(Some(Box::new(
-            require(&unsafe { Handle::of(t.handle.cast()) })?.clone(),
-        ))),
+        1 => {
+            let model = unsafe { Handle::of(t.handle.cast::<RLMeshModel>()) };
+            Ok(Some(Box::new(model.require("model")?.clone())))
+        }
         3 => Ok(None),
         _ => Err(CapiError::invalid_arg(
             "invalid or unsupported model target",

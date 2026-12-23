@@ -348,13 +348,9 @@ pub extern "C" fn rlmesh_space_contains(
     space: Handle<RLMeshSpace>,
     value: Handle<RLMeshValue>,
 ) -> bool {
-    guard_value(false, || {
-        // SAFETY: value is NULL or a live immutable value handle.
-        let value = value.get();
-        match (space_ref(&space), value) {
-            (Some(space), Some(value)) => space.contains(value.value()),
-            _ => false,
-        }
+    guard_value(false, || match (space_ref(&space), value.get()) {
+        (Some(space), Some(value)) => space.contains(value.value()),
+        _ => false,
     })
 }
 

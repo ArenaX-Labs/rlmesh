@@ -13,7 +13,7 @@ use rlmesh_protocol::wire::{
     Applied, AuthoritySnapshot, BindingRecord, ChannelId, ClockMapping, ClockMode, Command,
     CtlError, CtlReply, CtlStatus, EdgeMode, Epoch, Fingerprint, HeartbeatEcho, LastStop, Lease,
     LeaseToken, Mode, PartSpec, ParticipantId, PriorityClass, Reason, ReasonCode, Sample,
-    SessionId, frame,
+    SessionId, gateway,
 };
 use rlmesh_wasm::*;
 use wasm_bindgen::JsValue;
@@ -112,7 +112,7 @@ fn lease(channel: u32, holder: &str, token: u64, expires_ns: i64) -> Lease {
 }
 
 fn sample_frame(sub: u32, sample: &Sample) -> Vec<u8> {
-    frame::sample(sub, &codec::encode_sample(sample).segments.concat())
+    gateway::sample(sub, &codec::encode_sample(sample).segments.concat())
 }
 
 fn joints(seq: u64, capture_ms: f64, value: f32) -> Sample {
@@ -135,7 +135,7 @@ fn joints(seq: u64, capture_ms: f64, value: f32) -> Sample {
 }
 
 fn control_frame(tag: u8, body: &[u8]) -> Vec<u8> {
-    frame::tagged(tag, body)
+    gateway::tagged(tag, body)
 }
 
 fn text(o: &JsValue, k: &str) -> String {
@@ -207,6 +207,43 @@ fn images_and_applied_samples_carry_their_format_and_mode() {
     assert_eq!(text(&applied, "mode"), "hold");
 }
 
+/// A page compares `session.mode` and a sample's `mode` with these.
+#[wasm_bindgen_test]
+fn a_page_reads_these_words_for_a_mode() {
+    let words = [
+        (Mode::Disarmed, "disarmed"),
+        (Mode::Armed, "armed"),
+        (Mode::Active, "active"),
+        (Mode::Safe, "safe"),
+        (Mode::Estop, "estop"),
+    ];
+    for (mode, word) in words {
+        let mut c = ControlSession::new();
+        c.set_participant("web-1").unwrap();
+        let mut state = snapshot(1, Vec::new());
+        state.mode = mode;
+        let state = control_frame(gateway::STATE, &codec::encode_state(&state));
+        assert_eq!(text(&c.on_frame(state, T0).unwrap(), "mode"), word);
+    }
+
+    let mut s = Streams::new();
+    s.set_state(&codec::encode_state(&snapshot(1, Vec::new())))
+        .unwrap();
+    s.add_stream("arm7/arm/_applied").unwrap();
+    let words = ["idle", "driving", "hold", "safe", "estop"];
+    for (seq, (mode, word)) in (1..).zip(EdgeMode::ALL.into_iter().zip(words)) {
+        let mut sample = joints(seq, T0, 1.0);
+        sample.channel = ChannelId(11);
+        sample.payload = sample.payload.slice(..32);
+        sample.applied = Some(Applied {
+            present: true,
+            ..Applied::absent(mode)
+        });
+        let sample = s.decode(sample_frame(0, &sample), T0).unwrap();
+        assert_eq!(text(&sample, "mode"), word);
+    }
+}
+
 #[wasm_bindgen_test]
 fn garbage_is_an_error_never_a_panic() {
     let mut s = Streams::new();
@@ -217,12 +254,12 @@ fn garbage_is_an_error_never_a_panic() {
     for bytes in [
         vec![],
         vec![0xff; 3],
-        vec![frame::SAMPLE, 0, 0, 0, 0, 0, 0xff, 0xff],
+        vec![gateway::SAMPLE, 0, 0, 0, 0, 0, 0xff, 0xff],
     ] {
         assert!(s.decode(bytes, T0).is_err());
     }
     let mut c = ControlSession::new();
-    for bytes in [vec![], vec![frame::STATE, 0xff, 0xff], vec![0x7f, 1, 2]] {
+    for bytes in [vec![], vec![gateway::STATE, 0xff, 0xff], vec![0x7f, 1, 2]] {
         assert!(c.on_frame(bytes, T0).is_err());
     }
     assert!(c.set_participant("not an id").is_err());
@@ -235,7 +272,9 @@ fn attached() -> ControlSession {
     assert!(c.heartbeat(T0).is_err(), "no heartbeat before the hello");
     c.set_participant("web-1").unwrap();
     let state = codec::encode_state(&snapshot(1, Vec::new()));
-    let event = c.on_frame(control_frame(frame::STATE, &state), T0).unwrap();
+    let event = c
+        .on_frame(control_frame(gateway::STATE, &state), T0)
+        .unwrap();
     assert_eq!(text(&event, "mode"), "active");
     assert_eq!(get(&event, "bound").as_bool(), Some(true));
     assert!(c.offset_ms(T0).is_nan());
@@ -251,7 +290,7 @@ fn attached() -> ControlSession {
     };
     let foreign = HeartbeatEcho { t1_ns: 7, ..echo };
     for (echo, known) in [(foreign, false), (echo, true)] {
-        let bytes = control_frame(frame::ECHO, &codec::encode_echo(&echo));
+        let bytes = control_frame(gateway::ECHO, &codec::encode_echo(&echo));
         c.on_frame(bytes, T0 + 0.21).unwrap();
         assert_eq!(!c.offset_ms(T0).is_nan(), known);
     }
@@ -280,8 +319,8 @@ fn grant(c: &mut ControlSession, path: &str, granted: Lease, held: &[Lease], rev
         leases: vec![granted],
         keys: Vec::new(),
     };
-    let id = frame::read_id(&request).unwrap();
-    let bytes = frame::with_id(frame::REPLY, id, &codec::encode_reply(&reply));
+    let id = gateway::read_id(&request).unwrap();
+    let bytes = gateway::with_id(gateway::REPLY, id, &codec::encode_reply(&reply));
     let event = c.on_frame(bytes, T0 + 1.5).unwrap();
     assert_eq!(get(&event, "request").as_f64(), Some(f64::from(id)));
     assert!(get(&event, "error").is_undefined());
@@ -295,7 +334,7 @@ fn a_command_is_timed_in_the_session_clock_and_a_lapsed_lease_sends_none() {
     let expires = (T0 as i64) * MS + 1_000 * MS;
     grant(&mut c, "arm7/arm", lease(10, "web-1", 42, expires), &[], 2);
     let sent = c.command("arm7/arm", &[0.1; 7], 10.0, T0 + 2.0).unwrap();
-    assert_eq!(sent[0], frame::CHUNK);
+    assert_eq!(sent[0], gateway::CHUNK);
     let chunk = codec::decode_chunk(Bytes::from(sent).slice(1..)).unwrap();
     assert_eq!(
         (chunk.lease_token, chunk.count, chunk.source.as_str()),
@@ -329,7 +368,7 @@ fn a_lease_ends_when_preempted_released_or_forgotten() {
     taken.priority = PriorityClass::Safety;
     let state = codec::encode_state(&snapshot(4, vec![taken, grip]));
     let event = c
-        .on_frame(control_frame(frame::STATE, &state), T0 + 3.0)
+        .on_frame(control_frame(gateway::STATE, &state), T0 + 3.0)
         .unwrap();
     let revoked = list(&event, "revoked");
     assert_eq!(revoked.len(), 1);
@@ -361,8 +400,8 @@ fn a_refusal_carries_its_code_and_each_verb_its_command() {
         leases: Vec::new(),
         keys: Vec::new(),
     };
-    let id = frame::read_id(&request).unwrap();
-    let bytes = frame::with_id(frame::REPLY, id, &codec::encode_reply(&reply));
+    let id = gateway::read_id(&request).unwrap();
+    let bytes = gateway::with_id(gateway::REPLY, id, &codec::encode_reply(&reply));
     let event = c.on_frame(bytes, T0 + 2.0).unwrap();
     assert_eq!(text(&event, "error"), "held by safety");
     assert_eq!(text(&event, "code"), "LeaseBusy");
@@ -375,8 +414,8 @@ fn a_refusal_carries_its_code_and_each_verb_its_command() {
     let mut state = snapshot(3, Vec::new());
     state.bindings[0].fingerprint = Fingerprint::from(0xef01);
     let stale = CtlReply { state, ..reply };
-    let id = frame::read_id(&request).unwrap();
-    let bytes = frame::with_id(frame::REPLY, id, &codec::encode_reply(&stale));
+    let id = gateway::read_id(&request).unwrap();
+    let bytes = gateway::with_id(gateway::REPLY, id, &codec::encode_reply(&stale));
     let event = c.on_frame(bytes, T0 + 4.0).unwrap();
     assert_eq!(text(&event, "again"), "arm7/arm");
 
@@ -398,7 +437,8 @@ fn a_part_says_how_it_is_read_and_commanded() {
     let event = {
         let mut c = ControlSession::new();
         let state = codec::encode_state(&snapshot(1, Vec::new()));
-        c.on_frame(control_frame(frame::STATE, &state), T0).unwrap()
+        c.on_frame(control_frame(gateway::STATE, &state), T0)
+            .unwrap()
     };
     let parts = list(&event, "parts");
     let paths: Vec<String> = parts.iter().map(|p| text(p, "path")).collect();
@@ -431,7 +471,7 @@ fn a_lease_nothing_here_holds_is_given_back_once() {
     let state = |revision, token| {
         let leases = vec![lease(10, "web-1", token, expires)];
         control_frame(
-            frame::STATE,
+            gateway::STATE,
             &codec::encode_state(&snapshot(revision, leases)),
         )
     };
@@ -456,7 +496,7 @@ fn a_lease_issued_again_goes_on_under_its_new_token_and_binding() {
     again.binding = Fingerprint::from(0xef01);
     let state = codec::encode_state(&snapshot(3, vec![again]));
     let event = c
-        .on_frame(control_frame(frame::STATE, &state), T0 + 3.0)
+        .on_frame(control_frame(gateway::STATE, &state), T0 + 3.0)
         .unwrap();
     assert!(list(&event, "revoked").is_empty());
     assert!(given_back(&mut c).is_empty());

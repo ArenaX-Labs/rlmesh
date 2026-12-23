@@ -97,9 +97,6 @@ impl Drop for Busy {
         self.0.store(false, Ordering::Release);
     }
 }
-fn require(ptr: &Handle<RLMeshEnvFactory>) -> Result<&RLMeshEnvFactory, CapiError> {
-    ptr.require("factory")
-}
 fn enter(f: &RLMeshEnvFactory) -> Result<Busy, CapiError> {
     if f.busy
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -367,7 +364,7 @@ pub extern "C" fn rlmesh_env_factory_make(
     guard(|| {
         out_env.check()?;
         out_vector.check()?;
-        let f = require(&f)?;
+        let f = f.require("factory")?;
         let _busy = enter(f)?;
         let _scope = Scope::new(Arc::clone(&f.data));
         let kwargs = ffi::dict(kwargs)?.unwrap_or_default();
@@ -399,7 +396,7 @@ pub unsafe extern "C" fn rlmesh_env_factory_serve(
     options: *const RLMeshEnvFactoryServeOptions,
 ) -> RLMeshStatus {
     guard(|| {
-        let f = require(&f)?;
+        let f = f.require("factory")?;
         let _busy = enter(f)?;
         let _scope = Scope::new(Arc::clone(&f.data));
         let address =
@@ -454,7 +451,7 @@ pub unsafe extern "C" fn rlmesh_ext_env_factory_start(
 ) -> RLMeshStatus {
     guard(|| {
         out.clear()?;
-        let f = require(&factory)?;
+        let f = factory.require("factory")?;
         let _busy = enter(f)?;
         let drain = ServeDrain::independent();
         let _scope = Scope::with_gates(Arc::clone(&f.data), Arc::clone(&drain.gates));
@@ -532,7 +529,7 @@ impl FactoryBorrow {
     }
 }
 pub(crate) fn borrow_factory(ptr: &Handle<RLMeshEnvFactory>) -> Result<FactoryBorrow, CapiError> {
-    let f = require(ptr)?;
+    let f = ptr.require("factory")?;
     let busy = enter(f)?;
     Ok(FactoryBorrow {
         factory: Factory,
