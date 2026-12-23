@@ -61,6 +61,7 @@ uv pip install --no-config --python "$py" --no-deps "$wheel"
 "$py" -m pytest \
   python/tests/unit/test_tensor.py \
   python/tests/unit/test_dlpack.py \
+  python/tests/unit/test_numpy_asarray.py \
   python/tests/integration/test_numpy.py \
   python/tests/integration/test_torch.py \
   python/tests/integration/test_jax.py \
