@@ -1,27 +1,6 @@
-//! Controller starts and slowdown reporting, sans-IO: every
-//! time is passed in (`now_ns`), nothing sleeps or spawns.
-//!
-//! [`StartSchedule`] decides when a controller starts:
-//!
-//! - **One inference in flight.** Starts fall on a fixed grid of slots, one per replan
-//!   period. A slot that falls while `predict` is busy is skipped (`busy_skip`), never
-//!   queued or replayed: the next start is the first slot still ahead.
-//! - **The first start** waits for no slot: until it, a skipped start is tried again after
-//!   [`WARMUP_RETRY`], counted once per replan period, and the grid begins where it starts.
-//! - **Skipped starts** keep their reason: `waiting_for` (an input never received in this
-//!   epoch), `stale_input`, `window_gap`, `decode`, `no_lease` (a standby or preempted
-//!   controller), `parked` (a higher class
-//!   took its parts) and `publisher_gone` (an input's publisher left or withdrew the part).
-//! - **`rate_drift`** (scope `controller`): the completion rate over a window of
-//!   `max(1 s, 4 / R)` outside `[0.8, 1.25] × R`, with hysteresis (one event per
-//!   transition), suppressed until the first window after the first start. Its cause is
-//!   the dominant skip reason in the window (`busy` for a slow model).
-//! - [`StartSchedule::pending`] is the age of the inference in flight, for a timer outside
-//!   the controller thread.
-//!
-//! [`PhaseAlign`] phases a wall-clock grid just after the publication of one sampled
-//! input, so a snapshot reads a fresh sample. Nothing here renegotiates: rates, chunk
-//! lengths and contracts never change because something got slow.
+//! One inference is in flight at a time: a slot that falls while `predict` is busy is skipped,
+//! never queued or replayed. Nothing here renegotiates: rates, chunk lengths and contracts never
+//! change because something got slow.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -39,30 +18,24 @@ const LATENCIES: usize = 1024;
 /// How soon a start skipped before the first one is tried again.
 pub const WARMUP_RETRY: Duration = Duration::from_millis(10);
 
-/// Why a slot passed without a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SkipReason {
-    /// `predict` was still running when the slot fell (`busy_skip`).
     Busy,
-    /// A required input was never received in this epoch (`waiting_for`).
     Waiting,
-    /// A required input was stale and `hold` is not allowed.
+    /// `hold` is not allowed.
     StaleInput,
-    /// A history window has a seq gap (`window_gap`).
     WindowGap,
-    /// A sample did not decode, or did not fit its plan.
     Decode,
-    /// The controller does not hold its leases (a standby, or preempted).
+    /// A standby, or preempted.
     NoLease,
-    /// A required input's publisher is gone: it left the session, or no
-    /// longer declares the part (`publisher_gone`).
+    /// It left the session, or no longer declares the part.
     PublisherGone,
-    /// A higher class took one of the controller's parts, so it commands none (`parked`).
+    /// A higher class took one of the controller's parts, so it commands none.
     Parked,
 }
 
 impl SkipReason {
-    /// Every reason, in report order.
+    /// In report order.
     pub const ALL: [Self; 8] = [
         Self::Busy,
         Self::Waiting,
@@ -74,7 +47,6 @@ impl SkipReason {
         Self::Parked,
     ];
 
-    /// The report name (`busy_skip`, `waiting_for`, ...).
     pub fn name(self) -> &'static str {
         match self {
             Self::Busy => "busy_skip",
@@ -109,21 +81,17 @@ impl SkipReason {
     }
 }
 
-/// Why a predicted chunk was dropped whole, for every part it commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DropReason {
-    /// The leases its observation was taken under are not the ones held now (`lease_changed`):
-    /// the robot was stopped, or someone else had it, while the model predicted.
+    /// The robot was stopped, or someone else had it, while the model predicted.
     LeaseChanged,
-    /// An action holds a value that is not finite (`not_finite`).
     NotFinite,
 }
 
 impl DropReason {
-    /// Every reason, in report order.
+    /// In report order.
     pub const ALL: [Self; 2] = [Self::LeaseChanged, Self::NotFinite];
 
-    /// The report name (`lease_changed`, `not_finite`).
     pub fn name(self) -> &'static str {
         match self {
             Self::LeaseChanged => "lease_changed",
@@ -138,78 +106,49 @@ impl fmt::Display for SkipReason {
     }
 }
 
-/// Something a controller runtime reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunEvent {
-    /// The completion rate left (`drifting`) or re-entered `[0.8, 1.25] ×`
-    /// the replan rate.
+    /// The completion rate left or re-entered `[0.8, 1.25] ×` the replan rate.
     RateDrift {
-        /// Completions per second over the window.
         measured_hz: f64,
-        /// The replan rate R.
         expected_hz: f64,
-        /// The dominant skip reason in the window (`busy`, `stale_input`,...), or `unknown`.
+        /// The dominant skip reason in the window, or `unknown`.
         cause: &'static str,
-        /// Entered drift (`true`) or recovered (`false`).
         drifting: bool,
     },
-    /// An inference has been running for `pending`.
     InferencePending {
-        /// How long.
         pending: Duration,
     },
-    /// A robot this controller commands is held, as the authority state
-    /// shows it: it takes no lease until re-armed by name.
+    /// It takes no lease until re-armed by name.
     RobotHeld {
-        /// Why, and how to re-arm it.
         message: String,
     },
-    /// A robot's edge began refusing this controller's chunks for its
-    /// clock, as the authority state shows it.
     ClockRefused {
-        /// The refusal in words.
         message: String,
     },
-    /// The session is not armed, so the run takes no lease and commands
-    /// nothing until it is.
     WaitingToArm {
-        /// The session's mode, and what the run waits for.
         message: String,
     },
-    /// A bound input's publisher went away: it left the session, or no
-    /// longer declares the part.
     InputLost {
-        /// The input's part, `robot:path`.
         part: String,
-        /// What happened, and what the run does meanwhile.
         message: String,
     },
-    /// A higher class took a part from the controller: it is not asked for
-    /// again, even once free, until the controller is resumed.
+    /// The part is not asked for again, even once free, until the controller is resumed.
     Parked {
-        /// The part, `robot:path`.
         part: String,
-        /// Who took it.
         by: String,
-        /// What happened, and the call that resumes it.
         message: String,
     },
-    /// The holder that took a parked part released it back to the controller
-    /// (a hand-back): it is asked for again, as after a resume.
+    /// The holder released the part back to the controller: it is asked for again, as after a
+    /// resume.
     HandedBack {
-        /// The part, `robot:path`.
         part: String,
-        /// Who handed it back.
         by: String,
-        /// What happened.
         message: String,
     },
-    /// The controller bound again against the session's current parts: an input's
-    /// publisher came back or restarted, or a blank input's publisher appeared.
+    /// An input's publisher came back or restarted, or a blank input's publisher appeared.
     Rebound {
-        /// The parts bound again, `robot:path`.
         parts: Vec<String>,
-        /// What changed.
         message: String,
     },
 }
@@ -248,82 +187,62 @@ impl fmt::Display for RunEvent {
     }
 }
 
-/// A controller's start and completion counters.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunStats {
-    /// `predict` calls started.
     pub starts: u64,
-    /// `predict` calls completed.
     pub completions: u64,
-    /// Slots skipped, by reason ([`SkipReason::ALL`] order).
+    /// In `SkipReason::ALL` order.
     pub skipped: [u64; SkipReason::ALL.len()],
-    /// Chunks sent.
     pub chunks_sent: u64,
-    /// Predicted chunks dropped whole, by reason ([`DropReason::ALL`] order).
+    /// In `DropReason::ALL` order.
     pub dropped: [u64; DropReason::ALL.len()],
-    /// Starts a shadow run predicted: `predict` completed and its actions were checked, and
-    /// nothing was sent.
+    /// `predict` completed and its actions were checked, and nothing was sent.
     pub shadow_predictions: u64,
-    /// Chunks that could not be packed or sent.
     pub send_errors: u64,
-    /// Completion latency (snapshot to the end of `predict`), median.
+    /// Snapshot to the end of `predict`.
     pub latency_p50: Option<Duration>,
-    /// Completion latency, 99th percentile.
     pub latency_p99: Option<Duration>,
-    /// Completion latency, longest.
     pub latency_max: Option<Duration>,
-    /// Whether the completion rate is drifting now.
     pub drifting: bool,
-    /// How long the run commanded nothing because a higher class took one of its parts: from
-    /// the first part taken until it held them all again.
+    /// From the first part taken until it held them all again.
     pub parked: Duration,
-    /// Each input bound to a part, in controller order: the samples its subscription
-    /// received and the seqs it found missing.
+    /// In controller order.
     pub inputs: Vec<InputStats>,
 }
 
-/// One bound input's samples as its subscription received them, since the
-/// inputs were last opened (at bind, and again at each rebind).
+/// Since the inputs were last opened: at bind, and again at each rebind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InputStats {
-    /// The entry.
     pub entry: String,
-    /// The part it reads, `robot:path`.
     pub part: String,
-    /// Samples received.
     pub received: u64,
-    /// Samples missing between those received (seq gaps): dropped on the way, as a
-    /// congested link drops best-effort samples.
+    /// Seq gaps between those received.
     pub lost: u64,
 }
 
 impl RunStats {
-    /// Slots skipped for `reason`.
     pub fn skipped(&self, reason: SkipReason) -> u64 {
         self.skipped[reason.index()]
     }
 
-    /// Chunks dropped for `reason`.
     pub fn dropped(&self, reason: DropReason) -> u64 {
         self.dropped[reason as usize]
     }
 }
 
-/// When a controller starts; see the module docs.
 #[derive(Clone, Debug)]
 pub struct StartSchedule {
     period_ns: i64,
     window_ns: i64,
     expected_hz: f64,
-    /// The first slot; the grid is `anchor + k × period`.
+    /// The grid is `anchor + k × period`.
     anchor_ns: Option<i64>,
     next_ns: Option<i64>,
     /// Before the first start: the end of the replan period its last skip counted in.
     warming_ns: Option<i64>,
     /// The slot and the start time of the inference in flight.
     running: Option<(i64, i64)>,
-    /// When drift detection starts counting (one window after the first
-    /// start).
+    /// When drift detection starts: one window after the first start.
     armed_ns: Option<i64>,
     completions: VecDeque<i64>,
     skips: VecDeque<(i64, SkipReason)>,
@@ -333,8 +252,6 @@ pub struct StartSchedule {
 }
 
 impl StartSchedule {
-    /// Starts at most `replan_hz` times per second (a finite, positive
-    /// rate).
     pub fn new(replan_hz: f64) -> Self {
         let hz = if replan_hz.is_finite() && replan_hz > 0.0 {
             replan_hz
@@ -360,18 +277,16 @@ impl StartSchedule {
         }
     }
 
-    /// The replan period.
     pub fn period(&self) -> Duration {
         Duration::from_nanos(self.period_ns.unsigned_abs())
     }
 
-    /// The drift window, `max(1 s, 4 / R)`.
+    /// `max(1 s, 4 / R)`.
     pub fn window(&self) -> Duration {
         Duration::from_nanos(self.window_ns.unsigned_abs())
     }
 
-    /// The next slot at or after `now_ns`: when to try a start. The first
-    /// call anchors the grid at `now_ns`.
+    /// The first call anchors the grid at `now_ns`.
     pub fn next_start(&mut self, now_ns: i64) -> i64 {
         match self.next_ns {
             Some(next) => next,
@@ -393,12 +308,10 @@ impl StartSchedule {
         self.slot_after(now_ns) - self.period_ns
     }
 
-    /// Whether a start happened yet.
     pub fn started(&self) -> bool {
         self.stats.starts > 0
     }
 
-    /// The slot due at `now_ns` passed without a start, for `reason`.
     pub fn skip(&mut self, now_ns: i64, reason: SkipReason) -> Option<RunEvent> {
         let slot_after = self.slot_after(now_ns);
         if self.started() {
@@ -422,8 +335,7 @@ impl StartSchedule {
         self.skips.push_back((now_ns, reason));
     }
 
-    /// `predict` starts now, on the slot due. Slots that fell between the
-    /// due slot and now (the loop woke late) count as busy skips.
+    /// Slots between the due one and now (the loop woke late) count as busy skips.
     pub fn start(&mut self, now_ns: i64) {
         if !self.started() {
             self.anchor_ns = Some(now_ns);
@@ -442,9 +354,7 @@ impl StartSchedule {
         self.stats.starts += 1;
     }
 
-    /// `predict` returned (or raised) now. Every slot that fell while it ran is a busy
-    /// skip; the next start is the first slot still ahead. Returns a drift transition, if
-    /// any.
+    /// Every slot that fell while it ran is a busy skip.
     pub fn finish(&mut self, now_ns: i64) -> Option<RunEvent> {
         let (slot, started) = self.running.take()?;
         let passed = (now_ns - slot).div_euclid(self.period_ns).max(0);
@@ -461,13 +371,11 @@ impl StartSchedule {
         self.check_drift(now_ns)
     }
 
-    /// How long the inference in flight has been running.
     pub fn pending(&self, now_ns: i64) -> Option<Duration> {
         self.running
             .map(|(_, started)| Duration::from_nanos((now_ns - started).max(0).unsigned_abs()))
     }
 
-    /// Counts a sent chunk, or one that could not be packed or sent.
     pub fn sent(&mut self, ok: bool) {
         if ok {
             self.stats.chunks_sent += 1;
@@ -476,18 +384,15 @@ impl StartSchedule {
         }
     }
 
-    /// Counts a predicted chunk dropped whole.
     pub fn dropped(&mut self, reason: DropReason) {
         self.stats.dropped[reason as usize] += 1;
     }
 
-    /// Counts a start a shadow run predicted.
     pub fn shadowed(&mut self) {
         self.stats.shadow_predictions += 1;
     }
 
-    /// The counters, with latency percentiles over the last 1024
-    /// completions.
+    /// Latency percentiles over the last 1024 completions.
     pub fn stats(&self) -> RunStats {
         let mut stats = self.stats.clone();
         if !self.latencies.is_empty() {
@@ -547,19 +452,13 @@ impl StartSchedule {
     }
 }
 
-/// Phases a clocked run loop's starts just after the publication of one
-/// sampled input (wall clock only; sans-IO, times injected).
-///
-/// The aligned input is the first bound input with a `latest` contract at the replan rate. At each snapshot
-/// the aligner measures the phase of its newest sample (`(snapshot − capture) mod P`),
-/// takes the freshest tenth over a window of starts and moves the grid so that phase is
-/// [`Self::margin`]: once in full (always later, so no slot is skipped), then by half the
-/// remaining error per window, at most a quarter period, to follow clock drift.
+/// Moves the grid so a snapshot reads a fresh sample: once in full (always later, so no slot is
+/// skipped), then by half the remaining error per window, to follow clock drift.
 #[derive(Clone, Debug)]
 pub struct PhaseAlign {
     input: usize,
     period_ns: i64,
-    /// How far starts sit after the schedule's grid.
+    /// After the schedule's grid.
     pub offset_ns: i64,
     errors: Vec<i64>,
     aligned: bool,
@@ -570,13 +469,12 @@ impl PhaseAlign {
     pub const WINDOW: usize = 32;
     /// Starts before the first estimate.
     pub const FIRST: usize = 8;
-    /// Consecutive starts reading the previous sample that move the
-    /// starts later before the window ends.
+    /// Consecutive starts reading the previous sample that move the starts later before the window
+    /// ends.
     pub const LATE: usize = 4;
     const MARGIN_NS: i64 = 1_000_000;
     const DEADBAND_NS: i64 = 50_000;
 
-    /// The input `binding`'s starts align to, by index.
     pub fn input(binding: &Binding) -> Option<usize> {
         binding.inputs.iter().position(|row| {
             row.channel.is_some_and(|channel| {
@@ -589,7 +487,6 @@ impl PhaseAlign {
         })
     }
 
-    /// An aligner for `binding`, or `None` when no input sets a phase.
     pub fn for_binding(binding: &Binding) -> Option<Self> {
         let input = Self::input(binding)?;
         let hz = if binding.replan_hz.is_finite() && binding.replan_hz > 0.0 {
@@ -600,7 +497,6 @@ impl PhaseAlign {
         Some(Self::new(input, ((1e9 / hz).round() as i64).max(1)))
     }
 
-    /// Aligns to input `input` on a grid of period `period_ns`.
     pub fn new(input: usize, period_ns: i64) -> Self {
         Self {
             input,
@@ -611,13 +507,10 @@ impl PhaseAlign {
         }
     }
 
-    /// The target phase.
     pub fn margin(&self) -> i64 {
         Self::MARGIN_NS.min(self.period_ns / 4)
     }
 
-    /// Records the phase of the aligned input's newest sample in `snapshot`,
-    /// taken at `snapshot_ns` (session time).
     pub fn sample(&mut self, snapshot: &Snapshot, snapshot_ns: i64) {
         let capture = snapshot
             .inputs
@@ -629,13 +522,13 @@ impl PhaseAlign {
         }
     }
 
-    /// Records one sample age (snapshot minus capture).
+    /// Snapshot minus capture.
     pub fn record(&mut self, age_ns: i64) {
         let phase = age_ns.rem_euclid(self.period_ns);
         self.errors.push(self.centered(phase - self.margin()));
     }
 
-    /// Moves the grid once a window is full; returns the change.
+    /// Returns the change.
     pub fn update(&mut self) -> i64 {
         let recent = self.errors.len().checked_sub(Self::LATE);
         if let Some(from) = recent.filter(|_| self.aligned)

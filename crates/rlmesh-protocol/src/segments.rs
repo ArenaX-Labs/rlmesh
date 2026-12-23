@@ -1,21 +1,14 @@
-//! A message held in several buffers, so a large payload is never copied to join it to the
-//! bytes around it: [`Segments`] writes one, [`SegmentBuf`] reads one.
-
 use bytes::buf::UninitSlice;
 use bytes::{Buf, BufMut, Bytes};
 
 use crate::prelude::*;
 
-/// A buffer of at least this many bytes is kept as a segment of its own when written, and
-/// lands 64-byte aligned when read.
+/// A buffer this large is a segment of its own when written, and lands 64-byte aligned when read.
 pub const SHARED_MIN: usize = 4096;
 
-/// What a large buffer read from a [`SegmentBuf`] is aligned to: what zero-copy tensor
-/// consumers need.
+/// What zero-copy tensor consumers need.
 pub const ALIGN: usize = 64;
 
-/// A message being written: its bytes in order, each large [`Bytes`] put into it shared
-/// rather than copied.
 #[derive(Debug, Default)]
 pub struct Segments {
     done: Vec<Bytes>,
@@ -23,22 +16,19 @@ pub struct Segments {
 }
 
 impl Segments {
-    /// An empty message.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The message's length.
     pub fn len(&self) -> usize {
         self.done.iter().map(Bytes::len).sum::<usize>() + self.open.len()
     }
 
-    /// Whether nothing was written.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Appends a buffer as a segment of its own, whatever its size.
+    /// As a segment of its own, whatever its size.
     pub fn push(&mut self, segment: Bytes) {
         if segment.is_empty() {
             return;
@@ -53,13 +43,11 @@ impl Segments {
         }
     }
 
-    /// The message's segments, in order: none is empty.
     pub fn finish(mut self) -> Vec<Bytes> {
         self.close();
         self.done
     }
 
-    /// Calls `each` on the message's bytes, buffer by buffer.
     pub fn for_each(&self, mut each: impl FnMut(&[u8])) {
         for segment in &self.done {
             each(segment);
@@ -69,8 +57,7 @@ impl Segments {
         }
     }
 
-    /// The message in one buffer with room for `spare` more bytes: its bytes are not copied
-    /// when nothing in it was shared.
+    /// With room for `spare` more bytes; copies nothing when nothing in it was shared.
     pub fn into_vec(mut self, spare: usize) -> Vec<u8> {
         if self.done.is_empty() {
             self.open.reserve(spare);
@@ -117,8 +104,7 @@ unsafe impl BufMut for Segments {
     }
 }
 
-/// A message being read from the buffers it arrived in. A large field read out of it
-/// ([`Buf::copy_to_bytes`]) is copied once, into a buffer of its own aligned to [`ALIGN`].
+/// A large field read out of it is copied once, into a buffer of its own aligned to `ALIGN`.
 #[derive(Debug, Clone)]
 pub struct SegmentBuf<'a> {
     segments: &'a [&'a [u8]],
@@ -127,7 +113,6 @@ pub struct SegmentBuf<'a> {
 }
 
 impl<'a> SegmentBuf<'a> {
-    /// A reader over `segments` in order.
     pub fn new(segments: &'a [&'a [u8]]) -> Self {
         let mut buf = Self {
             segments,
@@ -138,8 +123,7 @@ impl<'a> SegmentBuf<'a> {
         buf
     }
 
-    /// The bytes from `start` up to `end`, both counted from this reader's position, or
-    /// `None` past its end.
+    /// Both counted from this reader's position; `None` past its end.
     pub fn slice(&self, start: usize, end: usize) -> Option<Self> {
         if start > end || end > self.remaining {
             return None;
@@ -150,7 +134,7 @@ impl<'a> SegmentBuf<'a> {
         Some(buf)
     }
 
-    /// The next `N` bytes, without moving, or `None` when fewer are left.
+    /// `None` when fewer are left.
     pub fn peek<const N: usize>(&self) -> Option<[u8; N]> {
         let mut buf = self.slice(0, N)?;
         let mut out = [0u8; N];
@@ -158,7 +142,6 @@ impl<'a> SegmentBuf<'a> {
         Some(out)
     }
 
-    /// Calls `each` on what is left, buffer by buffer, without moving.
     pub fn for_each_chunk(&self, mut each: impl FnMut(&[u8])) {
         let mut buf = self.clone();
         while buf.has_remaining() {

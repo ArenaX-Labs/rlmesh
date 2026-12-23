@@ -2,8 +2,7 @@ use super::*;
 
 type Issued = (u64, u64, u64);
 
-/// Every predict issued over an episode of `length` steps whose chunks all arrive at once with
-/// `horizon` actions: `(start, observed, issued at step)`.
+/// `(start, observed, issued at step)`, when every chunk arrives at once with `horizon` actions.
 fn episode(horizon: u32, delay: u32, length: u64) -> Vec<Issued> {
     let mut lane = ChunkSchedule::new(horizon, delay, 1, None).unwrap().lane();
     let mut issued = Vec::new();
@@ -219,7 +218,7 @@ fn a_late_chunk_must_last_until_the_next_replan_without_its_head() {
     }
 }
 
-/// The settings a refusal's advice names: for a model without history, then for one with it.
+/// For a model without history, then for one with it.
 fn advised(refused: &str) -> [Option<(u32, u32)>; 2] {
     let advice = refused.rsplit("; ").next().unwrap();
     let number = |text: &str, name: &str| {

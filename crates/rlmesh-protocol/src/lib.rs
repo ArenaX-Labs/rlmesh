@@ -1,38 +1,5 @@
-//! The sans-IO core of a real-time RLMesh session (protocol v2): every state
-//! machine a session host, a participant or a browser runs, with no runtime,
-//! sockets, threads, clock reads or randomness. Every time is an injected
-//! nanosecond count (`now_ns`) in a named clock domain; session time is the
-//! host's.
-//!
-//! - [`authority`]: epoch, roster, the mode machine, parts, bindings and the
-//!   lease table (preemption, command groups, TTLs, fencing tokens); the session
-//!   host is its single writer.
-//! - [`auth`]: attaching through the handshake: credentials, identity,
-//!   generations, name to device bindings and the reply cache.
-//! - [`lease`]: the holder's side of a lease: a local deadline that never
-//!   outlives the host's expiry, renewal, loss and fenced chunks.
-//! - [`clock`]: NTP-style offset estimation with an error bound.
-//! - [`crypto`]: the safety layer's envelopes and handshakes (`Sealed`,
-//!   `Signed`, replay windows, the IK handshake and pairing), with the caller's
-//!   randomness.
-//! - [`cache`]: a controller's input cache and history windows.
-//! - [`channel`]: the pair channel, an evaluation's two-party session between a server (an
-//!   env or a model) and its client.
-//! - [`chunk_schedule`]: when each action chunk of one lane is predicted, and from which
-//!   observation, under a simulated inference delay.
-//! - [`schedule`]: controller starts, slowdown reporting and start-grid phase
-//!   alignment.
-//! - [`segments`]: a message held in several buffers, written and read without joining
-//!   them.
-//! - [`spec`]: the physical-AI layer: kinds, robot maps and controller specs, binding and
-//!   delivery contracts.
-//! - [`stream`]: a subscriber's receive rules: epochs, seq gaps as losses,
-//!   layout checks and freshness against `max_age`.
-//! - [`wire`]: ids, paths, key layout, versioning, message types and the byte
-//!   codec.
-//!
-//! `rlmesh-session` runs these over Zenoh and re-exports them under the same
-//! paths; `rlmesh-wasm` runs them in the browser.
+//! The sans-IO core of a real-time RLMesh session: no runtime, sockets, threads, clock reads or
+//! randomness. Every time is an injected nanosecond count.
 
 #![warn(missing_docs)]
 #![cfg_attr(not(feature = "std"), no_std)]

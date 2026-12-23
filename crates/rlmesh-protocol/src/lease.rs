@@ -1,23 +1,10 @@
-//! The holder's side of a lease, sans-IO: every participant that commands a
-//! part tracks its lease here.
+//! The host is the only authority: this side never grants, renews or extends anything on its own.
 //!
-//! A holder of one part keeps a [`LeaseClient`]; a holder of several keeps a [`LeaseGroup`]
-//! (one all-or-none request, one client per part). The host is the only authority: this
-//! client never grants, renews or extends anything on its own.
+//! A lease is usable until a local lower bound of the host's expiry (the request's send time plus
+//! the ttl, and `expires − θ − ε`), so an offset error can only shorten it. Once that passes the
+//! lease is expired for good; only a new request commands again.
 //!
-//! - **Request.** [`LeaseClient::request`] builds the `GrantLease` verb; the host's
-//!   [`CtlReply`] grants or refuses it ([`LeaseClient::on_reply`]).
-//! - **Deadline.** The lease is usable until a local lower bound of the host's expiry: the
-//!   request's send time plus the ttl, and the host's `expires_ns` converted as
-//!   `expires − θ − ε`, so an offset error can only shorten it.
-//! - **Renewal.** A newer snapshot carrying the same token moves the deadline forward. Once
-//!   the deadline passes the lease is expired for good; only a new request commands again.
-//! - **Loss.** A newer snapshot with another token on the part, none, or a new epoch revokes
-//!   it.
-//! - **Fencing.** Every chunk is stamped with the lease's token, binding and epoch and a seq
-//!   increasing per token.
-//!
-//! Times are nanoseconds: `now_ns` in the holder's clock, `expires_ns` in session time.
+//! `now_ns` is on the holder's clock, `expires_ns` in session time.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -32,33 +19,25 @@ use bytes::Bytes;
 
 use crate::clock::OffsetEstimate;
 
-/// Where a lease stands, as its holder sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseState {
-    /// Nothing requested.
     Idle,
-    /// A `GrantLease` is in flight.
     Requested,
-    /// Held: chunks may be sent until the local deadline.
     Held,
     /// Held, but within the renewal margin of the local deadline.
     Expiring,
-    /// The local deadline passed. Terminal until a new request.
+    /// Terminal until a new request.
     Expired,
-    /// The host took it away (preempted, lapsed, a new epoch).
+    /// Preempted, lapsed, or a new epoch.
     Revoked {
-        /// Why, as the snapshot shows it.
         reason: String,
     },
-    /// The host refused the request.
     Refused {
-        /// The refusal.
         error: CtlError,
     },
 }
 
 impl LeaseState {
-    /// The state's lowercase name.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Idle => "idle",
@@ -72,12 +51,9 @@ impl LeaseState {
     }
 }
 
-/// Why the holder may not send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseError {
-    /// No lease is held (the state's name).
     NotHeld(&'static str),
-    /// The local deadline passed.
     Expired,
 }
 
@@ -92,12 +68,10 @@ impl fmt::Display for LeaseError {
 
 impl core::error::Error for LeaseError {}
 
-/// What a snapshot did to a held lease.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseChange {
     /// The same token, with a later (or equal) host expiry.
     Renewed,
-    /// Gone: the reason.
     Revoked(String),
 }
 
@@ -114,8 +88,7 @@ enum State {
     Idle,
     Requested {
         sent_ns: i64,
-        /// The lease asked for again (it expired here, or is renewed), which the host
-        /// may still hold for this client: a higher class taking it before the answer
+        /// The host may still hold it for this client: a higher class taking it before the answer
         /// is a preemption.
         previous: Option<(Lease, Epoch)>,
     },
@@ -127,7 +100,7 @@ enum State {
     Revoked {
         lease: Option<Lease>,
         reason: String,
-        /// The lease of a higher class that took it, when one did.
+        /// Of a higher class, when that is what took it.
         by: Option<Lease>,
     },
     Refused {
@@ -135,14 +108,13 @@ enum State {
     },
 }
 
-/// One part's lease, from its holder's side: see the module docs.
 #[derive(Clone, Debug)]
 pub struct LeaseClient {
     me: ParticipantId,
     channel: ChannelId,
     margin_ns: i64,
     state: State,
-    /// The newest snapshot taken, as `(revision, host_ns)`.
+    /// `(revision, host_ns)`.
     seen: Option<(u64, i64)>,
 }
 
@@ -157,8 +129,7 @@ fn local_bound(expires_ns: i64, clock: Option<&OffsetEstimate>) -> Option<i64> {
 }
 
 impl LeaseClient {
-    /// A client for `me`'s lease on `channel`; the lease is `Expiring` once
-    /// `margin_ns` or less is left.
+    /// The lease is `Expiring` once `margin_ns` or less is left.
     pub fn new(me: ParticipantId, channel: ChannelId, margin_ns: i64) -> Self {
         Self {
             me,
@@ -169,12 +140,11 @@ impl LeaseClient {
         }
     }
 
-    /// The part.
     pub fn channel(&self) -> ChannelId {
         self.channel
     }
 
-    /// The state at `now_ns` (expiry applied).
+    /// Applies the expiry.
     pub fn state(&mut self, now_ns: i64) -> LeaseState {
         self.tick(now_ns);
         match &self.state {
@@ -194,7 +164,6 @@ impl LeaseClient {
         }
     }
 
-    /// The lease as granted (and as last renewed), while held.
     pub fn lease(&self) -> Option<&Lease> {
         match &self.state {
             State::Held(held) => Some(&held.lease),
@@ -202,10 +171,8 @@ impl LeaseClient {
         }
     }
 
-    /// The lease of a higher priority class that took this one away, while that is
-    /// why it is revoked: an end the host gives as `PREEMPTED`, or (from a host
-    /// that gives none) another holder of a higher class on the part in the same
-    /// epoch.
+    /// An end the host gives as `PREEMPTED`, or (from a host that gives none) another holder of a
+    /// higher class on the part in the same epoch.
     pub fn preempted_by(&self) -> Option<&Lease> {
         match &self.state {
             State::Revoked { by, .. } => by.as_ref(),
@@ -213,7 +180,7 @@ impl LeaseClient {
         }
     }
 
-    /// The token of the lease this client holds or last held (zero: none).
+    /// Held or last held; zero: none.
     pub fn token(&self) -> LeaseToken {
         match &self.state {
             State::Held(held) => held.lease.token,
@@ -225,7 +192,6 @@ impl LeaseClient {
         }
     }
 
-    /// The local deadline, while held.
     pub fn deadline_ns(&self) -> Option<i64> {
         match &self.state {
             State::Held(held) => Some(held.deadline_ns),
@@ -233,7 +199,6 @@ impl LeaseClient {
         }
     }
 
-    /// Applies the local deadline.
     pub fn tick(&mut self, now_ns: i64) {
         if let State::Held(held) = &self.state
             && now_ns >= held.deadline_ns
@@ -245,8 +210,6 @@ impl LeaseClient {
         }
     }
 
-    /// Starts a request: the `GrantLease` verb for this part under `binding`, sent
-    /// at `now_ns`.
     pub fn request(&mut self, binding: Fingerprint, ttl_ns: Option<u64>, now_ns: i64) -> Command {
         let previous = match &self.state {
             State::Held(held) => Some((held.lease.clone(), held.epoch)),
@@ -265,8 +228,7 @@ impl LeaseClient {
         }
     }
 
-    /// The host's reply to the request. Returns whether the lease is now
-    /// held.
+    /// Whether the lease is now held.
     pub fn on_reply(
         &mut self,
         reply: &CtlReply,
@@ -378,9 +340,7 @@ impl LeaseClient {
         })
     }
 
-    /// An authority snapshot (an update, or a reply's state). Snapshots older than the
-    /// newest taken are ignored. Renews or revokes a held lease, and revokes one that
-    /// expired locally once the host shows it gone.
+    /// Ignores a snapshot older than the newest taken.
     pub fn on_snapshot(
         &mut self,
         snapshot: &AuthoritySnapshot,
@@ -426,9 +386,7 @@ impl LeaseClient {
         Some(LeaseChange::Revoked(reason))
     }
 
-    /// Stamps one chunk of `count` actions (packed at the command stride) with the
-    /// lease's token, binding and epoch, the next seq and `source` (this holder),
-    /// or refuses when the lease is not held at `now_ns`.
+    /// Refuses when the lease is not held at `now_ns`.
     #[allow(clippy::too_many_arguments)]
     pub fn chunk(
         &mut self,
@@ -478,8 +436,7 @@ impl LeaseClient {
         }
     }
 
-    /// Gives the lease back: the `ReleaseLease` verb, when one was held (or
-    /// had expired locally but may still be held at the host).
+    /// Also for a lease that expired here: the host may still hold it.
     pub fn release(&mut self) -> Option<Command> {
         let token = match &self.state {
             State::Held(held) => held.lease.token,
@@ -497,8 +454,7 @@ impl LeaseClient {
         })
     }
 
-    /// Drops the lease locally without telling the host (the connection that held
-    /// it is gone, so its token must never be used again).
+    /// The connection that held it is gone, so its token must never be used again.
     pub fn forget(&mut self) -> LeaseToken {
         let token = self.token();
         self.state = State::Idle;
@@ -506,16 +462,12 @@ impl LeaseClient {
     }
 }
 
-/// A binding's leases, as a controller holds them: a `GrantLease` for every
-/// part ([`Self::request`]) or for one robot's ([`Self::request_some`]), then
-/// one [`LeaseClient`] per part for its deadline, renewal, loss and release.
 #[derive(Clone, Debug)]
 pub struct LeaseGroup {
     clients: Vec<LeaseClient>,
 }
 
 impl LeaseGroup {
-    /// `me`'s leases on `channels`; see [`LeaseClient::new`] for the margin.
     pub fn new(me: &ParticipantId, channels: &[ChannelId], margin_ns: i64) -> Self {
         Self {
             clients: channels
@@ -525,13 +477,10 @@ impl LeaseGroup {
         }
     }
 
-    /// The parts, in order.
     pub fn channels(&self) -> Vec<ChannelId> {
         self.clients.iter().map(LeaseClient::channel).collect()
     }
 
-    /// Starts a request for every part at once: the one `GrantLease` verb,
-    /// sent at `now_ns`.
     pub fn request(&mut self, binding: Fingerprint, ttl_ns: Option<u64>, now_ns: i64) -> Command {
         for client in &mut self.clients {
             client.request(binding, ttl_ns, now_ns);
@@ -544,8 +493,6 @@ impl LeaseGroup {
         }
     }
 
-    /// Starts a request for `channels` only (one robot's parts): their `GrantLease`
-    /// verb, sent at `now_ns`.
     pub fn request_some(
         &mut self,
         channels: &[ChannelId],
@@ -568,8 +515,7 @@ impl LeaseGroup {
         }
     }
 
-    /// The host's reply to [`Self::request_some`] for `channels`. Returns
-    /// whether every one of them is now held.
+    /// Whether every one of them is now held.
     pub fn on_reply_some(
         &mut self,
         channels: &[ChannelId],
@@ -588,7 +534,6 @@ impl LeaseGroup {
         all
     }
 
-    /// The parts not held at `now_ns`, in order.
     pub fn unheld(&mut self, now_ns: i64) -> Vec<ChannelId> {
         self.clients
             .iter_mut()
@@ -599,8 +544,7 @@ impl LeaseGroup {
             .collect()
     }
 
-    /// The host's reply to the request. Returns whether every lease is now
-    /// held.
+    /// Whether every lease is now held.
     pub fn on_reply(
         &mut self,
         reply: &CtlReply,
@@ -614,7 +558,6 @@ impl LeaseGroup {
         all
     }
 
-    /// An authority snapshot, applied to every part: what it did to each.
     pub fn on_snapshot(
         &mut self,
         snapshot: &AuthoritySnapshot,
@@ -630,8 +573,6 @@ impl LeaseGroup {
             .collect()
     }
 
-    /// The lease of a higher class that took `channel` away, while that is
-    /// why it is revoked ([`LeaseClient::preempted_by`]).
     pub fn preempted_by(&self, channel: ChannelId) -> Option<&Lease> {
         self.clients
             .iter()
@@ -639,14 +580,12 @@ impl LeaseGroup {
             .preempted_by()
     }
 
-    /// The lease on `channel`, while held at `now_ns`.
     pub fn lease(&mut self, channel: ChannelId, now_ns: i64) -> Option<&Lease> {
         let client = self.clients.iter_mut().find(|c| c.channel() == channel)?;
         client.tick(now_ns);
         client.lease()
     }
 
-    /// The leases held at `now_ns`.
     pub fn held(&mut self, now_ns: i64) -> Vec<Lease> {
         self.clients
             .iter_mut()
@@ -657,7 +596,6 @@ impl LeaseGroup {
             .collect()
     }
 
-    /// Whether every part's lease is held at `now_ns`.
     pub fn holds_all(&mut self, now_ns: i64) -> bool {
         self.clients.iter_mut().all(|client| {
             client.tick(now_ns);
@@ -665,8 +603,7 @@ impl LeaseGroup {
         })
     }
 
-    /// Gives every lease back: one `ReleaseLease` verb per token still held
-    /// (or expired locally but maybe still held at the host).
+    /// One verb per token, also for leases that expired here: the host may still hold them.
     pub fn release(&mut self) -> Vec<Command> {
         let mut by_token: Vec<(LeaseToken, Vec<ChannelId>)> = Vec::new();
         for client in &mut self.clients {
@@ -691,8 +628,7 @@ impl LeaseGroup {
             .collect()
     }
 
-    /// Marks the leases on `channels` given back, with no verb: the caller
-    /// sent its own release (a hand-back) and the host took it.
+    /// No verb: the caller sent its own release, and the host took it.
     pub fn released(&mut self, channels: &[ChannelId]) {
         for client in self
             .clients
