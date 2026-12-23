@@ -17,8 +17,7 @@ use std::sync::Arc;
 pub struct PyBinding {
     /// `None` while a call is using it.
     inner: Mutex<Option<rlmesh::Binding<'static>>>,
-    /// The process it was made in.
-    process: u32,
+    made_in: u32,
     contract: Py<PyAny>,
     action_space: rlmesh_spaces::SpaceSpec,
     last_error: LastPyError,
@@ -44,7 +43,7 @@ impl PyBinding {
             contract: env_contract_to_py(py, &contract)?,
             action_space,
             inner: Mutex::new(Some(binding)),
-            process: std::process::id(),
+            made_in: std::process::id(),
             last_error,
         })
     }
@@ -54,7 +53,7 @@ impl PyBinding {
         py: Python<'_>,
         call: impl FnOnce(&mut rlmesh::Binding<'static>) -> rlmesh::Result<R> + Send,
     ) -> PyResult<R> {
-        if self.process != std::process::id() {
+        if self.made_in != std::process::id() {
             return Err(crate::types::inherited("Binding"));
         }
         crate::gate::check_open("Binding")?;
@@ -155,7 +154,7 @@ impl PyBinding {
         }
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        if self.process != std::process::id() || crate::gate::is_closed() {
+        if self.made_in != std::process::id() || crate::gate::is_closed() {
             return Ok(());
         }
         self.with(py, |b| b.close())
@@ -167,7 +166,7 @@ impl PyBinding {
         let Some(mut binding) = taken else {
             return Ok(true);
         };
-        if self.process != std::process::id() {
+        if self.made_in != std::process::id() {
             std::mem::forget(binding);
             return Ok(true);
         }
@@ -207,7 +206,7 @@ impl Drop for PyBinding {
         // A pyclass finalizer must release the GIL while the facade drains callbacks on close.
         // A forked child's copy is its parent's to close, and past the gate nobody is left who
         // could.
-        if self.process != std::process::id()
+        if self.made_in != std::process::id()
             || crate::gate::is_closed()
             || crate::gate::try_attach(|py| crate::gate::detach(py, || drop(binding.take())))
                 .is_none()

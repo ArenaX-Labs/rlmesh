@@ -367,15 +367,15 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-pub(crate) fn space_value_size(value: &SpaceValue) -> usize {
+pub(crate) fn payload_bytes(value: &SpaceValue) -> usize {
     match value {
         SpaceValue::Box(value) => value.nbytes(),
         SpaceValue::Discrete(_) => std::mem::size_of::<i64>(),
         SpaceValue::MultiBinary(values) => values.len(),
         SpaceValue::MultiDiscrete(values) => values.len() * std::mem::size_of::<i64>(),
         SpaceValue::Text(value) => value.len(),
-        SpaceValue::Dict(values) => values.values().map(space_value_size).sum(),
-        SpaceValue::Tuple(values) => values.iter().map(space_value_size).sum(),
+        SpaceValue::Dict(values) => values.values().map(payload_bytes).sum(),
+        SpaceValue::Tuple(values) => values.iter().map(payload_bytes).sum(),
     }
 }
 

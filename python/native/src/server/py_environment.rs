@@ -28,7 +28,7 @@ use crate::spaces::{
     values_at_edge,
 };
 use crate::telemetry::ProfileCollector;
-use crate::types::space_value_size as native_value_size;
+use crate::types::payload_bytes;
 
 struct ConformanceWarning {
     kind: String,
@@ -284,7 +284,7 @@ impl PyServerEnv {
 
     /// Route a vector env's Python calls through `jobs` (one dedicated thread
     /// for a background serve); lanes are already pinned to their threads.
-    pub fn dispatch_vector(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) -> bool {
+    pub fn dispatch_background(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) -> bool {
         match self {
             PyServerEnv::Vector(env) => {
                 if matches!(env.0.dispatch, Dispatch::Facade(..)) {
@@ -726,7 +726,7 @@ impl PyEnvironment {
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
                 let observation = outgoing.encode(py, &obs, value_backend)?;
-                let encode = encode_guard.finish(native_value_size(&observation));
+                let encode = encode_guard.finish(payload_bytes(&observation));
 
                 let info = if info.is_none() {
                     None
@@ -743,7 +743,7 @@ impl PyEnvironment {
             .await?;
         self.last_phases = phases;
         let _ = total_guard
-            .finish(native_value_size(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
+            .finish(payload_bytes(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
 
         let mut warnings = Vec::new();
         Self::enforce(
@@ -784,7 +784,7 @@ impl PyEnvironment {
         let outgoing = Arc::clone(&self.outgoing);
         let action_space = self.action_space.clone();
         let action = req.action;
-        let action_size = action.as_ref().map(native_value_size).unwrap_or(0);
+        let action_size = action.as_ref().map(payload_bytes).unwrap_or(0);
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
@@ -811,7 +811,7 @@ impl PyEnvironment {
 
                 let encode_guard = profiler.start("server.step.encode_obs");
                 let observation = outgoing.encode(py, &obs, value_backend)?;
-                let encode = encode_guard.finish(native_value_size(&observation));
+                let encode = encode_guard.finish(payload_bytes(&observation));
 
                 let info = if info.is_none() {
                     None
@@ -831,7 +831,7 @@ impl PyEnvironment {
             .await?;
         self.last_phases = phases;
         let _ = total_guard
-            .finish(native_value_size(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
+            .finish(payload_bytes(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
 
         Self::enforce(
             self.policy,
@@ -985,7 +985,7 @@ impl PyEnvironment {
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
                 let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
-                let obs_bytes = observations.iter().map(native_value_size).sum::<usize>();
+                let obs_bytes = observations.iter().map(payload_bytes).sum::<usize>();
                 let encode = encode_guard.finish(obs_bytes);
 
                 let info = if info.is_none() {
@@ -1072,7 +1072,7 @@ impl PyEnvironment {
             } else {
                 batched_space_values_to_py_with_backend(py, &actions, &action_space, value_backend)?
             };
-            let action_bytes = actions.iter().map(native_value_size).sum::<usize>();
+            let action_bytes = actions.iter().map(payload_bytes).sum::<usize>();
             let decode = decode_guard.finish(action_bytes);
 
             let call_guard = profiler.start("server.step.python_call");
@@ -1084,7 +1084,7 @@ impl PyEnvironment {
 
             let encode_guard = profiler.start("server.step.encode_obs");
             let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
-            let obs_bytes = observations.iter().map(native_value_size).sum::<usize>();
+            let obs_bytes = observations.iter().map(payload_bytes).sum::<usize>();
             let (info, finals) = if same_step {
                 outgoing.encode_finals(py, info, num_envs, value_backend)?
             } else {

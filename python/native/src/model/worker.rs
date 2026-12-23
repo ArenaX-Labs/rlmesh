@@ -7,7 +7,7 @@ use super::route::{PyRouteResolver, RouteEnvs};
 use super::{LastPyError, ParsedRunOptions, Policy, PyModel, PyPredict, model_runtime};
 use crate::types::to_py_err;
 
-fn named<T>(
+fn setting_by_name<T>(
     options: &Bound<'_, pyo3::types::PyDict>,
     key: &str,
     of: impl FnOnce(&str) -> Option<T>,
@@ -138,20 +138,20 @@ impl PyModel {
             .filter(|v| !v.is_none())
             .map(|v| crate::clock::duration("duration", &v))
             .transpose()?;
-        let mode = named(
+        let mode = setting_by_name(
             options,
             "mode",
             rlmesh::RunMode::from_name,
             "command or shadow",
         )?;
-        let resume = named(
+        let resume = setting_by_name(
             options,
             "resume",
             rlmesh::Resume::from_name,
             "manual or auto",
         )?;
         let classes = "scripted, model or operator";
-        let priority = named(options, "priority", rlmesh::Priority::from_name, classes)?;
+        let priority = setting_by_name(options, "priority", rlmesh::Priority::from_name, classes)?;
         let trial_index_base = nonnegative(
             "trial_index_base",
             option!("trial_index_base", i128).unwrap_or(0),

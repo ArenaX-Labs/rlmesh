@@ -49,7 +49,7 @@ enum ServerState {
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyEnvServer {
     id: u64,
-    process: u32,
+    made_in: u32,
     state: Mutex<ServerState>,
     address: String,
     env_contract: EnvContract,
@@ -123,7 +123,7 @@ impl PyEnvServer {
             other => PyErr::new::<pyo3::exceptions::PyConnectionError, _>(other.to_string()),
         })?;
         Ok(Self {
-            process: std::process::id(),
+            made_in: std::process::id(),
             id,
             address: binding.address(),
             env_contract,
@@ -205,7 +205,7 @@ impl PyEnvServer {
         };
 
         if let Some(handle) = action {
-            return self.closed(crate::gate::detach(py, || join_background_server(handle)));
+            return self.finish(crate::gate::detach(py, || join_background_server(handle)));
         }
 
         Ok(())
@@ -267,12 +267,12 @@ impl PyEnvServer {
 
         match action {
             ShutdownAction::None => Ok(()),
-            ShutdownAction::Cleanup(resources) => self.closed(
+            ShutdownAction::Cleanup(resources) => self.finish(
                 crate::gate::detach(py, || cleanup_ready_resources(*resources))
                     .map_err(serve_failed),
             ),
             ShutdownAction::Join(handle) => {
-                self.closed(crate::gate::detach(py, || join_background_server(handle)))
+                self.finish(crate::gate::detach(py, || join_background_server(handle)))
             }
         }
     }
@@ -295,14 +295,14 @@ pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) {
 
 impl PyEnvServer {
     /// Every [`Self::wait`] ends here.
-    fn closed(&self, result: PyResult<()>) -> PyResult<()> {
+    fn finish(&self, result: PyResult<()>) -> PyResult<()> {
         *self.state.lock().expect("server state mutex poisoned") = ServerState::Stopped;
         result
     }
 
     /// A forked child has none of the threads that serve and close it: it must not wait for them.
     fn inherited(&self) -> bool {
-        self.process != std::process::id()
+        self.made_in != std::process::id()
     }
 
     fn refuse_inherited(&self) -> PyResult<()> {
@@ -482,7 +482,7 @@ fn run_marked(
     });
     if !foreground {
         let (tx, rx) = std::sync::mpsc::channel();
-        if env.dispatch_vector(tx) {
+        if env.dispatch_background(tx) {
             std::thread::Builder::new()
                 .name("rlmesh-vector-env".to_string())
                 .spawn(move || run_foreground(rx, || {}))

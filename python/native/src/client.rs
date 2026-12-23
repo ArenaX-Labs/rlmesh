@@ -17,7 +17,7 @@ use crate::spaces::{
     py_any_to_space_value_with_backend, space_value_to_py_neutral,
 };
 use crate::telemetry::{ProfileCollector, init_tracing, profiling_enabled};
-use crate::types::{space_value_size, to_py_err};
+use crate::types::{payload_bytes, to_py_err};
 
 const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -177,7 +177,7 @@ impl ClientCore {
 
     fn measure(&self, value: Option<&rlmesh_spaces::SpaceValue>) -> usize {
         if self.profiler.is_enabled() {
-            value.map_or(0, space_value_size)
+            value.map_or(0, payload_bytes)
         } else {
             0
         }

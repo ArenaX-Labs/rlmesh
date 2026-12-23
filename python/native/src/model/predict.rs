@@ -24,7 +24,7 @@ impl PyPredict {
     }
 
     /// None with inner models, whose predicts belong to one episode.
-    fn spec_less_bucket(&self, horizon: u32) -> Option<u32> {
+    fn fused_horizon(&self, horizon: u32) -> Option<u32> {
         if self.nested.is_some() {
             return None;
         }
@@ -230,7 +230,7 @@ impl PredictFn for PyPredict {
         let mut buckets: Vec<SpecLessBucket> = Vec::new();
         let mut single: Vec<(usize, ModelObservation, u32)> = Vec::new();
         for (index, (observation, horizon)) in groups.into_iter().enumerate() {
-            match self.spec_less_bucket(horizon) {
+            match self.fused_horizon(horizon) {
                 Some(key) => join_bucket(
                     &mut buckets,
                     key,
