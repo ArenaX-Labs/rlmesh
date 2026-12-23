@@ -34,24 +34,6 @@ pub(crate) unsafe fn read<T: SizedInput>(
             "{name}.struct_size {size} ends inside a field"
         )));
     }
-    if size < own {
-        let mut value = std::mem::MaybeUninit::<T>::zeroed();
-        // SAFETY: the caller declared `size` readable bytes, fewer than T's.
-        unsafe {
-            std::ptr::copy_nonoverlapping(ptr.cast::<u8>(), value.as_mut_ptr().cast::<u8>(), size);
-        }
-        for &(offset, field) in T::BOOL_FIELDS {
-            // SAFETY: inside the zeroed T.
-            if unsafe { value.as_ptr().cast::<u8>().add(offset).read() } > 1 {
-                return Err(CapiError::invalid_arg(format!(
-                    "{name}.{field} has an invalid bool byte at offset {offset}"
-                )));
-            }
-        }
-        // SAFETY: zero is valid for every field (trait contract) and the
-        // copied bools are checked.
-        return Ok(Some(unsafe { value.assume_init() }));
-    }
     if size > own {
         let tail = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>().add(own), size - own) };
         if let Some(offset) = tail.iter().position(|&b| b != 0) {
@@ -61,15 +43,18 @@ pub(crate) unsafe fn read<T: SizedInput>(
             )));
         }
     }
+    let mut value = std::mem::MaybeUninit::<T>::zeroed();
+    let bytes = value.as_mut_ptr().cast::<u8>();
+    // SAFETY: the caller declared `size` readable bytes, and `value` holds `own`.
+    unsafe { std::ptr::copy_nonoverlapping(ptr.cast::<u8>(), bytes, size.min(own)) };
     for &(offset, field) in T::BOOL_FIELDS {
-        // SAFETY: the ABI minimum covers every declared bool, and the caller
-        // supplies readable initialized bytes. Read u8, never an invalid bool.
-        if unsafe { ptr.cast::<u8>().add(offset).read() } > 1 {
+        // SAFETY: inside `value`, which is all initialized. Read u8, never an invalid bool.
+        if unsafe { bytes.add(offset).read() } > 1 {
             return Err(CapiError::invalid_arg(format!(
                 "{name}.{field} has an invalid bool byte at offset {offset}"
             )));
         }
     }
-    // SAFETY: all bool representations have been checked before making a T.
-    Ok(Some(unsafe { ptr.read_unaligned() }))
+    // SAFETY: zero is valid for every field (trait contract), and the bools are checked.
+    Ok(Some(unsafe { value.assume_init() }))
 }

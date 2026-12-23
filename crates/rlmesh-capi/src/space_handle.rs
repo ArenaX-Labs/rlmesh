@@ -7,7 +7,10 @@ use rlmesh::spaces::{
     Space, SpaceKind, SpaceSpec,
 };
 
-use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
+use crate::abi::{
+    sizing,
+    status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value},
+};
 use crate::codec::RLMeshBytes;
 use crate::spaces::{RLMeshSpaceSpec, slice_arg, spec_ref};
 use crate::value::dtype::{DTYPE_OTHER, dtype_from_c, dtype_to_c, static_str};
@@ -104,18 +107,6 @@ pub struct RLMeshDiscreteOptions {
     pub start: i64,
     pub dtype: i32,
     pub _reserved: u32,
-}
-
-unsafe fn read_options<T: crate::abi::sizing::SizedInput>(
-    ptr: *const T,
-    min_size: usize,
-    name: &str,
-) -> Result<Option<T>, CapiError> {
-    if ptr.is_null() {
-        return Ok(None);
-    }
-    debug_assert_eq!(min_size, std::mem::size_of::<T>());
-    unsafe { crate::abi::sizing::read(ptr, name) }
 }
 
 fn space_dtype(value: i32, field: &str) -> Result<rlmesh::DType, CapiError> {
@@ -490,12 +481,9 @@ pub extern "C" fn rlmesh_space_repr(
     })
 }
 
-const BOX_OPTIONS_MIN_SIZE: usize = std::mem::size_of::<RLMeshBoxOptions>();
-const DISCRETE_OPTIONS_MIN_SIZE: usize = std::mem::size_of::<RLMeshDiscreteOptions>();
-
 unsafe fn box_options(options: *const RLMeshBoxOptions) -> Result<BoxOptions, CapiError> {
     Ok(
-        match unsafe { read_options(options, BOX_OPTIONS_MIN_SIZE, "RLMeshBoxOptions") }? {
+        match unsafe { sizing::read(options, "RLMeshBoxOptions") }? {
             None => BoxOptions::default(),
             Some(options) => BoxOptions {
                 dtype: space_dtype(options.dtype, "RLMeshBoxOptions.dtype")?,
@@ -612,9 +600,7 @@ pub unsafe extern "C" fn rlmesh_discrete_new(
     out: *mut *mut RLMeshSpace,
 ) -> RLMeshStatus {
     guard(|| {
-        let options = match unsafe {
-            read_options(options, DISCRETE_OPTIONS_MIN_SIZE, "RLMeshDiscreteOptions")
-        }? {
+        let options = match unsafe { sizing::read(options, "RLMeshDiscreteOptions") }? {
             None => DiscreteOptions::default(),
             Some(options) => DiscreteOptions {
                 start: options.start,
