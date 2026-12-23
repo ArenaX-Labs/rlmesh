@@ -89,5 +89,5 @@ def remote_env(client: str, address: str) -> Any:
     raise ValueError(f"unknown client {client!r}")
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())

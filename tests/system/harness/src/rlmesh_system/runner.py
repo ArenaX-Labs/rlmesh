@@ -156,7 +156,6 @@ def report_wheel_selection(
     wheel_dir: Path,
     renderer: Renderer,
 ) -> None:
-    """Print the wheel each Python version will install and warn if it is stale."""
     seen: set[str] = set()
     for environment in environments:
         if environment.python in seen:

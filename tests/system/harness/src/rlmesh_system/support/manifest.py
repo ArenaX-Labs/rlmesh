@@ -9,7 +9,7 @@ from rlmesh_system.support.env import InstalledEnvironmentSpec
 
 try:
     import tomllib
-except ModuleNotFoundError as exc:  # pragma: no cover - runner is expected on 3.11+
+except ModuleNotFoundError as exc:
     raise SystemExit("rlmesh-system requires Python 3.11 or newer") from exc
 
 

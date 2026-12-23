@@ -523,5 +523,5 @@ def size_label(size: int) -> str:
     return f"{size}B"
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     raise SystemExit(main())
