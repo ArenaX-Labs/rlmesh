@@ -118,6 +118,8 @@ pub fn json_to_value(json: serde_json::Value) -> Value {
     crate::specs::json_to_value(json)
 }
 
+pub use crate::address::refusal as address_refusal;
+
 pub use crate::run::runtime::{TRIAL_INDEX_OPTION, episode_seed};
 
 pub use crate::run::runtime::{

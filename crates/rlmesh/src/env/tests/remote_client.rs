@@ -87,7 +87,7 @@ fn construction_errors_follow_rmt_12() {
     let err = dial("tcp://127.0.0.1:1").unwrap_err();
     assert_eq!(err.class(), ErrorClass::ValueError);
     assert!(
-        err.to_string().contains(crate::address::V1_REFUSAL),
+        err.to_string().contains("as addresses of RLMesh 0.1 had"),
         "{err}"
     );
 }
@@ -197,7 +197,8 @@ fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
         err.to_string(),
         format!(
             "operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}; could \
-             not connect to an env at '127.0.0.1:{base}#…/env'; is the EnvServer running?"
+             not connect to an env at '127.0.0.1:{base}#…/env'; is the EnvServer running? \
+             Has its start() or serve() been called?"
         )
     );
     assert!(waited < Duration::from_secs(10), "{waited:?}");

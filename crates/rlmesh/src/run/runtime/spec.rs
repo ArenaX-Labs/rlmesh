@@ -159,28 +159,13 @@ impl RuntimeSessionSpec {
             .driver_resets(self.env_contract.autoreset_mode);
         if !driver_owns_resets {
             if !self.episode_seeds.is_empty() {
-                return Err(
-                    "episode_seeds requires an env with autoreset disabled: under NEXT_STEP \
-                     autoreset the env seeds its own episode rolls, so explicit per-episode \
-                     seeds cannot apply"
-                        .to_string(),
-                );
+                return Err(self.resets_itself("seeds"));
             }
             if self.trial_index_base() != 0 {
-                return Err(
-                    "trial_index_base requires an env with autoreset disabled: under \
-                     NEXT_STEP autoreset the env restarts its own lanes, so the runtime \
-                     has no reset on which to deliver a trial ordinal"
-                        .to_string(),
-                );
+                return Err(self.resets_itself("trial_index_base"));
             }
             if self.max_episode_steps.is_some() || self.max_episode_seconds.is_some() {
-                return Err(
-                    "max_episode_steps / max_episode_seconds require an env with autoreset \
-                     disabled: under NEXT_STEP autoreset the env owns lane resets, so the \
-                     runtime cannot truncate an episode"
-                        .to_string(),
-                );
+                return Err(self.resets_itself("max_episode_steps / max_episode_seconds"));
             }
         }
         if self.env_contract.autoreset_mode == AutoresetMode::SameStep {
@@ -196,20 +181,44 @@ impl RuntimeSessionSpec {
             return Err(format!(
                 "the env steps its {} lanes in one call and publishes `driver_resets: true`, so one \
                  lane's end would reset every lane: publish `driver_resets: false` for an env that \
-                 resets its own lanes under NEXT_STEP autoreset, or serve lanes",
-                self.num_envs
+                 resets its own lanes under NEXT_STEP autoreset, or {}",
+                self.num_envs,
+                self.serve_copies()
             ));
         }
         if whole_vector && !next_step {
-            return Err(
-                "vectorized runtime sessions (num_envs > 1) require NEXT_STEP autoreset unless \
-                 the env steps lanes individually (the `subset_step` capability); DISABLED \
-                 autoreset needs per-lane reset, which a stock gymnasium vector env cannot do. \
-                 Use NEXT_STEP autoreset, serve lanes, or run with num_envs == 1."
-                    .to_string(),
-            );
+            return Err(format!(
+                "vectorized runtime sessions (num_envs > 1) require NEXT_STEP autoreset, since a \
+                 vector env cannot reset one copy alone. For seeds or a cap on each episode, {}",
+                self.serve_copies()
+            ));
         }
         Ok(())
+    }
+
+    fn resets_itself(&self, setting: &str) -> String {
+        let instead = if self.num_envs > 1 {
+            self.serve_copies()
+        } else {
+            "disable its autoreset".to_string()
+        };
+        let cheaper = match setting {
+            "seeds" => "give episodes instead of seeds, or ",
+            _ => "",
+        };
+        format!(
+            "{setting} cannot apply to an env that resets itself (NEXT_STEP autoreset): \
+             {cheaper}{instead}"
+        )
+    }
+
+    fn serve_copies(&self) -> String {
+        let copies = self.num_envs;
+        format!(
+            "serve {copies} separate copies of the env and run on their address: \
+             server = EnvServer([make_env() for _ in range({copies})], \":0\"); server.start(); \
+             model.run(server.address, ...)"
+        )
     }
 
     pub fn env_context(&self) -> crate::run::runtime::hooks::RuntimeEnvContext {

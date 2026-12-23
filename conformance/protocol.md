@@ -81,7 +81,7 @@ An env script:
 
 - **Episodes.** `steps[t-1]` gives reward, flags and info for step `t`; the counter restarts at every reset. A step past the end of `steps` raises an environment error with text `"script ended"`.
 - **Observations.** At reset (step word 0) and at step `t` (step word `t`), the observation is `generate(observation_space, lane seed, step word, "$")`. When `observations` is set, entry `w` replaces the generated value for step word `w`; this is the path for edge values such as NaN, the infinities and the extremes of a dtype.
-- **Failures.** `fail` raises the binding's environment error at the `at`-th call of `phase`, counting from 1 since the server started. With `recoverable` it raises the recoverable one. It raises once.
+- **Failures.** `fail` raises the binding's environment error at the `at`-th call of `phase`, counting from 1 since the server started. With `recoverable` it raises the recoverable one. It raises once. The client's error may end with where the env raised, as ` (envs.py:31 in _drive)`, by the file's name alone.
 - **Frames.** `render` declares the render mode. A render returns `generate(frame, lane seed, 2^32 + t, "$")` at step `t`.
 - **Declarations.** `metadata` is the env's metadata and `id` its declared id, each when set.
 

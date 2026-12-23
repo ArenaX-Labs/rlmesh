@@ -576,6 +576,16 @@ fn locate(
     if exists(path) {
         return Ok((path.to_string(), "local image"));
     }
+    if !repo.contains('/')
+        && own_tag.is_some_and(|tag| {
+            tag.starts_with(char::is_uppercase) && tag.contains(char::is_lowercase)
+        })
+    {
+        bail!(
+            "{path} looks like Python's module:Class, and eval run takes images: check a class \
+             with `rlmesh check {path}`, or name an image as docker://{path}"
+        );
+    }
     Ok((
         format!(
             "{CATALOG_REGISTRY}/prebuilt/{repo}:{}",

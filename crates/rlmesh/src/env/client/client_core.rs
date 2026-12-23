@@ -7,7 +7,7 @@ use rlmesh_spaces::{MetaMap, MetaValue};
 use tokio_util::sync::CancellationToken;
 
 use super::episodes::Episodes;
-use super::link::{Link, lockstep_error, spaces_of, wire_lane};
+use super::link::{Link, lockstep_error, no_env_at, spaces_of, wire_lane};
 use super::{
     CLOSE_GRACE, RUNTIME_INFO_KEYS, RemoteEnvOptions, bounded, normalize_connect_address,
     normalize_timeout,
@@ -113,9 +113,7 @@ impl EnvClientCore {
             },
             None => dial.await,
         }
-        .map_err(|err| {
-            crate::error::dial_failure(err, "an env", address, "is the EnvServer running?")
-        })?;
+        .map_err(|err| no_env_at(address, err))?;
         core.request_timeout = normalize_timeout(options.request_timeout);
         Ok(core)
     }
@@ -516,7 +514,7 @@ impl EnvClientCore {
     ) -> Result<(Vec<Value>, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
         let actions = actions
             .iter()
-            .map(|action| space_codec::value_to_space(&self.action_space, action))
+            .map(|action| space_codec::action_to_space(&self.action_space, action))
             .collect::<Result<Vec<_>>>()?;
         let result = self
             .step(VectorStepRequest {

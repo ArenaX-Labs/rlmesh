@@ -126,7 +126,7 @@ int main(void) {
   CHECK(rlmesh_remote_env_new(NULL, &remote) == RLMESH_ERR_INVALID_ARGUMENT && remote == NULL);
   CHECK(rlmesh_model_from_address(NULL, NULL, &served) == RLMESH_ERR_INVALID_ARGUMENT && !served);
   CHECK(rlmesh_model_from_address("127.0.0.1:1", NULL, &served) == RLMESH_ERR_INVALID_ARGUMENT &&
-        !served && strstr(rlmesh_last_error_message(), "participant address") != NULL);
+        !served && strstr(rlmesh_last_error_message(), "names no program there") != NULL);
   RLMeshRemoteEnvOptions eo = RLMESH_REMOTE_ENV_OPTIONS_INIT;
   eo.address = "tcp://127.0.0.1:1";
   eo.has_connect_timeout_seconds = true;

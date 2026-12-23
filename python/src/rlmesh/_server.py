@@ -14,7 +14,6 @@ from ._client import normalize_bind_address
 from ._client._endpoint import redact_address
 from ._editions import declared_edition
 from ._load_native import load_native
-from ._upgrade import refuse_v1_address
 from ._value_conversion import resolve_bridge
 from .specs import EnvContract
 from .types import EnvLike, VectorEnvLike
@@ -60,6 +59,15 @@ EXPECTED_ENV_BRANCH_VAR = "RLMESH_EXPECTED_ENV_BRANCH"
 
 
 def _check_spaces(env: object, *, vector: bool) -> None:
+    from ._models._connect import refuse_class
+
+    refuse_class(env)
+    if hasattr(env, "make") and not hasattr(env, "reset"):
+        kind = env if isinstance(env, type) else type(env)
+        raise TypeError(
+            f"{kind.__name__} is an env factory: serve the env that it makes, "
+            f"EnvServer({kind.__name__}().make(), address)"
+        )
     names = (
         ("single_observation_space", "single_action_space")
         if vector
@@ -94,7 +102,9 @@ def _check_expected_branch(env: object) -> None:
 
 
 class EnvServer:
-    """Serves an environment.
+    """Serves an environment, from :meth:`start` (in the background) or :meth:`serve` (blocking) on.
+
+    ``with EnvServer(...) as server:`` only shuts it down at the end: call ``server.start()`` inside.
 
     One driver holds the env at a time. When its process ends, the env is free at once. When its
     machine or link vanishes without closing, the env is free after 10 to 12 s: until then another
@@ -211,7 +221,6 @@ class EnvServer:
             env = prepare(env)
 
         normalized_address = normalize_bind_address(address)
-        refuse_v1_address("EnvServer", normalized_address)
         server_cls = load_native("PyVectorEnvServer" if is_vector else "PyEnvServer")
         self._server: PyEnvServer | PyVectorEnvServer = server_cls(
             env=env,

@@ -87,8 +87,8 @@ fn bind(
     contract: &crate::EnvContract,
     serve: &crate::ServeOptions,
 ) -> Result<EnvBinding> {
-    if !crate::address::is_v2(address) {
-        return Err(crate::address::refusal(address));
+    if let Some(why) = crate::address::refusal(address, "env") {
+        return Err(Error::invalid_argument(why));
     }
     crate::lockstep::check(contract.to_wire()?)
         .map_err(|err| Error::invalid_argument(err.to_string()))?;

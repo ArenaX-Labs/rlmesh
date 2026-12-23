@@ -109,7 +109,6 @@ __all__ = [
     "eval_report",
     "hold_signals",
     "identity_key",
-    "is_v2_address",
     "launch_identity",
     "launched_address",
     "load_run_result",
@@ -127,6 +126,7 @@ __all__ = [
     "predict_seed",
     "raise_at_poll",
     "redact_secrets",
+    "refused_address",
     "resolve_execution_horizon",
     "resolve_workflow_edition",
     "run_cli",
@@ -1197,8 +1197,6 @@ def hold_signals(held: builtins.bool) -> None:
 
 def identity_key(identity: str) -> str: ...
 
-def is_v2_address(text: str) -> bool: ...
-
 def launch_identity() -> tuple[str, str]: ...
 
 def launched_address(identity: str, session: str, participant: str | None = None) -> str: ...
@@ -1247,6 +1245,8 @@ def raise_at_poll(error: typing.Any) -> None:
     """
 
 def redact_secrets(text: str) -> str: ...
+
+def refused_address(text: str, name: str) -> str | None: ...
 
 def resolve_execution_horizon(explicit: typing.Optional[builtins.int] = None, loaded: typing.Optional[builtins.int] = None, timing: typing.Optional[builtins.int] = None, native_chunk: typing.Optional[builtins.int] = None) -> builtins.int: ...
 

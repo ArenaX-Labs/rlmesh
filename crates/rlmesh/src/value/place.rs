@@ -147,6 +147,14 @@ impl<'a> Place<'a> {
         ))
     }
 
+    /// The TypeError for a value of type `given` where the space holds `held`.
+    pub fn no_number(&self, given: impl Display, held: &str) -> Error {
+        Error::Type(format!(
+            "{}: a {given} is given, and the space holds {held}",
+            self.path()
+        ))
+    }
+
     pub fn fraction(&self, number: impl Display) -> Error {
         Error::invalid_argument(format!(
             "{}: {number} is not integral, and the space takes integers",

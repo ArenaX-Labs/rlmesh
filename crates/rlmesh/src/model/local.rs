@@ -218,19 +218,8 @@ impl ConnectedEnv {
 }
 
 async fn connect_env(options: &LocalRun) -> Result<ConnectedEnv> {
-    if let Some(why) = crate::address::bare_port(&options.address) {
-        return Err(Error::invalid_argument(format!(
-            "Model.run({:?}): {why}",
-            options.address
-        )));
-    }
-    if !crate::address::is_v2(&options.address) {
-        return Err(Error::invalid_argument(format!(
-            "Model.run({:?}): a v1 env endpoint, which rlmesh 0.2 no longer dials; \
-             serve the env at a session address (EnvServer(env, \":0/name\")) and run \
-             against that, or pass the env object itself",
-            crate::address::redact(&options.address)
-        )));
+    if let Some(why) = crate::address::refusal(&options.address, "env") {
+        return Err(Error::invalid_argument(format!("Model.run: {why}")));
     }
     if options.close_env {
         return Err(Error::invalid_argument(
@@ -244,7 +233,9 @@ async fn connect_env(options: &LocalRun) -> Result<ConnectedEnv> {
         ..crate::lockstep::ConnectOptions::default()
     };
     // Boxed: held inline, the connect future overflows the stack of a run nested in a hook.
-    Box::pin(LockstepEnv::connect(&options.address, connect)).await
+    Box::pin(LockstepEnv::connect(&options.address, connect))
+        .await
+        .map_err(|err| crate::env::client::no_env_at(&options.address, err))
 }
 
 #[derive(Clone)]

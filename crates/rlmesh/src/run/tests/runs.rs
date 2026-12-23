@@ -130,19 +130,23 @@ fn a_run_dials_an_address_or_an_env_server() {
 }
 
 #[test]
-fn a_run_refuses_a_bare_port_and_a_v1_env_endpoint() {
+fn a_run_refuses_an_address_that_is_none_and_names_the_right_one() {
     let model = ones();
     for (address, text) in [
         (
             "5555",
-            "Model.run(\"5555\"): \"5555\" is a bare port, which names no host: write \":5555\" for \
-             this machine's port 5555 (or \"host:5555\")",
+            "Model.run: \"5555\" is a bare port, which names no host: write \":5555\" for this \
+             machine's port 5555 (or \"host:5555\")",
         ),
         (
             "https://127.0.0.1:1",
-            "Model.run(\"https://127.0.0.1:1\"): a v1 env endpoint, which rlmesh 0.2 no longer \
-             dials; serve the env at a session address (EnvServer(env, \":0/name\")) and run \
-             against that, or pass the env object itself",
+            "Model.run: \"https://127.0.0.1:1\" has a scheme, as addresses of RLMesh 0.1 had: \
+             write \"host:port/env\", with 0.2 on both sides",
+        ),
+        (
+            "127.0.0.1",
+            "Model.run: \"127.0.0.1\" has no port: write \"127.0.0.1:7447/env\", with the server's \
+             port",
         ),
     ] {
         let error = model.run(address, RunOptions::default()).unwrap_err();

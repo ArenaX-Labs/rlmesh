@@ -609,11 +609,33 @@ where
         }
     };
     result.map_err(|e: PyErr| {
-        into_err(
-            format!("{phase} failed: {}", crate::types::py_err_text(&e)),
-            py_err_is_recoverable(&e),
-            builtin_class(&e),
-        )
+        let recoverable = py_err_is_recoverable(&e);
+        let mut message = format!("{phase} failed: {}", crate::types::py_err_text(&e));
+        if let Some((place, traceback)) = raised_at(&e) {
+            if let Some(place) = place {
+                message.push_str(&format!(" ({place})"));
+            }
+            // A viewer or a recording asks for a frame at every step.
+            if !recoverable && phase != "render" {
+                let traceback = rlmesh_session::address::redact_text(&traceback);
+                tracing::error!("the env's {phase} raised\n{traceback}");
+            }
+        }
+        into_err(message, recoverable, builtin_class(&e))
+    })
+}
+
+fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
+    Python::attach(|py| {
+        if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+            return None;
+        }
+        // Before Python 3.12 a fetched error keeps its traceback beside the exception.
+        let error = error.clone_ref(py).into_value(py);
+        py.import("rlmesh._raised_at")
+            .and_then(|module| module.call_method1("raised_at", (error,)))
+            .and_then(|found| found.extract())
+            .ok()?
     })
 }
 

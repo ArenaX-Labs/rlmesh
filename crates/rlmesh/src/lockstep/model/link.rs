@@ -412,6 +412,8 @@ fn call_error(err: channel::Error, model: &ParticipantId) -> GymError {
     }
 }
 
+const MODEL_HINT: &str = "is the model served there, under that name?";
+
 fn connect_error(err: channel::Error, model: &ParticipantId, waited: Option<Duration>) -> GymError {
     use channel::Error;
     use channel::core::ChannelError;
@@ -427,7 +429,7 @@ fn connect_error(err: channel::Error, model: &ParticipantId, waited: Option<Dura
         Error::NoServer { what, waited } => GymError::Session(SessionError::Timeout(
             waited,
             format!(
-                "model {model} to answer at {}",
+                "model {model} to answer at {}; {MODEL_HINT}",
                 what.split('#').next().unwrap_or(&what)
             ),
         )),
@@ -564,7 +566,7 @@ impl ModelConnection {
                 Keyed::Expired => {
                     return Err(GymError::Session(SessionError::Timeout(
                         timeout,
-                        format!("model {model} to answer at {}", session.base),
+                        format!("model {model} to answer at {}; {MODEL_HINT}", session.base),
                     )));
                 }
             }
@@ -799,7 +801,7 @@ pub(crate) async fn shared(
         crate::Error::Timeout(
             timeout,
             Some(format!(
-                "the served model at {} to answer",
+                "the served model at {} to answer; {MODEL_HINT}",
                 rlmesh_session::address::redact(address)
             )),
         )

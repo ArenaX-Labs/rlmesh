@@ -149,7 +149,11 @@ def test_a_driver_waiting_for_an_env_drives_it_once_it_serves() -> None:
     ],
 )
 def test_keyed_v1_env_addresses_are_refused_before_connect(address: str) -> None:
-    with pytest.raises(ValueError, match=r"v1 endpoints need RLMesh 0\.1"):
+    with pytest.raises(
+        ValueError, match=r"has a scheme, as addresses of RLMesh 0\.1 had"
+    ):
         rlmesh.RemoteEnv(address)
-    with pytest.raises(ValueError, match=r"v1 endpoints need RLMesh 0\.1"):
+    with pytest.raises(
+        ValueError, match=r"has a scheme, as addresses of RLMesh 0\.1 had"
+    ):
         rlmesh.EnvServer(Env(), address)

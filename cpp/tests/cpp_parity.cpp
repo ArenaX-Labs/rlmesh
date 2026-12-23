@@ -419,11 +419,14 @@ void missing_dict_action_keys() {
   RemoteEnv remote(rlmesh::RemoteEnvOptions{server.address()});
   remote.reset();
   Value missing(Metadata{{"nested", Value(Metadata{})}});
+  const std::string refusal =
+      "the action does not fit Dict(\"nested\": Dict(\"choice\": Discrete(3))): "
+      "$.nested: missing key 'choice'";
   try {
     remote.step(missing);
     assert(false);
   } catch (const ValueError& e) {
-    assert(std::string(e.what()) == "$.nested: missing key 'choice'");
+    assert(e.what() == refusal);
   }
   RLMeshValue *obs = nullptr, *info = nullptr;
   double reward = 0;
@@ -431,7 +434,7 @@ void missing_dict_action_keys() {
   assert(rlmesh_remote_env_step(remote.raw(), missing.raw(), &obs, &reward, &terminated, &truncated,
                                 &info) == RLMESH_ERR_INVALID_ARGUMENT);
   assert(rlmesh_last_error_class() == RLMESH_ERROR_CLASS_VALUE_ERROR);
-  assert(std::string(rlmesh_last_error_message()) == "$.nested: missing key 'choice'");
+  assert(rlmesh_last_error_message() == refusal);
   assert(!obs && !info);
   remote.close();
   server.shutdown();

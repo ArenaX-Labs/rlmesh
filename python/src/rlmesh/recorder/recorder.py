@@ -35,7 +35,8 @@ class Recorder:
     """Records runs and exports them as one bundle.
 
     Each :meth:`add` or :meth:`capture` starts a workload: one model on one task of an env. Several
-    runs with the same ``capture`` hooks go into one workload.
+    runs with the same ``capture`` hooks go into one workload. ``capture`` numbers episodes as they
+    finish, ``add`` as the result lists them: pair the episodes of two bundles by seed, not by number.
 
     Example, results only::
 

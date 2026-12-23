@@ -61,9 +61,13 @@ def test_the_bare_form_is_the_env_participant(short: str, full: str) -> None:
     "address", ["tcp://127.0.0.1:1", "unix:///tmp/env.sock", "https://127.0.0.1:1"]
 )
 def test_v1_schemes_are_still_refused(address: str) -> None:
-    with pytest.raises(ValueError, match=r"v1 endpoints need RLMesh 0\.1"):
+    with pytest.raises(
+        ValueError, match=r"has a scheme, as addresses of RLMesh 0\.1 had"
+    ):
         rlmesh.RemoteEnv(address)
-    with pytest.raises(ValueError, match=r"v1 endpoints need RLMesh 0\.1"):
+    with pytest.raises(
+        ValueError, match=r"has a scheme, as addresses of RLMesh 0\.1 had"
+    ):
         rlmesh.EnvServer(Env(), address)
 
 
@@ -77,8 +81,34 @@ def test_a_bare_port_names_the_host_form() -> None:
             refused()
 
 
+def test_a_host_without_a_port_is_told_that_the_port_is_missing() -> None:
+    for refused in (
+        lambda: rlmesh.RemoteEnv("127.0.0.1"),
+        lambda: rlmesh.EnvServer(Env(), "127.0.0.1"),
+        lambda: rlmesh.Model(lambda observation: 0).run("127.0.0.1"),
+        lambda: rlmesh.Model("127.0.0.1"),
+    ):
+        with pytest.raises(
+            ValueError, match=r'"127\.0\.0\.1" has no port: write'
+        ) as why:
+            refused()
+        assert "v1" not in str(why.value) and "0.1 " not in str(why.value)
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1:99999", "127.0.0.1:abc"])
+def test_a_wrong_port_is_not_called_a_missing_one(address: str) -> None:
+    for refused in (
+        lambda: rlmesh.RemoteEnv(address),
+        lambda: rlmesh.EnvServer(Env(), address),
+        lambda: rlmesh.Model(lambda observation: 0).run(address),
+        lambda: rlmesh.Model(address),
+    ):
+        with pytest.raises(ValueError, match='is no address: write "host:port/'):
+            refused()
+
+
 def test_a_served_model_still_names_itself() -> None:
-    with pytest.raises(ValueError, match="participant address"):
+    with pytest.raises(ValueError, match=r'write "127\.0\.0\.1:5555/policy"'):
         rlmesh.Model("127.0.0.1:5555")
 
 

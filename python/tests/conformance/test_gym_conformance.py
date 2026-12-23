@@ -4,6 +4,7 @@ import copy
 import hashlib
 import importlib
 import math
+import re
 import time
 import warnings
 from collections.abc import Callable, Iterator
@@ -625,7 +626,9 @@ def test_an_env_error_raises_at_once_with_its_type_and_message(
             remote.reset(seed=0)
             remote.step(remote.action_space.sample())
         assert isinstance(raised.value, rlmesh.EnvironmentException)
-        assert str(raised.value) == f"boom in {where}"
+        assert re.fullmatch(
+            rf"boom in {where} \(\w+\.py:\d+ in \w+\)", str(raised.value)
+        )
         assert raised.value.phase == where
         assert time.perf_counter() - started < 10, "raised, not retried"
         env.raise_in = None

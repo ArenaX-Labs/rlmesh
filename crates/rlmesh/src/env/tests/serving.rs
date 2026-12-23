@@ -359,7 +359,7 @@ fn v1_bind_addresses_are_refused() {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains(crate::address::V1_REFUSAL),
+            err.to_string().contains("as addresses of RLMesh 0.1 had"),
             "{err}"
         );
     }

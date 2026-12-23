@@ -19,14 +19,21 @@ def env_address(address: str) -> str:
     return cast("str", load_native("env_address")(address))
 
 
-def normalize_bind_address(address: str | None = None) -> str:
-    from .._upgrade import refuse_v1_address
+def check_address(where: str, address: str) -> None:
+    """Refuse what is no address; a lone ``host:port`` is expanded first."""
+    from .._load_native import load_native
 
+    why = cast("str | None", load_native("refused_address")(address, "env"))
+    if why is not None:
+        raise ValueError(f"{where}: {why}")
+
+
+def normalize_bind_address(address: str | None = None) -> str:
     address = ":0/env" if address is None else address
     if not address:
         raise ValueError("address cannot be empty")
     address = env_address(address)
-    refuse_v1_address("EnvServer", address)
+    check_address("EnvServer", address)
     return address
 
 
@@ -36,4 +43,9 @@ def normalize_connect_address(address: str | None = None) -> str:
     return cast("str", load_native("normalize_connect_address")(address))
 
 
-__all__ = ["env_address", "normalize_bind_address", "normalize_connect_address"]
+__all__ = [
+    "check_address",
+    "env_address",
+    "normalize_bind_address",
+    "normalize_connect_address",
+]

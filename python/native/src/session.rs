@@ -9,7 +9,7 @@ use rlmesh_session::address::Address;
 use rlmesh_session::sdk::EmbeddedHost;
 
 use crate::client::{check_signals, signal_poll};
-use address::{env_address, is_v2_address, parse_address, run_session};
+use address::{env_address, parse_address, refused_address, run_session};
 use errors::{SessionRefused, address_err, session_err};
 use host::PyHost;
 use rate::PyRate;
@@ -39,7 +39,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyRecorder>()?;
     m.add_class::<PySamples>()?;
     m.add_function(wrap_pyfunction!(parse_address, m)?)?;
-    m.add_function(wrap_pyfunction!(is_v2_address, m)?)?;
+    m.add_function(wrap_pyfunction!(refused_address, m)?)?;
     m.add_function(wrap_pyfunction!(env_address, m)?)?;
     m.add_function(wrap_pyfunction!(run_session, m)?)?;
     Ok(())

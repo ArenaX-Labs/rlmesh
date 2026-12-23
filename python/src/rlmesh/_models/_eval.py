@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import os
+import sys
 import threading
+import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -57,9 +60,11 @@ class EpisodeResult:
         steps: Env steps taken.
         reward: Total reward.
         terminated: Whether the env reported a terminal state.
-        truncated: Whether it was cut short, by the env, a cap or a hook.
-        success: What the env reported in the last step's ``info``; ``None`` when it reported
-            nothing. Never inferred from ``terminated``.
+        truncated: Whether it was cut short, by the env, a cap or a hook. The env's own truncation
+            and a cap look the same: compare ``steps`` or ``duration_s`` with the cap you gave.
+        success: What the env reported in the last step's ``info``, under ``is_success``,
+            ``success`` or ``task_success``; ``None`` when it reported nothing. Never inferred from
+            ``terminated``.
         duration_s: Seconds from its reset to its end.
         predict_ms: Mean time per step spent in ``predict``, a chunk's spread over the steps it
             served. ``None`` when no step was timed.
@@ -67,7 +72,8 @@ class EpisodeResult:
         trial: Its trial ordinal, ``trial_index_base + index``, also for an env that does not
             take the option. ``None`` for a hand-driven reset without one and for an env that
             resets itself.
-        end_reason: The reason of the :class:`EndEpisode` or :class:`StopRun` that ended it.
+        end_reason: The reason of the :class:`EndEpisode` or :class:`StopRun` that ended it;
+            ``None`` for any other end, a cap's among them.
     """
 
     index: int
@@ -233,6 +239,8 @@ class RunResult:
     def success_rate(self) -> float | None:
         """Successes over episodes, or ``None`` when no episode reported an outcome.
 
+        An env reports it in the ``info`` of an episode's last step: the first of ``is_success``,
+        ``success`` and ``task_success`` that holds a bool or a number.
         An episode that reported none counts as a failure; ``terminated`` says nothing about it.
         """
         return success_rate(e.success for e in self.episodes)
@@ -665,10 +673,47 @@ class _HookList(RunHooks):
             raise error
 
 
+def _listed(hooks: Iterable[RunHooks]) -> tuple[RunHooks, ...]:
+    from ..recorder import Recorder
+
+    try:
+        return tuple(hooks)
+    except TypeError:
+        given = type(hooks).__name__
+        want = (
+            "record with hooks=recorder.capture(model=..., env=...)"
+            if isinstance(hooks, Recorder)
+            else "subclass rlmesh.RunHooks and override what you need, such as on_step"
+        )
+        raise TypeError(
+            f"hooks= takes a RunHooks or a list of them, not a {given}: {want}"
+        ) from None
+
+
+def _warn_of_misspelt(hook: RunHooks) -> None:
+    level, frame = 1, sys._getframe()  # pyright: ignore[reportPrivateUsage]
+    while frame.f_back and frame.f_globals["__name__"].partition(".")[0] == "rlmesh":
+        level, frame = level + 1, frame.f_back
+    known = [name for name in vars(RunHooks) if not name.startswith("_")]
+    for name in dir(type(hook)):
+        if name in known or not name.startswith(("on_", "transform_")):
+            continue
+        if difflib.get_close_matches(name, known, n=1, cutoff=0.7):
+            warnings.warn(
+                f"a run does not call {type(hook).__name__}.{name}: the hooks are "
+                f"{', '.join(known)}",
+                stacklevel=level,
+            )
+
+
 def as_hooks(hooks: HooksArg) -> RunHooks | None:
     if hooks is None or isinstance(hooks, RunHooks):
+        if hooks is not None:
+            _warn_of_misspelt(hooks)
         return hooks
-    listed = tuple(hooks)
+    listed = _listed(hooks)
+    for hook in listed:
+        _warn_of_misspelt(hook)
     if not listed:
         return None
     return listed[0] if len(listed) == 1 else _HookList(listed)

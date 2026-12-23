@@ -3,13 +3,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, ClassVar, Generic, Literal, TypeVar, cast
 
-from .._upgrade import refuse_v1_address
 from .._value_conversion import ValueBridge
 from ..spaces import Space, space_from_spec
 from ..specs import EnvContract, SpaceSpec
 from ..types import Metadata
 from . import _gym
-from ._endpoint import normalize_connect_address, redact_address
+from ._endpoint import check_address, normalize_connect_address, redact_address
 from ._metadata import EMPTY_METADATA
 
 _GYM_SPEC_KEY = "rlmesh.gym.spec"
@@ -50,7 +49,7 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         normalized_address = normalize_connect_address(
             address,
         )
-        refuse_v1_address(type(self).__name__, normalized_address)
+        check_address(type(self).__name__, normalized_address)
         self._client = self._make_client(
             normalized_address,
             connect_timeout_seconds,
