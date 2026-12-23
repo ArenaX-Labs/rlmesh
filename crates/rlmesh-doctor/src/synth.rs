@@ -1,9 +1,5 @@
-//! A model probe's stand-in environment, built from the model's own spec.
-//!
-//! A probe needs no paired env: each model input becomes one observation leaf tagged with the
-//! role it asks for, plus an action space the width of the declared output, and the binder
-//! resolves the model against that as against a real env. The stand-in is an [`Env`] that
-//! serves scripted observations and keeps the actions it receives.
+//! A model probe's stand-in env: each model input becomes one observation leaf tagged with the role
+//! it asks for, so a probe needs no paired env.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,8 +17,7 @@ use super::report::RenderRequest;
 use rlmesh::spaces::Space;
 use rlmesh::{Env, InfoDict, Metadata, Result};
 
-/// Env id reported for a synthesized env, so a reader can tell a probe's
-/// stand-in spaces from a real env's.
+/// Tells a probe's stand-in spaces from a real env's.
 pub const SYNTHETIC_ENV_ID: &str = "rlmesh.probe.synthetic";
 
 const DEFAULT_IMAGE_SIZE: u32 = 224;
@@ -419,7 +414,6 @@ impl Env for StandIn {
     }
 }
 
-/// Serves `env` in this process for the probe's driver, which calls it directly.
 pub(super) fn serve_stand_in(env: StandIn) -> Result<rlmesh::EnvServer> {
     let session = rlmesh::lockstep::local_run_session();
     let server = rlmesh::EnvServer::new(

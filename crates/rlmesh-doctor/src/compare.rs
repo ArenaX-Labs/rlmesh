@@ -1,7 +1,3 @@
-//! Pure verdict and comparison helpers the checks share: action spreads,
-//! replay divergence, conformance, the probe's actions and the
-//! contract-branch verdict.
-
 use rlmesh_spaces::spaces::SpaceKind;
 use rlmesh_spaces::{
     BoxBounds, BoxSpec, Conformance, DType, Scalar, SpaceSpec, SpaceValue, Tensor, assemble_value,

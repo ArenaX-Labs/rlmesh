@@ -1,6 +1,3 @@
-//! The environment probe: handshake, describe and contract validation,
-//! reproducibility, step conformance and latency, and the preview clip.
-
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -32,19 +29,12 @@ const ENV_REPLAY_SEED: u64 = 0x5EED_00E0;
 const ENV_LATENCY_WARMUP: usize = 3;
 const ENV_LATENCY_STEPS: usize = 20;
 
-/// What [`probe_env`] needs besides the env's address.
 #[derive(Debug, Clone)]
 pub struct EnvProbeOptions {
-    /// The image's describe envelope (its `dev.rlmesh.describe` label), which
-    /// `env_spec_matches_describe` and `env_contract` hold the live env to.
     pub describe: Option<Json>,
-    /// Write the preview clip and still here; `None` captures none.
     pub output_dir: Option<PathBuf>,
-    /// How long the env gets to answer the handshake.
     pub connect_timeout: Duration,
-    /// What to call an env that serves no id of its own (a factory's
-    /// unregistered env): its image's `module:Class`, say. The describe
-    /// envelope's target is used when this is `None`.
+    /// For an env that serves no id of its own; the describe envelope's target when `None`.
     pub name: Option<String>,
 }
 
@@ -78,8 +68,7 @@ fn env_name(served: &str, options: &EnvProbeOptions) -> String {
         .unwrap_or_else(|| served.to_owned())
 }
 
-/// Probe the env served at the session participant `address`. Never fails:
-/// a check that cannot run is recorded as failed or skipped in the report.
+/// Never fails: a check that cannot run is failed or skipped in the report.
 pub fn probe_env(address: &str, options: &EnvProbeOptions) -> ProbeReport {
     let mut probe = Probe::new(ProbeSubject::Environment, ENV_CHECK_NAMES);
     let peer = peer_from_describe(options.describe.as_ref());

@@ -25,8 +25,6 @@ pub struct ProbeReport {
     pub preview: Option<ProbePreview>,
 }
 
-/// The short random-action clip an environment probe captured from its
-/// scene camera, for the catalog card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbePreview {
@@ -61,8 +59,7 @@ pub struct ProbePeer {
     pub language: String,
     pub language_version: String,
     pub capabilities: Vec<String>,
-    /// The describe envelope the SDK stamps on its handshake `PeerInfo.extra`. A registry that
-    /// receives an image without a describe label can complete it from this.
+    /// A registry completes an image without a describe label from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe: Option<serde_json::Value>,
 }
@@ -110,16 +107,12 @@ impl ProbeCheck {
         self
     }
 
-    /// Append to the detail, for a check whose second leg qualifies what the
-    /// first one measured.
     pub fn detail_suffix(mut self, suffix: String) -> Self {
         self.detail.push_str(&suffix);
         self
     }
 }
 
-/// One camera resolution a model image input asserts, as the env's dial must
-/// be set for it. `role` is the image role the assertion rides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderRequest {
@@ -143,14 +136,10 @@ pub struct Observed {
         skip_serializing_if = "Option::is_none"
     )]
     pub native_chunk_elastic: Option<bool>,
-    /// `native_chunk` came from the model's own `ResolveAdapterResponse`, not
-    /// from the probe's sweep: the number is a contract, and
-    /// `native_chunk_contract` gated it.
+    /// From the model's own `ResolveAdapterResponse`, not from the probe's sweep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_chunk_declared: Option<bool>,
-    /// The camera resolutions the model's image inputs assert, in spec document
-    /// order. Read straight off the model spec, so it survives a resolve
-    /// failure; a caller can set the env's camera dial from it before a run.
+    /// Read off the model spec, so it survives a failed resolve.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub render_requests: Vec<RenderRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,12 +148,10 @@ pub struct Observed {
     pub max_ok_batch: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deterministic: Option<bool>,
-    /// Episodes seeded alike answered identically: the model honours
-    /// `EpisodeInfo.seed`, so a run reproduces even when `deterministic` is
-    /// false because the model samples.
+    /// Episodes seeded alike answered identically, whether or not `deterministic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeded_reproducible: Option<bool>,
-    /// Episodes seeded *differently* answered differently: the seed reaches the sampler. `None` for a model with a zero determinism floor,
+    /// Episodes seeded differently answered differently; `None` with a zero determinism floor,
     /// where two seeds agreeing proves nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed_sensitive: Option<bool>,
@@ -193,14 +180,11 @@ pub struct BaselinePoint {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recommendation {
-    /// The model's native chunk K, when the probe established one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_chunk: Option<u32>,
-    /// No ceiling was found, so any horizon is servable and `native_chunk` says
-    /// nothing. A consumer must never clamp an elastic model.
+    /// No ceiling was found: never clamp such a model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_chunk_elastic: Option<bool>,
-    /// The camera resolutions the model asserts, for the env's dial.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub render_requests: Vec<RenderRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,11 +205,7 @@ impl Recommendation {
     }
 }
 
-/// Picks the sweep point with the best lane throughput whose p50 stays within the latency budget.
-///
-/// The budget is 250 ms, or twice the single-predict p50 when that is slower. A larger batch takes
-/// over only by gaining at least 10% over the best so far; a point that falls short is stepped
-/// over rather than ending the walk.
+/// A point that gains too little is stepped over: a larger batch may still win.
 pub fn knee_batch_size(baseline: &[BaselinePoint], max_ok_batch: Option<u32>) -> Option<u32> {
     let first = baseline.first()?;
     let ceiling_ms = KNEE_LATENCY_CEILING_MS.max(first.p50_ms * KNEE_LATENCY_OVER_SINGLE);

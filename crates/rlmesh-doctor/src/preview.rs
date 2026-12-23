@@ -1,6 +1,3 @@
-//! The short random-action clip an environment probe captures from its scene camera,
-//! encoded in process as AV1.
-
 use std::path::Path;
 
 use image::RgbImage;
@@ -18,7 +15,6 @@ pub(super) const PREVIEW_MIN_FRAMES: usize = 10;
 pub(super) const PREVIEW_FPS: u32 = 20;
 const PREVIEW_MAX_WIDTH: u32 = 640;
 const PREVIEW_QUALITY: u8 = 60;
-/// The clip and its still, beside the report.
 pub const PREVIEW_VIDEO: &str = "probe-preview.mp4";
 pub const PREVIEW_IMAGE: &str = "probe-preview.png";
 const MAIN_CAMERA_ROLE: &str = rlmesh_adapters::roles::core::IMAGE_PRIMARY;
