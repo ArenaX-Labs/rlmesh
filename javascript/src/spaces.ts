@@ -155,8 +155,5 @@ export function spaceJson(space: Space): object {
       details: { min_length: 0, max_length: space.maxLength, charset: "" },
     };
   const { low, high, dtype, shape } = space;
-  const bounds = dtype.startsWith("float")
-    ? { bounds_kind: "uniform", low, high }
-    : { bounds_kind: "typed_uniform", low: [low], high: [high] };
-  return { kind: "box", shape, dtype, details: bounds };
+  return { kind: "box", shape, dtype, details: { bounds_kind: "uniform", low, high } };
 }

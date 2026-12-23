@@ -1,85 +1,121 @@
+use std::borrow::Cow;
+
 use crate::dtype::dtype_size;
 use crate::errors::{SpaceError, err_space};
 use crate::scalar::{
     Scalar, check_int_in_dtype_range, check_uint_in_dtype_range, decode_scalars,
-    encode_i64_scalars, encode_scalars,
+    encode_i64_scalars, encode_scalars, nearest_scalar,
 };
 use crate::spaces::{SpaceKind, SpaceSpec};
-use crate::{
-    BoxBounds, BoxSpec, DType, ElementwiseBounds, TypedElementwiseBounds, TypedUniformBounds,
-    UniformBounds,
-};
+use crate::{BoxBounds, BoxSpec, DType};
 
-enum PendingBounds {
-    Ready(BoxBounds),
-    IntUniform { low: i64, high: i64 },
-    IntTensor { low: Vec<i64>, high: Vec<i64> },
-    UintUniform { low: u64, high: u64 },
-    UintTensor { low: Vec<u64>, high: Vec<u64> },
+impl BoxBounds {
+    pub fn uniform(low: f64, high: f64, dtype: DType) -> Result<Self, SpaceError> {
+        Ok(Self::Uniform {
+            low: encode_float_bound(&[low], BoundSide::Low, dtype)?,
+            high: encode_float_bound(&[high], BoundSide::High, dtype)?,
+        })
+    }
+
+    pub fn elementwise(low: &[f64], high: &[f64], dtype: DType) -> Result<Self, SpaceError> {
+        Ok(Self::Elementwise {
+            low: encode_float_bound(low, BoundSide::Low, dtype)?,
+            high: encode_float_bound(high, BoundSide::High, dtype)?,
+        })
+    }
+
+    /// From the lowest value of the dtype to its highest.
+    pub fn full_range(dtype: DType) -> Self {
+        let [low, high] = full_edges(dtype);
+        Self::Uniform { low, high }
+    }
+
+    /// `[low, high]`, where a Box without bounds has the full range.
+    pub fn edges(&self, dtype: DType) -> [Cow<'_, [u8]>; 2] {
+        match self {
+            Self::Unbounded => full_edges(dtype).map(Cow::Owned),
+            Self::Uniform { low, high } | Self::Elementwise { low, high } => {
+                [low, high].map(|edge| Cow::Borrowed(edge.as_slice()))
+            }
+        }
+    }
+}
+
+fn full_edges(dtype: DType) -> [Vec<u8>; 2] {
+    [f64::NEG_INFINITY, f64::INFINITY]
+        .map(|edge| encode_scalars(&[nearest_scalar(edge, dtype)], dtype).unwrap_or_default())
+}
+
+enum Edge {
+    Floats(Vec<f64>),
+    Ints(Vec<i64>),
+    Uints(Vec<u64>),
+}
+
+impl Edge {
+    fn encode(&self, side: BoundSide, dtype: DType) -> Result<Vec<u8>, SpaceError> {
+        match self {
+            Edge::Floats(values) => encode_float_bound(values, side, dtype),
+            Edge::Ints(values) => encode_int_bound(values, dtype),
+            Edge::Uints(values) => encode_uint_bound(values, dtype),
+        }
+    }
+}
+
+enum Declared {
+    Unbounded,
+    Uniform(Edge, Edge),
+    Elementwise(Edge, Edge),
 }
 
 #[must_use = "a space builder does nothing until .build() is called"]
 pub struct BoxSpaceBuilder {
     shape: Vec<i64>,
     dtype: DType,
-    bounds: PendingBounds,
+    bounds: Declared,
 }
 
 impl BoxSpaceBuilder {
-    pub fn unbounded(shape: impl Into<Vec<i64>>) -> Self {
+    fn new(shape: impl Into<Vec<i64>>, dtype: DType, bounds: Declared) -> Self {
         Self {
             shape: shape.into(),
-            dtype: DType::Float32,
-            bounds: PendingBounds::Ready(BoxBounds::Unbounded),
+            dtype,
+            bounds,
         }
+    }
+
+    pub fn unbounded(shape: impl Into<Vec<i64>>) -> Self {
+        Self::new(shape, DType::Float32, Declared::Unbounded)
     }
 
     pub fn scalar(low: f64, high: f64, shape: impl Into<Vec<i64>>) -> Self {
-        Self {
-            shape: shape.into(),
-            dtype: DType::Float32,
-            bounds: PendingBounds::Ready(BoxBounds::Uniform(UniformBounds { low, high })),
-        }
+        let bounds = Declared::Uniform(Edge::Floats(vec![low]), Edge::Floats(vec![high]));
+        Self::new(shape, DType::Float32, bounds)
     }
 
     pub fn tensor(low: Vec<f64>, high: Vec<f64>, shape: impl Into<Vec<i64>>) -> Self {
-        Self {
-            shape: shape.into(),
-            dtype: DType::Float32,
-            bounds: PendingBounds::Ready(BoxBounds::Elementwise(ElementwiseBounds { low, high })),
-        }
+        let bounds = Declared::Elementwise(Edge::Floats(low), Edge::Floats(high));
+        Self::new(shape, DType::Float32, bounds)
     }
 
     pub fn int_scalar(low: i64, high: i64, shape: impl Into<Vec<i64>>) -> Self {
-        Self {
-            shape: shape.into(),
-            dtype: DType::Int64,
-            bounds: PendingBounds::IntUniform { low, high },
-        }
+        let bounds = Declared::Uniform(Edge::Ints(vec![low]), Edge::Ints(vec![high]));
+        Self::new(shape, DType::Int64, bounds)
     }
 
     pub fn int_tensor(low: Vec<i64>, high: Vec<i64>, shape: impl Into<Vec<i64>>) -> Self {
-        Self {
-            shape: shape.into(),
-            dtype: DType::Int64,
-            bounds: PendingBounds::IntTensor { low, high },
-        }
+        let bounds = Declared::Elementwise(Edge::Ints(low), Edge::Ints(high));
+        Self::new(shape, DType::Int64, bounds)
     }
 
     pub fn uint_scalar(low: u64, high: u64, shape: impl Into<Vec<i64>>) -> Self {
-        Self {
-            shape: shape.into(),
-            dtype: DType::Uint64,
-            bounds: PendingBounds::UintUniform { low, high },
-        }
+        let bounds = Declared::Uniform(Edge::Uints(vec![low]), Edge::Uints(vec![high]));
+        Self::new(shape, DType::Uint64, bounds)
     }
 
     pub fn uint_tensor(low: Vec<u64>, high: Vec<u64>, shape: impl Into<Vec<i64>>) -> Self {
-        Self {
-            shape: shape.into(),
-            dtype: DType::Uint64,
-            bounds: PendingBounds::UintTensor { low, high },
-        }
+        let bounds = Declared::Elementwise(Edge::Uints(low), Edge::Uints(high));
+        Self::new(shape, DType::Uint64, bounds)
     }
 
     pub fn dtype(mut self, dtype: DType) -> Self {
@@ -89,32 +125,18 @@ impl BoxSpaceBuilder {
 
     pub fn build(self) -> Result<SpaceSpec, SpaceError> {
         let dtype = self.dtype;
-        let bounds = match self.bounds {
-            PendingBounds::Ready(bounds) => bounds,
-            PendingBounds::IntUniform { low, high } => {
-                BoxBounds::TypedUniform(TypedUniformBounds {
-                    low: encode_int_bound(&[low], dtype)?,
-                    high: encode_int_bound(&[high], dtype)?,
-                })
-            }
-            PendingBounds::IntTensor { low, high } => {
-                BoxBounds::TypedElementwise(TypedElementwiseBounds {
-                    low: encode_int_bound(&low, dtype)?,
-                    high: encode_int_bound(&high, dtype)?,
-                })
-            }
-            PendingBounds::UintUniform { low, high } => {
-                BoxBounds::TypedUniform(TypedUniformBounds {
-                    low: encode_uint_bound(&[low], dtype)?,
-                    high: encode_uint_bound(&[high], dtype)?,
-                })
-            }
-            PendingBounds::UintTensor { low, high } => {
-                BoxBounds::TypedElementwise(TypedElementwiseBounds {
-                    low: encode_uint_bound(&low, dtype)?,
-                    high: encode_uint_bound(&high, dtype)?,
-                })
-            }
+        let low = |edge: &Edge| edge.encode(BoundSide::Low, dtype);
+        let high = |edge: &Edge| edge.encode(BoundSide::High, dtype);
+        let bounds = match &self.bounds {
+            Declared::Unbounded => BoxBounds::Unbounded,
+            Declared::Uniform(l, h) => BoxBounds::Uniform {
+                low: low(l)?,
+                high: high(h)?,
+            },
+            Declared::Elementwise(l, h) => BoxBounds::Elementwise {
+                low: low(l)?,
+                high: high(h)?,
+            },
         };
         let spec = SpaceSpec {
             shape: self.shape,
@@ -126,6 +148,22 @@ impl BoxSpaceBuilder {
         crate::spaces::validate_space(&spec)?;
         Ok(spec)
     }
+}
+
+fn encode_float_bound(
+    values: &[f64],
+    side: BoundSide,
+    dtype: DType,
+) -> Result<Vec<u8>, SpaceError> {
+    let mut bytes = Vec::with_capacity(values.len() * dtype_size(dtype));
+    for some in values.chunks(4096) {
+        let scalars = some
+            .iter()
+            .map(|&value| bound_scalar(value, side, dtype))
+            .collect::<Result<Vec<_>, _>>()?;
+        bytes.extend(encode_scalars(&scalars, dtype).map_err(bound_encode_error)?);
+    }
+    Ok(bytes)
 }
 
 fn encode_int_bound(values: &[i64], dtype: DType) -> Result<Vec<u8>, SpaceError> {
@@ -156,12 +194,12 @@ fn encode_uint_bound(values: &[u64], dtype: DType) -> Result<Vec<u8>, SpaceError
 fn bound_encode_error(err: crate::scalar::ScalarError) -> SpaceError {
     SpaceError::Invalid {
         path: "Box".to_string(),
-        msg: format!("cannot encode integer Box bounds: {err}"),
+        msg: format!("cannot encode Box bounds: {err}"),
     }
 }
 
 #[derive(Clone, Copy)]
-enum BoundSide {
+pub enum BoundSide {
     Low,
     High,
 }
@@ -175,53 +213,49 @@ impl BoundSide {
     }
 }
 
-fn reject_non_integral_int_bound(
-    dtype: DType,
-    value: f64,
-    side: BoundSide,
-    path: &str,
-) -> Result<(), SpaceError> {
-    if !dtype.is_integer() {
-        return Ok(());
-    }
+/// Refused is what would admit other values once the dtype holds it.
+pub fn bound_scalar(value: f64, side: BoundSide, dtype: DType) -> Result<Scalar, SpaceError> {
     let name = side.label();
-    if !value.is_finite() || value.fract() != 0.0 {
-        return err_space!(
-            path,
-            "Box",
-            format!("integer-dtype bound {name}={value} must be a finite whole number")
-        );
+    if value.is_nan() {
+        return err_space!("$", "Box", format!("bound {name} is NaN"));
     }
-    // The largest 64-bit integers are no `f64`, so the upper limit is exclusive.
-    let (min, max_exclusive) = int_dtype_f64_bounds(dtype);
-    let changes_admitted_set = match side {
-        BoundSide::Low => value >= max_exclusive,
-        BoundSide::High => value < min,
-    };
-    if changes_admitted_set {
-        return err_space!(
-            path,
-            "Box",
-            format!(
-                "integer-dtype bound {name}={value} is not representable in {dtype} \
-                 and would saturate to a different admitted set"
-            )
-        );
+    if dtype.is_integer() {
+        if !value.is_finite() || value.fract() != 0.0 {
+            return err_space!(
+                "$",
+                "Box",
+                format!("integer-dtype bound {name}={value} must be a finite whole number")
+            );
+        }
+        // The largest 64-bit integers are no `f64`, so the upper limit is exclusive.
+        let (min, max_exclusive) = int_dtype_f64_bounds(dtype);
+        let changes_admitted_set = match side {
+            BoundSide::Low => value >= max_exclusive,
+            BoundSide::High => value < min,
+        };
+        if changes_admitted_set {
+            return err_space!(
+                "$",
+                "Box",
+                format!(
+                    "integer-dtype bound {name}={value} is not representable in {dtype} \
+                     and would saturate to a different admitted set"
+                )
+            );
+        }
     }
-    Ok(())
+    Ok(nearest_scalar(value, dtype))
 }
 
 fn int_dtype_f64_bounds(dtype: DType) -> (f64, f64) {
-    match dtype {
-        DType::Uint8 => (0.0, 2.0_f64.powi(8)),
-        DType::Uint16 => (0.0, 2.0_f64.powi(16)),
-        DType::Uint32 => (0.0, 2.0_f64.powi(32)),
-        DType::Uint64 => (0.0, 2.0_f64.powi(64)),
-        DType::Int8 => (-(2.0_f64.powi(7)), 2.0_f64.powi(7)),
-        DType::Int16 => (-(2.0_f64.powi(15)), 2.0_f64.powi(15)),
-        DType::Int32 => (-(2.0_f64.powi(31)), 2.0_f64.powi(31)),
-        DType::Int64 => (-(2.0_f64.powi(63)), 2.0_f64.powi(63)),
-        _ => (f64::NEG_INFINITY, f64::INFINITY),
+    let bits = 8 * dtype_size(dtype) as i32;
+    if matches!(
+        dtype,
+        DType::Uint8 | DType::Uint16 | DType::Uint32 | DType::Uint64
+    ) {
+        (0.0, 2.0_f64.powi(bits))
+    } else {
+        (-(2.0_f64.powi(bits - 1)), 2.0_f64.powi(bits - 1))
     }
 }
 
@@ -252,88 +286,32 @@ pub(crate) fn validate_box_at(space: &SpaceSpec, path: &str) -> Result<(), Space
 
     match &b.bounds {
         Some(BoxBounds::Unbounded) => Ok(()),
-
-        Some(BoxBounds::Uniform(s)) => {
-            if s.low.is_nan() || s.high.is_nan() {
-                return err_space!(path, "Box", "scalar bounds invalid: NaN bound");
-            }
-            if s.low > s.high {
-                return err_space!(path, "Box", "scalar bounds invalid: low > high");
-            }
-            reject_non_integral_int_bound(space.dtype, s.low, BoundSide::Low, path)?;
-            reject_non_integral_int_bound(space.dtype, s.high, BoundSide::High, path)?;
-            Ok(())
+        Some(BoxBounds::Uniform { low, high }) => validate_bounds(low, high, 1, space.dtype, path),
+        Some(BoxBounds::Elementwise { low, high }) => {
+            validate_bounds(low, high, numel, space.dtype, path)
         }
-
-        Some(BoxBounds::Elementwise(t)) => {
-            if t.low.len() != t.high.len() {
-                return err_space!(
-                    path,
-                    "Box",
-                    "tensor bounds invalid: low/high length mismatch"
-                );
-            }
-            if t.low.len() != numel {
-                return err_space!(
-                    path,
-                    "Box",
-                    format!("tensor bounds invalid: expected length {numel}")
-                );
-            }
-            for i in 0..numel {
-                if t.low[i].is_nan() || t.high[i].is_nan() {
-                    return err_space!(
-                        path,
-                        "Box",
-                        format!("tensor bounds invalid: NaN bound at element {i}")
-                    );
-                }
-                if t.low[i] > t.high[i] {
-                    return err_space!(
-                        path,
-                        "Box",
-                        format!("tensor bounds invalid: low>high at element {i}")
-                    );
-                }
-                reject_non_integral_int_bound(space.dtype, t.low[i], BoundSide::Low, path)?;
-                reject_non_integral_int_bound(space.dtype, t.high[i], BoundSide::High, path)?;
-            }
-            Ok(())
-        }
-
-        Some(BoxBounds::TypedUniform(t)) => {
-            validate_typed_bounds(&t.low, &t.high, 1, space.dtype, path)
-        }
-
-        Some(BoxBounds::TypedElementwise(t)) => {
-            validate_typed_bounds(&t.low, &t.high, numel, space.dtype, path)
-        }
-
         None => err_space!(path, "Box", "bounds must be set"),
     }
 }
 
-fn validate_typed_bounds(
+fn validate_bounds(
     low: &[u8],
     high: &[u8],
     count: usize,
     dtype: DType,
     path: &str,
 ) -> Result<(), SpaceError> {
-    if dtype == DType::Unspecified {
-        return err_space!(path, "Box", "typed bounds require a concrete dtype");
-    }
     let elem = dtype_size(dtype);
     let expected = count.checked_mul(elem).ok_or_else(|| SpaceError::Invalid {
         path: path.to_string(),
-        msg: "Box typed bounds length overflowed".to_string(),
+        msg: "Box bounds length overflowed".to_string(),
     })?;
     if low.len() != expected || high.len() != expected {
         return err_space!(
             path,
             "Box",
             format!(
-                "typed bounds invalid: expected {expected} bytes each \
+                "bounds invalid: expected {expected} bytes each \
                  ({count} x {elem}-byte {dtype}), got low={}, high={}",
                 low.len(),
                 high.len()
@@ -344,14 +322,14 @@ fn validate_typed_bounds(
     const CHUNK: usize = 4096;
     let mut elements = 0..;
     for (low, high) in low.chunks(CHUNK * elem).zip(high.chunks(CHUNK * elem)) {
-        let low = decode_typed(low, dtype, path)?;
-        let high = decode_typed(high, dtype, path)?;
-        validate_typed_chunk(&low, &high, &mut elements, dtype, path)?;
+        let low = decode_bounds(low, dtype, path)?;
+        let high = decode_bounds(high, dtype, path)?;
+        validate_chunk(&low, &high, &mut elements, dtype, path)?;
     }
     Ok(())
 }
 
-fn validate_typed_chunk(
+fn validate_chunk(
     low: &[Scalar],
     high: &[Scalar],
     elements: &mut std::ops::RangeFrom<usize>,
@@ -365,24 +343,24 @@ fn validate_typed_chunk(
             return err_space!(
                 path,
                 "Box",
-                format!("typed bounds invalid: NaN bound at element {index}")
+                format!("bounds invalid: NaN bound at element {index}")
             );
         }
         if scalar_gt(*lo, *hi, dtype) {
             return err_space!(
                 path,
                 "Box",
-                format!("typed bounds invalid: low>high at element {index}")
+                format!("bounds invalid: low>high at element {index}")
             );
         }
     }
     Ok(())
 }
 
-fn decode_typed(bytes: &[u8], dtype: DType, path: &str) -> Result<Vec<Scalar>, SpaceError> {
+fn decode_bounds(bytes: &[u8], dtype: DType, path: &str) -> Result<Vec<Scalar>, SpaceError> {
     decode_scalars(bytes, dtype).map_err(|err| SpaceError::Invalid {
         path: path.to_string(),
-        msg: format!("cannot decode typed Box bounds: {err}"),
+        msg: format!("cannot decode Box bounds: {err}"),
     })
 }
 

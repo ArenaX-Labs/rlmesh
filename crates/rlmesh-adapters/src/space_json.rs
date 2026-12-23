@@ -1,11 +1,12 @@
-use rlmesh_spaces::scalar::{Scalar, decode_scalars, encode_scalars};
-use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
-use rlmesh_spaces::{
-    BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, ElementwiseBounds, MultiBinarySpec,
-    MultiDiscreteSpec, TextSpec, TupleSpec, TypedElementwiseBounds, TypedUniformBounds,
-    UniformBounds,
+use rlmesh_spaces::scalar::{
+    Scalar, check_int_in_dtype_range, check_uint_in_dtype_range, decode_scalars, encode_scalars,
 };
-use serde_json::{Map, Value, json};
+use rlmesh_spaces::spaces::{BoundSide, SpaceKind, SpaceSpec, bound_scalar};
+use rlmesh_spaces::{
+    BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, MultiBinarySpec, MultiDiscreteSpec,
+    TextSpec, TupleSpec,
+};
+use serde_json::{Map, Number, Value, json};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpaceJsonError {
@@ -146,75 +147,72 @@ fn flat_ints(value: &Value, out: &mut Vec<i64>) -> Option<()> {
     }
 }
 
+/// Images of 0.1 and of the 0.2 pre-releases say `typed_uniform` and `typed_elementwise`.
 fn box_bounds(details: &Value, dtype: DType) -> Result<Option<BoxBounds>, SpaceJsonError> {
     let kind = match details.get("bounds_kind") {
         None | Some(Value::Null) => return Ok(None),
         Some(kind) => kind.as_str().ok_or_else(|| json_error("bounds_kind"))?,
     };
-    let edges = |name: &str, unbounded: f64| -> Result<Vec<Scalar>, SpaceJsonError> {
+    let edge = |name: &str, side: BoundSide| -> Result<Vec<u8>, SpaceJsonError> {
         let value = details.get(name).ok_or_else(|| json_error(name))?;
         let items = match value {
             Value::Array(items) => items.as_slice(),
             one => std::slice::from_ref(one),
         };
-        items
-            .iter()
-            .map(|item| scalar(item, unbounded))
-            .collect::<Option<_>>()
-            .ok_or_else(|| json_error(name))
-    };
-    let floats = |name: &str, unbounded: f64| -> Result<Vec<f64>, SpaceJsonError> {
-        Ok(edges(name, unbounded)?
-            .into_iter()
-            .map(|s| match s {
-                Scalar::Float(x) => x,
-                other => other.as_i64() as f64,
-            })
-            .collect())
-    };
-    let uniform = |name: &str, unbounded: f64| -> Result<f64, SpaceJsonError> {
-        match floats(name, unbounded)?.as_slice() {
-            [x] => Ok(*x),
-            _ => Err(json_error(name)),
+        if kind.ends_with("uniform") && items.len() != 1 {
+            return Err(json_error(name));
         }
+        let scalars = items
+            .iter()
+            .map(|item| bound(item, name, side, dtype))
+            .collect::<Result<Vec<_>, _>>()?;
+        encode_scalars(&scalars, dtype).map_err(|err| SpaceJsonError::Bounds(err.to_string()))
     };
-    let typed = |name: &str, unbounded: f64| -> Result<Vec<u8>, SpaceJsonError> {
-        encode_scalars(&edges(name, unbounded)?, dtype)
-            .map_err(|err| SpaceJsonError::Bounds(err.to_string()))
+    let edges = || -> Result<_, SpaceJsonError> {
+        Ok((edge("low", BoundSide::Low)?, edge("high", BoundSide::High)?))
     };
-    let (low, high) = (f64::NEG_INFINITY, f64::INFINITY);
     Ok(Some(match kind {
         "unbounded" => BoxBounds::Unbounded,
-        "uniform" => BoxBounds::Uniform(UniformBounds {
-            low: uniform("low", low)?,
-            high: uniform("high", high)?,
-        }),
-        "elementwise" => BoxBounds::Elementwise(ElementwiseBounds {
-            low: floats("low", low)?,
-            high: floats("high", high)?,
-        }),
-        "typed_uniform" => BoxBounds::TypedUniform(TypedUniformBounds {
-            low: typed("low", low)?,
-            high: typed("high", high)?,
-        }),
-        "typed_elementwise" => BoxBounds::TypedElementwise(TypedElementwiseBounds {
-            low: typed("low", low)?,
-            high: typed("high", high)?,
-        }),
+        "uniform" | "typed_uniform" => {
+            let (low, high) = edges()?;
+            BoxBounds::Uniform { low, high }
+        }
+        "elementwise" | "typed_elementwise" => {
+            let (low, high) = edges()?;
+            BoxBounds::Elementwise { low, high }
+        }
         other => return Err(SpaceJsonError::Json(format!("no bounds kind {other:?}"))),
     }))
 }
 
-fn scalar(value: &Value, unbounded: f64) -> Option<Scalar> {
-    match value {
-        Value::Null => Some(Scalar::Float(unbounded)),
-        Value::Bool(b) => Some(Scalar::Bool(*b)),
-        Value::Number(n) if !n.is_f64() => n
-            .as_i64()
-            .or_else(|| n.as_u64().map(|u| u as i64))
-            .map(Scalar::Int),
-        Value::Number(n) => n.as_f64().map(Scalar::Float),
-        _ => None,
+fn bound(
+    value: &Value,
+    name: &str,
+    side: BoundSide,
+    dtype: DType,
+) -> Result<Scalar, SpaceJsonError> {
+    let float = match value {
+        Value::Null => match side {
+            BoundSide::Low => f64::NEG_INFINITY,
+            BoundSide::High => f64::INFINITY,
+        },
+        Value::Bool(value) => f64::from(u8::from(*value)),
+        // A 64-bit integer may have no `f64`.
+        Value::Number(n) if dtype.is_integer() && fits(n, dtype) => {
+            let whole = n.as_i64().or_else(|| n.as_u64().map(|value| value as i64));
+            return whole.map(Scalar::Int).ok_or_else(|| json_error(name));
+        }
+        Value::Number(n) => n.as_f64().ok_or_else(|| json_error(name))?,
+        _ => return Err(json_error(name)),
+    };
+    bound_scalar(float, side, dtype).map_err(|err| SpaceJsonError::Bounds(err.to_string()))
+}
+
+fn fits(number: &Number, dtype: DType) -> bool {
+    match (number.as_u64(), number.as_i64()) {
+        (Some(value), _) => check_uint_in_dtype_range(value, dtype).is_ok(),
+        (None, Some(value)) => check_int_in_dtype_range(value, dtype).is_ok(),
+        (None, None) => false,
     }
 }
 
@@ -281,60 +279,49 @@ fn box_details(
     spec: &BoxSpec,
     dtype: DType,
 ) -> Result<(), SpaceJsonError> {
-    let (kind, low, high) = match &spec.bounds {
-        Some(BoxBounds::Unbounded) => ("unbounded", None, None),
-        Some(BoxBounds::Uniform(bounds)) => (
-            "uniform",
-            Some(Value::from(bounds.low)),
-            Some(Value::from(bounds.high)),
+    let (kind, edges) = match &spec.bounds {
+        None => (Value::Null, None),
+        Some(BoxBounds::Unbounded) => ("unbounded".into(), None),
+        Some(BoxBounds::Uniform { low, high }) => (
+            "uniform".into(),
+            Some((one(low, dtype)?, one(high, dtype)?)),
         ),
-        Some(BoxBounds::Elementwise(bounds)) => (
-            "elementwise",
-            Some(floats(&bounds.low)),
-            Some(floats(&bounds.high)),
+        Some(BoxBounds::Elementwise { low, high }) => (
+            "elementwise".into(),
+            Some((each(low, dtype)?.into(), each(high, dtype)?.into())),
         ),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            "typed_uniform",
-            Some(typed(&bounds.low, dtype)?),
-            Some(typed(&bounds.high, dtype)?),
-        ),
-        Some(BoxBounds::TypedElementwise(bounds)) => (
-            "typed_elementwise",
-            Some(typed(&bounds.low, dtype)?),
-            Some(typed(&bounds.high, dtype)?),
-        ),
-        None => {
-            details.insert("bounds_kind".into(), Value::Null);
-            return Ok(());
-        }
     };
-    details.insert("bounds_kind".into(), kind.into());
-    if let (Some(low), Some(high)) = (low, high) {
+    details.insert("bounds_kind".into(), kind);
+    if let Some((low, high)) = edges {
         details.insert("low".into(), low);
         details.insert("high".into(), high);
     }
     Ok(())
 }
 
-fn floats(values: &[f64]) -> Value {
-    Value::Array(values.iter().copied().map(Value::from).collect())
+fn one(bytes: &[u8], dtype: DType) -> Result<Value, SpaceJsonError> {
+    match each(bytes, dtype)?.as_mut_slice() {
+        [value] => Ok(value.take()),
+        many => Err(SpaceJsonError::Bounds(format!(
+            "{} values for a uniform bound",
+            many.len()
+        ))),
+    }
 }
 
-fn typed(bytes: &[u8], dtype: DType) -> Result<Value, SpaceJsonError> {
+fn each(bytes: &[u8], dtype: DType) -> Result<Vec<Value>, SpaceJsonError> {
     let scalars =
         decode_scalars(bytes, dtype).map_err(|err| SpaceJsonError::Bounds(err.to_string()))?;
-    Ok(Value::Array(
-        scalars
-            .into_iter()
-            .map(|scalar| match scalar {
-                Scalar::Bool(value) => Value::from(value),
-                // A `Uint64` decodes into a wrapped i64.
-                Scalar::Int(_) if dtype == DType::Uint64 => Value::from(scalar.as_u64()),
-                Scalar::Int(value) => Value::from(value),
-                Scalar::Float(value) => Value::from(value),
-            })
-            .collect(),
-    ))
+    Ok(scalars
+        .into_iter()
+        .map(|scalar| match scalar {
+            Scalar::Bool(value) => Value::from(value),
+            // A `Uint64` decodes into a wrapped i64.
+            Scalar::Int(_) if dtype == DType::Uint64 => Value::from(scalar.as_u64()),
+            Scalar::Int(value) => Value::from(value),
+            Scalar::Float(value) => Value::from(value),
+        })
+        .collect())
 }
 
 #[cfg(test)]

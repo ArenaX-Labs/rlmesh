@@ -880,3 +880,58 @@ fn rejects_action_range_disagreeing_with_bounded_space() {
         Err(JoinError::RangeDisagreement { .. })
     ));
 }
+
+#[test]
+fn a_tag_gives_the_range_of_an_integer_space_that_spans_its_whole_dtype() {
+    let joined = |dtype: &str, space: (f64, f64), range: (f64, f64)| {
+        let bounded = SpaceView {
+            dtype: dtype.to_owned(),
+            ..box_view(vec![1], Some(vec![space.0]), Some(vec![space.1]))
+        };
+        let mut gripper = component("action/gripper", 1, None);
+        gripper.range = Some(range);
+        let tags = EnvTags {
+            observation: empty_obs(),
+            action: action_layout(vec![gripper]),
+        };
+        let action = join(&tags, &dict_view(vec![]), &bounded)
+            .map(|joined| joined.action.components[0].range);
+        let state = ObsLeaf::State(StateTag {
+            range: Some(range),
+            ..StateTag::new("proprio/gripper")
+        });
+        let observation = join_obs("g", bounded, state);
+        assert_eq!(action.is_ok(), observation.is_ok());
+        action
+    };
+    let (i32_low, i32_high) = (f64::from(i32::MIN), f64::from(i32::MAX));
+    let (i64_low, i64_high) = (i64::MIN as f64, i64::MAX as f64);
+    for (dtype, whole) in [
+        ("uint8", (0.0, 255.0)),
+        ("int8", (-128.0, 127.0)),
+        ("int32", (i32_low, i32_high)),
+        ("int64", (i64_low, i64_high)),
+        ("uint64", (0.0, u64::MAX as f64)),
+    ] {
+        assert_eq!(
+            joined(dtype, whole, (0.0, 100.0)),
+            Ok(Some((0.0, 100.0))),
+            "{dtype}"
+        );
+    }
+    for (dtype, space, tag) in [
+        ("uint8", (0.0, 255.0), (-1.0, 1.0)),
+        ("int32", (i32_low, i32_high), (0.0, 1e10)),
+        ("uint8", (0.0, 254.0), (0.0, 100.0)),
+        ("int32", (0.0, 255.0), (0.0, 100.0)),
+        ("float32", (0.0, 255.0), (0.0, 100.0)),
+    ] {
+        assert!(
+            matches!(
+                joined(dtype, space, tag),
+                Err(JoinError::RangeDisagreement { .. })
+            ),
+            "{dtype} {space:?} {tag:?}"
+        );
+    }
+}

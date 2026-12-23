@@ -5,6 +5,8 @@ use crate::spec::{
     Action, Actuator, EnvFeature, EnvFeatures, EnvImage, EnvState, EnvTags, EnvText, ImageLayout,
     ObsLeaf, ObsNode, SplitLayout, UnknownFeature,
 };
+use rlmesh_spaces::DType;
+use rlmesh_spaces::scalar::nearest_scalar;
 
 fn quoted(value: &str) -> String {
     format!("{value:?}")
@@ -378,7 +380,8 @@ fn join_feature(
                     });
                 }
             }
-            let range = reconcile_range(uniform_finite_range(leaf), state.range, &path)?;
+            let space_range = uniform_finite_range(leaf);
+            let range = reconcile_range(space_range, state.range, &leaf.dtype, &path)?;
             Ok(vec![EnvFeature::State(EnvState {
                 source: source.clone(),
                 role: state.role.clone(),
@@ -471,7 +474,7 @@ fn join_split(
             }
             seen.push(key);
             let space_range = slice_uniform_finite_range(leaf, offset, field.dim);
-            let range = reconcile_range(space_range, field.range, &path)?;
+            let range = reconcile_range(space_range, field.range, &leaf.dtype, &path)?;
             features.push(EnvFeature::State(EnvState {
                 source: source.clone(),
                 role: role.clone(),
@@ -495,11 +498,13 @@ fn join_split(
 fn reconcile_range(
     space: Option<(f64, f64)>,
     tag: Option<(f64, f64)>,
+    dtype: &str,
     key: &str,
 ) -> Result<Option<(f64, f64)>> {
     match (space, tag) {
         (Some(space), Some(tag)) => {
-            if ranges_agree(space, tag) {
+            let within = space.0 <= tag.0 && tag.1 <= space.1;
+            if ranges_agree(space, tag) || within && spans_integer_dtype(space, dtype) {
                 Ok(Some(tag))
             } else {
                 Err(JoinError::RangeDisagreement {
@@ -512,6 +517,16 @@ fn reconcile_range(
         (Some(space), None) => Ok(Some(space)),
         (None, tag) => Ok(tag),
     }
+}
+
+/// Such a space bounds nothing: an integer `Box` declared without bounds arrives as one.
+fn spans_integer_dtype(space: (f64, f64), dtype: &str) -> bool {
+    DType::from_name(dtype)
+        .filter(|dtype| dtype.is_integer())
+        .is_some_and(|dtype| {
+            let end = |infinite| nearest_scalar(infinite, dtype).to_f64(dtype);
+            space == (end(f64::NEG_INFINITY), end(f64::INFINITY))
+        })
 }
 
 fn slice_uniform_finite_range(leaf: &SpaceView, offset: u32, dim: u32) -> Option<(f64, f64)> {
@@ -589,7 +604,7 @@ fn resolve_action(action: &Action, action_space: &SpaceView) -> Result<Action> {
         let space_range = (!component.drops_nonfinite)
             .then(|| slice_uniform_finite_range(action_space, offset, component.dim))
             .flatten();
-        let range = reconcile_range(space_range, component.range, role)?;
+        let range = reconcile_range(space_range, component.range, &action_space.dtype, role)?;
         components.push(Actuator {
             range,
             ..component.clone()

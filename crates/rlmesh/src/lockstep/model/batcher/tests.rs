@@ -6,8 +6,7 @@ use rlmesh_session::wire::{
 };
 use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue,
-    Tensor, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue, Tensor,
 };
 use tokio::time::Instant;
 
@@ -28,10 +27,7 @@ fn space() -> SpaceSpec {
         shape: vec![2],
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: -10.0,
-                high: 10.0,
-            })),
+            bounds: Some(BoxBounds::uniform(-10.0, 10.0, DType::Float32).expect("bounds")),
         })),
     }
 }

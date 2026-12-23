@@ -1157,8 +1157,6 @@ enum class BoundsKind : int {
   Unbounded = RLMESH_BOUNDS_KIND_UNBOUNDED,
   Uniform = RLMESH_BOUNDS_KIND_UNIFORM,
   Elementwise = RLMESH_BOUNDS_KIND_ELEMENTWISE,
-  TypedUniform = RLMESH_BOUNDS_KIND_TYPED_UNIFORM,
-  TypedElementwise = RLMESH_BOUNDS_KIND_TYPED_ELEMENTWISE,
 };
 
 /// The C tag of a `Bound`.
@@ -1356,7 +1354,7 @@ inline std::optional<BoxBound> read_bounds(const RLMeshSpace* box, bool high) {
   if (read(box, nullptr, 0, &len) != RLMESH_OK) return std::nullopt;
   std::vector<RLMeshBound> raw(len);
   if (read(box, raw.data(), raw.size(), &len) != RLMESH_OK) return std::nullopt;
-  if (kind == RLMESH_BOUNDS_KIND_UNIFORM || kind == RLMESH_BOUNDS_KIND_TYPED_UNIFORM) {
+  if (kind == RLMESH_BOUNDS_KIND_UNIFORM) {
     if (raw.empty()) return std::nullopt;
     return BoxBound(Bound::from_raw(raw[0]));
   }

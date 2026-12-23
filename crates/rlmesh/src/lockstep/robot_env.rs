@@ -8,8 +8,7 @@ use rlmesh_session::spec::apply::{Tensor, Value, lead};
 use rlmesh_session::spec::normalise::attrs;
 use rlmesh_session::wire::{DType, FieldSpec, PartSpec};
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, ElementwiseBounds, EnvContract, SpaceKind, SpaceSpec,
-    SpaceValue, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, EnvContract, SpaceKind, SpaceSpec, SpaceValue,
 };
 use serde_json::{Value as Json, json};
 
@@ -206,11 +205,12 @@ impl RobotContract {
         let metadata = tags
             .and_then(|tags| serde_json::to_value(tags).ok())
             .and_then(|tags| meta_json::map_from_value(json!({ ENV_METADATA_KEY: tags })).ok());
+        let dtype = rlmesh_spaces::DType::from_name(dtype.name()).unwrap_or_default();
         let action = SpaceSpec {
             shape: vec![bounds.len() as i64],
-            dtype: rlmesh_spaces::DType::from_name(dtype.name()).unwrap_or_default(),
+            dtype,
             spec: Some(SpaceKind::Box(BoxSpec {
-                bounds: Some(box_bounds(&bounds)),
+                bounds: Some(box_bounds(&bounds, dtype)?),
             })),
         };
         Ok(Self {
@@ -256,21 +256,18 @@ impl RobotContract {
     }
 }
 
-fn box_bounds(bounds: &[(f64, f64)]) -> BoxBounds {
-    match bounds.first() {
-        Some(first) if bounds.iter().all(|b| b == first) => BoxBounds::Uniform(UniformBounds {
-            low: first.0,
-            high: first.1,
-        }),
-        Some(_) => BoxBounds::Elementwise(ElementwiseBounds {
-            low: bounds.iter().map(|b| b.0).collect(),
-            high: bounds.iter().map(|b| b.1).collect(),
-        }),
-        None => BoxBounds::Uniform(UniformBounds {
-            low: f64::NEG_INFINITY,
-            high: f64::INFINITY,
-        }),
-    }
+fn box_bounds(bounds: &[(f64, f64)], dtype: rlmesh_spaces::DType) -> Result<BoxBounds, GymError> {
+    let declared = match bounds.first() {
+        Some(first) if bounds.iter().all(|b| b == first) => {
+            BoxBounds::uniform(first.0, first.1, dtype)
+        }
+        Some(_) => {
+            let (low, high): (Vec<f64>, Vec<f64>) = bounds.iter().copied().unzip();
+            BoxBounds::elementwise(&low, &high, dtype)
+        }
+        None => Ok(BoxBounds::full_range(dtype)),
+    };
+    declared.map_err(|err| GymError::Value(err.to_string()))
 }
 
 /// `left/arm/arm` is `left_arm`. A path that does not end in `tail` keeps every segment.

@@ -5,13 +5,12 @@
 
 use rlmesh_adapters::v1::{space_spec_from_json, space_spec_to_json};
 use rlmesh_spaces::{
-    BoxBounds, BoxSpec, DType, DictSpec, ElementwiseBounds, Scalar, SpaceKind, SpaceSpec,
-    TupleSpec, TypedElementwiseBounds, TypedUniformBounds, UniformBounds, decode_scalars,
+    BoxBounds, BoxSpec, DType, DictSpec, Scalar, SpaceKind, SpaceSpec, TupleSpec, decode_scalars,
     dtype_size, encode_scalars,
 };
 use serde_json::{Map, Value, json};
 
-/// Two 1080p cameras of `float32` bounded by channel. A driver holds each contract several times.
+/// Five 1080p cameras of `float32` bounded by channel. A driver holds each contract several times.
 const MAX_BOUNDS_BYTES: usize = 256 << 20;
 
 pub(super) fn bare(spec: &SpaceSpec) -> SpaceSpec {
@@ -44,7 +43,7 @@ pub fn to_json(spec: &SpaceSpec) -> Value {
         Some(SpaceKind::Box(BoxSpec {
             bounds: Some(bounds),
         })) => {
-            let [low, high] = edges(bounds, spec.dtype).map(|edge| edge_json(edge, spec));
+            let [low, high] = bounds.edges(spec.dtype).map(|edge| edge_json(&edge, spec));
             *details = json!({"low": low, "high": high});
         }
         _ => {}
@@ -119,12 +118,8 @@ fn whole_bytes((space, json): &Boxed<'_>) -> usize {
     if !details["low"].is_object() && !details["high"].is_object() {
         return 0;
     }
-    let each = match space.dtype {
-        DType::Float16 | DType::Float32 => size_of::<f64>(),
-        dtype => dtype_size(dtype),
-    };
     let dims = space.shape.iter().map(|d| usize::try_from(*d).unwrap_or(0));
-    dims.fold(2 * each, usize::saturating_mul)
+    dims.fold(2 * dtype_size(space.dtype), usize::saturating_mul)
 }
 
 fn limit(boxes: &[Boxed<'_>], contract: &Value) -> Result<(), String> {
@@ -191,45 +186,12 @@ fn read_bounds(space: &SpaceSpec, details: &Value) -> Result<BoxBounds, String> 
     Ok(whole(edge("low")?, edge("high")?, dtype))
 }
 
-fn edges(bounds: &BoxBounds, dtype: DType) -> [Vec<u8>; 2] {
-    let float = |edge: &[f64]| -> Vec<u8> {
-        edge.chunks(4096)
-            .flat_map(|some| {
-                let held: Vec<Scalar> = some.iter().map(|x| held(*x, dtype)).collect();
-                encode_scalars(&held, dtype).unwrap_or_default()
-            })
-            .collect()
-    };
+fn edge_json(edge: &[u8], spec: &SpaceSpec) -> Value {
     // A `bool` may be any byte that is not 0.
-    let typed = |edge: &[u8]| -> Vec<u8> {
-        let bool = dtype == DType::Bool;
-        edge.iter()
-            .map(|b| if bool { u8::from(*b != 0) } else { *b })
-            .collect()
+    let mut edge: Vec<u8> = match spec.dtype {
+        DType::Bool => edge.iter().map(|b| u8::from(*b != 0)).collect(),
+        _ => edge.to_vec(),
     };
-    match bounds {
-        BoxBounds::Unbounded => [float(&[f64::NEG_INFINITY]), float(&[f64::INFINITY])],
-        BoxBounds::Uniform(b) => [float(&[b.low]), float(&[b.high])],
-        BoxBounds::Elementwise(b) => [float(&b.low), float(&b.high)],
-        BoxBounds::TypedUniform(b) => [typed(&b.low), typed(&b.high)],
-        BoxBounds::TypedElementwise(b) => [typed(&b.low), typed(&b.high)],
-    }
-}
-
-fn held(x: f64, dtype: DType) -> Scalar {
-    let bits = 8 * dtype_size(dtype) as u32;
-    let (low, high) = match dtype {
-        DType::Bool => return Scalar::Bool(x > 0.0),
-        DType::Uint8 | DType::Uint16 | DType::Uint32 | DType::Uint64 => (0, (1_i128 << bits) - 1),
-        DType::Int8 | DType::Int16 | DType::Int32 | DType::Int64 => {
-            (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1)
-        }
-        _ => return Scalar::Float(x),
-    };
-    Scalar::Int((x as i128).clamp(low, high) as i64)
-}
-
-fn edge_json(mut edge: Vec<u8>, spec: &SpaceSpec) -> Value {
     let size = dtype_size(spec.dtype).max(1);
     let mut shape: Vec<usize> = spec.shape.iter().map(|d| (*d).max(0) as usize).collect();
     if edge.len() == size {
@@ -332,32 +294,19 @@ fn broadcast(mut bytes: Vec<u8>, own: &[usize], whole: &[usize], size: usize) ->
 
 fn whole(low: Vec<u8>, high: Vec<u8>, dtype: DType) -> BoxBounds {
     let size = dtype_size(dtype);
-    let uniform = low.len() == size && high.len() == size;
     let all = low.len().max(high.len()) / size;
+    if all == 1 {
+        let uniform = BoxBounds::Uniform { low, high };
+        return match dtype.is_float() && uniform == BoxBounds::full_range(dtype) {
+            true => BoxBounds::Unbounded,
+            false => uniform,
+        };
+    }
     let [low, high] = [low, high].map(|edge| match edge.len() == size {
         true => edge.repeat(all),
         false => edge,
     });
-    if dtype.is_integer() || dtype == DType::Bool {
-        return match uniform {
-            true => BoxBounds::TypedUniform(TypedUniformBounds { low, high }),
-            false => BoxBounds::TypedElementwise(TypedElementwiseBounds { low, high }),
-        };
-    }
-    let [low, high] = [low, high].map(|edge| -> Vec<f64> {
-        let some = edge.chunks(4096 * size);
-        some.flat_map(|some| decode_scalars(some, dtype).unwrap_or_default())
-            .map(|x| x.to_f64(dtype))
-            .collect()
-    });
-    match (low.as_slice(), high.as_slice()) {
-        ([f64::NEG_INFINITY], [f64::INFINITY]) => BoxBounds::Unbounded,
-        ([low], [high]) => BoxBounds::Uniform(UniformBounds {
-            low: *low,
-            high: *high,
-        }),
-        _ => BoxBounds::Elementwise(ElementwiseBounds { low, high }),
-    }
+    BoxBounds::Elementwise { low, high }
 }
 
 #[cfg(test)]

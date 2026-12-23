@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn test_int_builder_encodes_typed_uniform_bounds() {
+fn test_int_builder_encodes_uniform_bounds() {
     let spec = BoxSpaceBuilder::int_scalar(i64::MIN, i64::MAX, vec![2])
         .dtype(DType::Int64)
         .build()
@@ -9,11 +9,11 @@ fn test_int_builder_encodes_typed_uniform_bounds() {
     let Some(SpaceKind::Box(b)) = spec.spec else {
         panic!("expected Box");
     };
-    let Some(BoxBounds::TypedUniform(t)) = b.bounds else {
-        panic!("expected typed-uniform bounds");
+    let Some(BoxBounds::Uniform { low, high }) = b.bounds else {
+        panic!("expected uniform bounds");
     };
-    assert_eq!(t.low, i64::MIN.to_le_bytes());
-    assert_eq!(t.high, i64::MAX.to_le_bytes());
+    assert_eq!(low, i64::MIN.to_le_bytes());
+    assert_eq!(high, i64::MAX.to_le_bytes());
 }
 
 #[test]
@@ -24,10 +24,10 @@ fn test_uint_builder_encodes_u64_max_exactly() {
     let Some(SpaceKind::Box(b)) = spec.spec else {
         panic!("expected Box");
     };
-    let Some(BoxBounds::TypedUniform(t)) = b.bounds else {
-        panic!("expected typed-uniform bounds");
+    let Some(BoxBounds::Uniform { high, .. }) = b.bounds else {
+        panic!("expected uniform bounds");
     };
-    assert_eq!(t.high, u64::MAX.to_le_bytes());
+    assert_eq!(high, u64::MAX.to_le_bytes());
 }
 
 #[test]
@@ -38,14 +38,14 @@ fn test_uint_tensor_builder_encodes_u64_bounds_exactly_and_checks_range() {
     let Some(SpaceKind::Box(b)) = spec.spec else {
         panic!("expected Box");
     };
-    let Some(BoxBounds::TypedElementwise(t)) = b.bounds else {
-        panic!("expected typed-elementwise bounds");
+    let Some(BoxBounds::Elementwise { high, .. }) = b.bounds else {
+        panic!("expected elementwise bounds");
     };
-    let high: Vec<u8> = [u64::MAX, 1 << 63]
+    let expected: Vec<u8> = [u64::MAX, 1 << 63]
         .iter()
         .flat_map(|value| value.to_le_bytes())
         .collect();
-    assert_eq!(t.high, high);
+    assert_eq!(high, expected);
     assert!(
         BoxSpaceBuilder::uint_tensor(vec![0, 0], vec![255, 256], vec![2])
             .dtype(DType::Uint8)
@@ -65,14 +65,18 @@ fn test_uint_builder_encodes_large_float_bounds_without_signed_wrap() {
     let Some(SpaceKind::Box(b)) = spec.spec else {
         panic!("expected Box");
     };
-    let Some(BoxBounds::TypedUniform(t)) = b.bounds else {
-        panic!("expected typed-uniform bounds");
+    let Some(BoxBounds::Uniform {
+        low: held_low,
+        high: held_high,
+    }) = b.bounds
+    else {
+        panic!("expected uniform bounds");
     };
-    let decoded_low = decode_typed(&t.low, DType::Float64, "$").expect("decode");
+    let decoded_low = decode_bounds(&held_low, DType::Float64, "$").expect("decode");
     let [Scalar::Float(decoded_low)] = decoded_low.as_slice() else {
         panic!("expected float low bound");
     };
-    let decoded_high = decode_typed(&t.high, DType::Float64, "$").expect("decode");
+    let decoded_high = decode_bounds(&held_high, DType::Float64, "$").expect("decode");
     let [Scalar::Float(decoded_high)] = decoded_high.as_slice() else {
         panic!("expected float high bound");
     };
@@ -88,10 +92,7 @@ fn test_validate_takes_a_box_of_shape_unit_and_refuses_a_dimension_of_zero() {
         shape,
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: 0.0,
-                high: 1.0,
-            })),
+            bounds: Some(BoxBounds::uniform(0.0, 1.0, DType::Float32).expect("bounds")),
         })),
     };
     assert!(crate::spaces::validate_space(&spec(vec![])).is_ok());
@@ -102,15 +103,15 @@ fn test_validate_takes_a_box_of_shape_unit_and_refuses_a_dimension_of_zero() {
 }
 
 #[test]
-fn test_validate_rejects_typed_uniform_low_above_high() {
+fn test_validate_rejects_uniform_low_above_high() {
     let spec = SpaceSpec {
         shape: vec![1],
         dtype: DType::Int64,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::TypedUniform(TypedUniformBounds {
+            bounds: Some(BoxBounds::Uniform {
                 low: 10i64.to_le_bytes().to_vec(),
                 high: 5i64.to_le_bytes().to_vec(),
-            })),
+            }),
         })),
     };
     assert!(crate::spaces::validate_space(&spec).is_err());
@@ -128,30 +129,22 @@ fn test_validate_elementwise_bounds_refuse_low_above_high_per_element() {
 }
 
 #[test]
-fn test_validate_rejects_nan_bounds() {
-    let uniform = SpaceSpec {
+fn test_nan_bounds_are_refused() {
+    for dtype in [DType::Float64, DType::Int32, DType::Bool] {
+        assert!(BoxBounds::uniform(f64::NAN, 1.0, dtype).is_err());
+        assert!(BoxBounds::elementwise(&[0.0], &[f64::NAN], dtype).is_err());
+    }
+    let spec = SpaceSpec {
         shape: vec![1],
         dtype: DType::Float64,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: f64::NAN,
-                high: 1.0,
-            })),
-        })),
-    };
-    assert!(crate::spaces::validate_space(&uniform).is_err());
-
-    let typed = SpaceSpec {
-        shape: vec![1],
-        dtype: DType::Float64,
-        spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::TypedUniform(TypedUniformBounds {
+            bounds: Some(BoxBounds::Uniform {
                 low: f64::NAN.to_le_bytes().to_vec(),
                 high: 1.0f64.to_le_bytes().to_vec(),
-            })),
+            }),
         })),
     };
-    assert!(crate::spaces::validate_space(&typed).is_err());
+    assert!(crate::spaces::validate_space(&spec).is_err());
 }
 
 #[test]
@@ -298,11 +291,42 @@ fn test_validate_uint64_high_below_low_in_unsigned_domain() {
         shape: vec![1],
         dtype: DType::Uint64,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::TypedUniform(TypedUniformBounds {
+            bounds: Some(BoxBounds::Uniform {
                 low: u64::MAX.to_le_bytes().to_vec(),
                 high: 0u64.to_le_bytes().to_vec(),
-            })),
+            }),
         })),
     };
     assert!(crate::spaces::validate_space(&spec).is_err());
+}
+
+#[test]
+fn a_float_bound_is_a_member_of_its_box() {
+    for bound in [0.1, 0.2, 0.3, 0.05, 1.7] {
+        for dtype in [DType::Float16, DType::Float32, DType::Float64] {
+            let space = BoxSpaceBuilder::scalar(-bound, bound, vec![2])
+                .dtype(dtype)
+                .build()
+                .unwrap();
+            let edges = [Scalar::Float(-bound), Scalar::Float(bound)];
+            let bytes = encode_scalars(&edges, dtype).unwrap();
+            let value = crate::Tensor::from_vec(bytes, vec![2], dtype).unwrap();
+            let value = crate::SpaceValue::Box(value);
+            crate::contains(&space, &value)
+                .unwrap_or_else(|err| panic!("{dtype:?} {bound}: {err}"));
+        }
+    }
+}
+
+#[test]
+fn a_half_infinite_integer_bound_is_refused() {
+    for (low, high) in [(f64::NEG_INFINITY, 5.0), (0.0, f64::INFINITY)] {
+        let build = |dtype| {
+            BoxSpaceBuilder::scalar(low, high, vec![1])
+                .dtype(dtype)
+                .build()
+        };
+        assert!(build(DType::Int32).is_err());
+        assert!(build(DType::Float32).is_ok());
+    }
 }

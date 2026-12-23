@@ -8,9 +8,8 @@ use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap};
 use rlmesh::lockstep::robot_env;
 use rlmesh_adapters::v1::{ObsLeaf, ObsNode};
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DiscreteSpec, ElementwiseBounds, EnvContract,
-    MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TupleSpec,
-    TypedElementwiseBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DiscreteSpec, EnvContract, MetaMap, MetaValue,
+    MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TupleSpec,
 };
 
 fn catalog_contract(num_envs: u32) -> EnvContract {
@@ -532,10 +531,10 @@ fn every_number_an_env_publishes_reaches_its_driver_as_it_was() {
     };
     let full = SpaceSpec {
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::TypedElementwise(TypedElementwiseBounds {
+            bounds: Some(BoxBounds::Elementwise {
                 low: int64([i64::MIN, -(1 << 53) - 1]),
                 high: int64([i64::MAX, (1 << 53) + 1]),
-            })),
+            }),
         })),
         ..boxed(DType::Int64, &[2])
     };
@@ -568,10 +567,11 @@ fn every_number_an_env_publishes_reaches_its_driver_as_it_was() {
 #[test]
 fn an_image_bounded_by_channel_is_described_in_few_bytes_and_one_by_element_is_refused_by_name() {
     let bounded = |bound: &dyn Fn(usize) -> (f64, f64)| {
-        let (low, high) = (0..480 * 640 * 3).map(bound).unzip();
+        let (low, high): (Vec<f64>, Vec<f64>) = (0..480 * 640 * 3).map(bound).unzip();
+        let bounds = BoxBounds::elementwise(&low, &high, DType::Float32).expect("bounds");
         SpaceSpec {
             spec: Some(SpaceKind::Box(BoxSpec {
-                bounds: Some(BoxBounds::Elementwise(ElementwiseBounds { low, high })),
+                bounds: Some(bounds),
             })),
             ..boxed(DType::Float32, &[480, 640, 3])
         }
@@ -589,13 +589,14 @@ fn an_image_bounded_by_channel_is_described_in_few_bytes_and_one_by_element_is_r
         panic!("not a Dict");
     };
     let Some(SpaceKind::Box(BoxSpec {
-        bounds: Some(BoxBounds::Elementwise(whole)),
+        bounds: Some(BoxBounds::Elementwise { low, .. }),
     })) = &cameras.spaces[3].spec
     else {
         panic!("not bounds by element");
     };
-    assert_eq!(whole.low.len(), 480 * 640 * 3);
-    assert_eq!(whole.low[..4], [-2.1_f32, -2.0, -1.8, -2.1].map(f64::from));
+    assert_eq!(low.len(), 4 * 480 * 640 * 3);
+    let first = [-2.1_f32, -2.0, -1.8, -2.1].map(f32::to_le_bytes);
+    assert_eq!(low[..16], *first.as_flattened());
 
     let by_element = bounded(&|i| (-1.0 / (i + 3) as f64, 1.0 / (i + 3) as f64));
     let refused = observing(
@@ -645,7 +646,7 @@ fn a_small_description_does_not_become_a_large_one() {
         map::contract_from_json(&contract).map_err(|err| err.to_string())
     };
     let cameras = |n: usize| (0..n).map(|i| format!("cam{i}")).collect::<Vec<_>>();
-    read(cameras(2), "float32").expect("two cameras");
+    read(cameras(5), "float32").expect("five cameras");
     let twice = read(vec!["cam0".into(); 2], "float32").expect_err("one key twice");
     assert!(
         twice.contains("the key \"cam0\" is listed twice"),

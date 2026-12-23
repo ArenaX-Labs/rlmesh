@@ -141,7 +141,7 @@ mod idle {
     use async_trait::async_trait;
     use rlmesh_spaces::{
         AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue,
-        Tensor, UniformBounds,
+        Tensor,
     };
 
     use super::super::*;
@@ -153,10 +153,7 @@ mod idle {
             shape: vec![2],
             dtype: DType::Float32,
             spec: Some(SpaceKind::Box(BoxSpec {
-                bounds: Some(BoxBounds::Uniform(UniformBounds {
-                    low: -10.0,
-                    high: 10.0,
-                })),
+                bounds: Some(BoxBounds::uniform(-10.0, 10.0, DType::Float32).expect("bounds")),
             })),
         }
     }

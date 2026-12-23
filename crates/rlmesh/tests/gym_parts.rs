@@ -21,9 +21,8 @@ use rlmesh_session::wire::{
     Answer, ChannelBody, ChannelReply, FieldSpec, Layout, PartSpec, ParticipantId,
 };
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DiscreteSpec, ElementwiseBounds, EnvContract,
-    MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, Tensor, TextSpec,
-    TupleSpec, TypedElementwiseBounds, TypedUniformBounds, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DiscreteSpec, EnvContract, MetaMap, MetaValue,
+    MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, Tensor, TextSpec, TupleSpec,
 };
 use serde_json::json;
 
@@ -182,10 +181,12 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                         bounds(
                             DType::Float64,
                             &[2],
-                            BoxBounds::Elementwise(ElementwiseBounds {
-                                low: vec![-1.0, f64::NEG_INFINITY],
-                                high: vec![0.5, 2.0],
-                            }),
+                            BoxBounds::elementwise(
+                                &[-1.0, f64::NEG_INFINITY],
+                                &[0.5, 2.0],
+                                DType::Float64,
+                            )
+                            .expect("bounds"),
                         ),
                     ),
                     (
@@ -193,10 +194,10 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                         bounds(
                             DType::Int64,
                             &[2],
-                            BoxBounds::TypedUniform(TypedUniformBounds {
+                            BoxBounds::Uniform {
                                 low: i64::MIN.to_le_bytes().into(),
                                 high: i64::MAX.to_le_bytes().into(),
-                            }),
+                            },
                         ),
                     ),
                     (
@@ -204,10 +205,10 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                         bounds(
                             DType::Int16,
                             &[2],
-                            BoxBounds::TypedElementwise(TypedElementwiseBounds {
+                            BoxBounds::Elementwise {
                                 low: vec![0, 0, 1, 0],
                                 high: vec![2, 0, 3, 1],
-                            }),
+                            },
                         ),
                     ),
                 ]),
@@ -370,8 +371,8 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
 }
 
 fn each(dtype: DType, shape: &[i64], low: Vec<f64>, high: Vec<f64>) -> SpaceSpec {
-    let elementwise = ElementwiseBounds { low, high };
-    bounds(dtype, shape, BoxBounds::Elementwise(elementwise))
+    let declared = BoxBounds::elementwise(&low, &high, dtype).expect("bounds");
+    bounds(dtype, shape, declared)
 }
 
 fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
@@ -388,11 +389,11 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
     };
     let int64 = |values: [i64; 6]| rlmesh_spaces::encode_i64_scalars(&values, DType::Int64);
     let ints = |low, high| {
-        let typed = TypedElementwiseBounds {
+        let declared = BoxBounds::Elementwise {
             low: int64(low).expect("integers"),
             high: int64(high).expect("integers"),
         };
-        bounds(DType::Int64, &[2, 3], BoxBounds::TypedElementwise(typed))
+        bounds(DType::Int64, &[2, 3], declared)
     };
     let same = |dtype, declared: Vec<BoxBounds>| {
         let spaces = declared.into_iter().map(|b| bounds(dtype, &[2], b));
@@ -403,24 +404,17 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
             ..dict(Vec::new())
         }
     };
-    let uniform = |low, high| BoxBounds::Uniform(UniformBounds { low, high });
-    let elementwise = |low: [f64; 2], high: [f64; 2]| {
-        BoxBounds::Elementwise(ElementwiseBounds {
-            low: low.into(),
-            high: high.into(),
-        })
+    let uniform = |low, high, dtype| BoxBounds::uniform(low, high, dtype).expect("bounds");
+    let elementwise = |low: [f64; 2], high: [f64; 2], dtype| {
+        BoxBounds::elementwise(&low, &high, dtype).expect("bounds")
     };
-    let typed = |low: u8, high: u8| {
-        BoxBounds::TypedUniform(TypedUniformBounds {
-            low: vec![low],
-            high: vec![high],
-        })
+    let typed = |low: u8, high: u8| BoxBounds::Uniform {
+        low: vec![low],
+        high: vec![high],
     };
-    let typed_each = |low: u8, high: u8| {
-        BoxBounds::TypedElementwise(TypedElementwiseBounds {
-            low: vec![low; 2],
-            high: vec![high; 2],
-        })
+    let typed_each = |low: u8, high: u8| BoxBounds::Elementwise {
+        low: vec![low; 2],
+        high: vec![high; 2],
     };
     let (inf, tenth) = (f64::INFINITY, f64::from(0.1_f32));
     vec![
@@ -456,8 +450,8 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                             DType::Float32,
                             vec![
                                 BoxBounds::Unbounded,
-                                uniform(-inf, inf),
-                                elementwise([-inf; 2], [inf; 2]),
+                                uniform(-inf, inf, DType::Float32),
+                                elementwise([-inf; 2], [inf; 2], DType::Float32),
                             ],
                         ),
                     ),
@@ -466,9 +460,9 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Float32,
                             vec![
-                                uniform(0.0, 0.1),
-                                uniform(0.0, tenth),
-                                elementwise([0.0; 2], [tenth, 0.1]),
+                                uniform(0.0, 0.1, DType::Float32),
+                                uniform(0.0, tenth, DType::Float32),
+                                elementwise([0.0; 2], [tenth, 0.1], DType::Float32),
                             ],
                         ),
                     ),
@@ -478,8 +472,8 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                             DType::Uint8,
                             vec![
                                 BoxBounds::Unbounded,
-                                uniform(0.0, 255.0),
-                                elementwise([0.0; 2], [255.0; 2]),
+                                uniform(0.0, 255.0, DType::Uint8),
+                                elementwise([0.0; 2], [255.0; 2], DType::Uint8),
                                 typed(0, 255),
                                 typed_each(0, 255),
                             ],
@@ -491,7 +485,7 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                             DType::Bool,
                             vec![
                                 BoxBounds::Unbounded,
-                                uniform(0.0, 1.0),
+                                uniform(0.0, 1.0, DType::Bool),
                                 typed(0, 1),
                                 typed_each(0, 1),
                             ],
@@ -503,7 +497,7 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                             DType::Int8,
                             vec![
                                 BoxBounds::Unbounded,
-                                uniform(-128.0, 127.0),
+                                uniform(-128.0, 127.0, DType::Int8),
                                 typed(0x80, 0x7f),
                             ],
                         ),
@@ -830,11 +824,11 @@ fn further_cases() -> Vec<(&'static str, EnvContract)> {
     };
     let typed = |dtype, shape: &[i64], low: &[i64], high: &[i64]| {
         let bytes = |edge| rlmesh_spaces::encode_i64_scalars(edge, dtype).expect("integers");
-        let each = TypedElementwiseBounds {
+        let each = BoxBounds::Elementwise {
             low: bytes(low),
             high: bytes(high),
         };
-        bounds(dtype, shape, BoxBounds::TypedElementwise(each))
+        bounds(dtype, shape, each)
     };
     let by = |f: fn(i64) -> f64, count| (0..count).map(f).collect::<Vec<_>>();
     let eight = [1, 2, 1, 2, 1, 2, 1, 2];

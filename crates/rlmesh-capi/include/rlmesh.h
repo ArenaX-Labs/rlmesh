@@ -834,12 +834,10 @@ typedef enum RLMeshBoundsKind {
   RLMESH_BOUNDS_KIND_INVALID = 0,
   RLMESH_BOUNDS_KIND_UNBOUNDED = 1,
   RLMESH_BOUNDS_KIND_UNIFORM = 2,
-  RLMESH_BOUNDS_KIND_ELEMENTWISE = 3,
-  RLMESH_BOUNDS_KIND_TYPED_UNIFORM = 4,
-  RLMESH_BOUNDS_KIND_TYPED_ELEMENTWISE = 5
+  RLMESH_BOUNDS_KIND_ELEMENTWISE = 3
 } RLMeshBoundsKind;
 
-/* The canonical spellings ("multi_binary", "typed_uniform"), static storage; NULL for an
+/* The canonical spellings ("multi_binary", "elementwise"), static storage; NULL for an
  * unknown value (and for RLMESH_BOUNDS_KIND_INVALID). */
 RLMESH_API const char* rlmesh_space_kind_str(RLMeshSpaceKind kind);
 RLMESH_API const char* rlmesh_bounds_kind_str(RLMeshBoundsKind kind);

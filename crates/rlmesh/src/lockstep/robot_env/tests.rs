@@ -648,12 +648,13 @@ fn a_limit_in_degrees_bounds_the_action_space_in_radians_and_scales_nothing() {
     .unwrap();
     let action = robot.contract.action_space.as_ref().unwrap();
     let Some(SpaceKind::Box(BoxSpec {
-        bounds: Some(BoxBounds::Uniform(bounds)),
+        bounds: Some(BoxBounds::Uniform { high, .. }),
     })) = &action.spec
     else {
         panic!("{action:?}");
     };
-    assert!((bounds.high - std::f64::consts::PI).abs() < 1e-6);
+    let high = rlmesh_spaces::decode_scalars(high, action.dtype).unwrap()[0].to_f64(action.dtype);
+    assert!((high - std::f64::consts::PI).abs() < 1e-6);
     let tags = crate::lockstep::map::contract_tags(&robot.contract)
         .unwrap()
         .unwrap()

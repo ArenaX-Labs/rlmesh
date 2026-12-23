@@ -235,6 +235,18 @@ fn float_value(value: Scalar) -> f64 {
     }
 }
 
+/// An integer dtype takes the end of its range for what lies beyond it. Encoding rounds a float.
+pub fn nearest_scalar(value: f64, dtype: DType) -> Scalar {
+    match dtype {
+        DType::Bool => Scalar::Bool(value > 0.0),
+        DType::Uint64 => Scalar::Int(value as u64 as i64),
+        dtype => match signed_dtype_range(dtype) {
+            Some((low, high)) => Scalar::Int((value as i64).clamp(low, high)),
+            None => Scalar::Float(value),
+        },
+    }
+}
+
 pub fn f64_to_f16_bits(value: f64) -> u16 {
     // Round to odd through f32: `half::f16::from_f64` rounds twice.
     let nearest = value as f32;

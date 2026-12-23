@@ -34,12 +34,12 @@ pub(crate) fn make_dict<'py>(
 }
 
 pub(crate) fn parse_dict<'py>(space: &Bound<'py, PyAny>) -> PyResult<SpaceSpec> {
-    let spaces_any = space.getattr("spaces")?;
-    let py_dict = spaces_any.cast::<PyDict>()?;
-
-    let entries = py_dict
-        .iter()
-        .map(|(k, v)| {
+    let entries = space
+        .getattr("spaces")?
+        .call_method0("items")?
+        .try_iter()?
+        .map(|item| {
+            let (k, v) = item?.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>()?;
             let key = match k.extract::<String>() {
                 Ok(s) => s,
                 Err(_) => k

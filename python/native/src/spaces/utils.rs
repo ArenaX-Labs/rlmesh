@@ -51,25 +51,15 @@ pub fn dtype_name(dtype: DType) -> &'static str {
     }
 }
 
-pub fn flatten_f64<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Vec<f64>> {
-    let mut out = Vec::new();
-    flatten_f64_into(obj, &mut out)?;
-    Ok(out)
-}
-
-fn flatten_f64_into<'py>(obj: &Bound<'py, PyAny>, out: &mut Vec<f64>) -> PyResult<()> {
-    if let Ok(value) = obj.extract::<f64>() {
-        out.push(value);
-        return Ok(());
-    }
-    for item in obj.try_iter()? {
-        flatten_f64_into(&item?, out)?;
-    }
-    Ok(())
-}
-
-/// When neither imports, the error is `gymnasium`'s.
 pub fn import_gym<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
-    py.import("gymnasium")
-        .or_else(|err| py.import("gym").map_err(|_| err))
+    py.import("gymnasium").or_else(|missing| {
+        py.import("gym").map_err(|_| {
+            let err = pyo3::exceptions::PyImportError::new_err(
+                "Gymnasium space conversion requires gymnasium or gym. \
+                 Install rlmesh[gymnasium].",
+            );
+            err.set_cause(py, Some(missing));
+            err
+        })
+    })
 }

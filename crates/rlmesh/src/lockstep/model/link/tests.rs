@@ -16,8 +16,7 @@ use rlmesh_session::wire::{
 };
 use rlmesh_spaces::leaves::encode_leaf_slab;
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue,
-    Tensor, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue, Tensor,
 };
 use zenoh::query::ConsolidationMode;
 
@@ -31,10 +30,7 @@ fn space() -> SpaceSpec {
         shape: vec![32],
         dtype: DType::Uint8,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: 0.0,
-                high: 255.0,
-            })),
+            bounds: Some(BoxBounds::uniform(0.0, 255.0, DType::Uint8).expect("bounds")),
         })),
     }
 }

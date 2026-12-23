@@ -12,7 +12,7 @@ use rlmesh::binding::env::{
     ResetRequest as SingleResetRequest, ResetResult as SingleResetResult,
     StepRequest as SingleStepRequest, StepResult as SingleStepResult,
 };
-use rlmesh_spaces::spaces::{PolicyOutcome, SpaceSpec, ValidationPolicy};
+use rlmesh_spaces::spaces::{Conformance, PolicyOutcome, SpaceSpec, ValidationPolicy, conform};
 use rlmesh_spaces::{AutoresetMode, EnvContract, MetaMap, MetaValue, SpaceValue};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -105,7 +105,7 @@ impl Outgoing {
         py: Python<'_>,
         observation: &Bound<'_, PyAny>,
         backend: ValueBackend,
-    ) -> PyResult<SpaceValue> {
+    ) -> PyResult<(SpaceValue, Conformance)> {
         let edge = Some(&self.edge);
         let encoded = value_at_edge(py, observation, &self.space, backend, edge);
         self.told(py, encoded)
@@ -150,7 +150,7 @@ impl Outgoing {
         for lane in 0..num_envs {
             let last = finals.get_item(lane)?;
             if !last.is_none() {
-                let last = self.encode(py, &last, backend)?;
+                let (last, _) = self.encode(py, &last, backend)?;
                 let value = space_value_to_py_with_backend(py, &last, &self.space, backend)?;
                 finals.set_item(lane, value)?;
                 encoded.push(last);
@@ -400,12 +400,11 @@ impl PyEnvironment {
     fn enforce(
         policy: ValidationPolicy,
         warned: &mut HashSet<(String, String)>,
-        space: &SpaceSpec,
-        value: &SpaceValue,
+        conformance: Conformance,
         kind: &str,
         warnings: &mut Vec<ConformanceWarning>,
     ) -> Result<(), EnvRuntimeError> {
-        match policy.check(space, value) {
+        match policy.evaluate(conformance) {
             PolicyOutcome::Accept => Ok(()),
             PolicyOutcome::Reject(err) => Err(if kind == "action" {
                 EnvRuntimeError::InvalidValue(err.to_string())
@@ -703,7 +702,7 @@ impl PyEnvironment {
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
-        let (observation, mut info, phases) =
+        let (observation, conformance, mut info, phases) =
             spawn_py(self.dispatch.clone(), self.server_id, "reset", move |py| {
                 let env_ref = env.bind(py);
                 let kwargs = PyDict::new(py);
@@ -721,7 +720,7 @@ impl PyEnvironment {
                 let (obs, info) = normalize_reset_result(py, result, &outgoing.space)?;
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
-                let observation = outgoing.encode(py, &obs, value_backend)?;
+                let (observation, conformance) = outgoing.encode(py, &obs, value_backend)?;
                 let encode = encode_guard.finish(payload_bytes(&observation));
 
                 let info = if info.is_none() {
@@ -732,6 +731,7 @@ impl PyEnvironment {
 
                 Ok((
                     observation,
+                    conformance,
                     info,
                     EndpointPhases::from_durations(Duration::ZERO, user, encode),
                 ))
@@ -745,8 +745,7 @@ impl PyEnvironment {
         Self::enforce(
             self.policy,
             &mut self.warned,
-            &self.outgoing.space,
-            &observation,
+            conformance,
             "observation",
             &mut warnings,
         )?;
@@ -768,8 +767,7 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.action_space,
-                action,
+                conform(&self.action_space, action),
                 "action",
                 &mut warnings,
             )?;
@@ -784,7 +782,7 @@ impl PyEnvironment {
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
-        let (observation, reward, terminated, truncated, mut info, phases) =
+        let (observation, conformance, reward, terminated, truncated, mut info, phases) =
             spawn_py(self.dispatch.clone(), self.server_id, "step", move |py| {
                 let env_ref = env.bind(py);
 
@@ -806,7 +804,7 @@ impl PyEnvironment {
                     normalize_single_step_result(result)?;
 
                 let encode_guard = profiler.start("server.step.encode_obs");
-                let observation = outgoing.encode(py, &obs, value_backend)?;
+                let (observation, conformance) = outgoing.encode(py, &obs, value_backend)?;
                 let encode = encode_guard.finish(payload_bytes(&observation));
 
                 let info = if info.is_none() {
@@ -817,6 +815,7 @@ impl PyEnvironment {
 
                 Ok((
                     observation,
+                    conformance,
                     reward,
                     terminated,
                     truncated,
@@ -832,8 +831,7 @@ impl PyEnvironment {
         Self::enforce(
             self.policy,
             &mut self.warned,
-            &self.outgoing.space,
-            &observation,
+            conformance,
             "observation",
             &mut warnings,
         )?;
@@ -1006,8 +1004,7 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.outgoing.space,
-                observation,
+                conform(&self.outgoing.space, observation),
                 "observation",
                 &mut warnings,
             )?;
@@ -1032,8 +1029,7 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.action_space,
-                action,
+                conform(&self.action_space, action),
                 "action",
                 &mut warnings,
             )?;
@@ -1114,8 +1110,7 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.outgoing.space,
-                observation,
+                conform(&self.outgoing.space, observation),
                 "observation",
                 &mut warnings,
             )?;

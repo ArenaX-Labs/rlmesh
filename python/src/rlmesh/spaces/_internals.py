@@ -2,15 +2,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, cast
+from typing import cast
 
 from ..specs import SpaceSpec
-
-
-def space_shape(value: object) -> list[int]:
-    if isinstance(value, int):
-        return [value]
-    return [int(dim) for dim in cast(Sequence[Any], value)]
 
 
 def shape(shape: Sequence[int] | None) -> list[int]:

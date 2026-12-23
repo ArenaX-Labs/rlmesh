@@ -51,12 +51,7 @@ fn space_spec_details_impl<'py>(
         .as_ref()
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("space spec is missing"))?
     {
-        SpaceKind::Box(spec) => add_box_details(
-            &details,
-            spec,
-            space.dtype,
-            matches!(nested, NestedSpaceMode::Spec),
-        )?,
+        SpaceKind::Box(spec) => add_box_details(&details, spec, space.dtype)?,
         SpaceKind::Discrete(spec) => {
             details.set_item("n", spec.n)?;
             details.set_item("start", spec.start)?;
@@ -122,57 +117,35 @@ fn nested_space<'py>(
     }
 }
 
-fn add_box_details(
-    details: &Bound<'_, PyDict>,
-    spec: &BoxSpec,
-    dtype: DType,
-    scalar_typed_uniform: bool,
-) -> PyResult<()> {
-    match &spec.bounds {
-        Some(BoxBounds::Unbounded) => {
-            details.set_item("bounds_kind", "unbounded")?;
-        }
-        Some(BoxBounds::Uniform(bounds)) => {
-            details.set_item("bounds_kind", "uniform")?;
-            details.set_item("low", bounds.low)?;
-            details.set_item("high", bounds.high)?;
-        }
-        Some(BoxBounds::Elementwise(bounds)) => {
-            details.set_item("bounds_kind", "elementwise")?;
-            details.set_item("low", bounds.low.clone())?;
-            details.set_item("high", bounds.high.clone())?;
-        }
-        Some(BoxBounds::TypedUniform(bounds)) => {
-            details.set_item("bounds_kind", "typed_uniform")?;
-            let py = details.py();
-            let low = typed_bounds_to_py(py, &bounds.low, dtype)?;
-            let high = typed_bounds_to_py(py, &bounds.high, dtype)?;
-            if scalar_typed_uniform && low.len() == 1 && high.len() == 1 {
-                details.set_item("low", low.get_item(0)?)?;
-                details.set_item("high", high.get_item(0)?)?;
-            } else {
-                details.set_item("low", low)?;
-                details.set_item("high", high)?;
-            }
-        }
-        Some(BoxBounds::TypedElementwise(bounds)) => {
-            details.set_item("bounds_kind", "typed_elementwise")?;
-            let py = details.py();
-            details.set_item("low", typed_bounds_to_py(py, &bounds.low, dtype)?)?;
-            details.set_item("high", typed_bounds_to_py(py, &bounds.high, dtype)?)?;
-        }
-        None => {
-            details.set_item("bounds_kind", details.py().None())?;
-        }
+fn add_box_details(details: &Bound<'_, PyDict>, spec: &BoxSpec, dtype: DType) -> PyResult<()> {
+    let py = details.py();
+    let (kind, edges) = match &spec.bounds {
+        None => (None, None),
+        Some(BoxBounds::Unbounded) => (Some("unbounded"), None),
+        Some(BoxBounds::Uniform { low, high }) => (
+            Some("uniform"),
+            Some((
+                bound_to_py(py, low, dtype)?.get_item(0)?,
+                bound_to_py(py, high, dtype)?.get_item(0)?,
+            )),
+        ),
+        Some(BoxBounds::Elementwise { low, high }) => (
+            Some("elementwise"),
+            Some((
+                bound_to_py(py, low, dtype)?.into_any(),
+                bound_to_py(py, high, dtype)?.into_any(),
+            )),
+        ),
+    };
+    details.set_item("bounds_kind", kind)?;
+    if let Some((low, high)) = edges {
+        details.set_item("low", low)?;
+        details.set_item("high", high)?;
     }
     Ok(())
 }
 
-fn typed_bounds_to_py<'py>(
-    py: Python<'py>,
-    bytes: &[u8],
-    dtype: DType,
-) -> PyResult<Bound<'py, PyList>> {
+fn bound_to_py<'py>(py: Python<'py>, bytes: &[u8], dtype: DType) -> PyResult<Bound<'py, PyList>> {
     let scalars = decode_scalars(bytes, dtype)
         .map_err(|err| pyo3::exceptions::PyValueError::new_err(err.to_string()))?;
     let items = scalars

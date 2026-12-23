@@ -136,21 +136,24 @@ pub(crate) fn py_any_to_space_value_with_backend(
     space: &SpaceSpec,
     backend: ValueBackend,
 ) -> PyResult<SpaceValue> {
-    value_at_edge(py, value, space, backend, None)
+    value_at_edge(py, value, space, backend, None).map(|(encoded, _)| encoded)
 }
 
+/// A structural fault is an error; a value out of range comes with what is wrong with it.
 pub(crate) fn value_at_edge(
     py: Python<'_>,
     value: &Bound<'_, PyAny>,
     space: &SpaceSpec,
     backend: ValueBackend,
     edge: Option<&Edge>,
-) -> PyResult<SpaceValue> {
+) -> PyResult<(SpaceValue, Conformance)> {
     let encoded = py_any_to_space_value_unchecked(py, value, space, backend, &Place::root(edge))?;
-    if let Conformance::Structural(err) = conform(space, &encoded) {
-        return Err(pyo3::exceptions::PyValueError::new_err(err.to_string()));
+    match conform(space, &encoded) {
+        Conformance::Structural(err) => {
+            Err(pyo3::exceptions::PyValueError::new_err(err.to_string()))
+        }
+        conformance => Ok((encoded, conformance)),
     }
-    Ok(encoded)
 }
 
 pub(super) fn py_any_to_space_value_unchecked(
