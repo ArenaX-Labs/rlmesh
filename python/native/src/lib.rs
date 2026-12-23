@@ -22,8 +22,6 @@ mod warnings_bridge;
 
 #[cfg(feature = "cli")]
 use std::ffi::OsString;
-#[cfg(feature = "stub-gen")]
-use std::path::PathBuf;
 
 #[cfg(feature = "cli")]
 use pyo3::exceptions::PyRuntimeError;
@@ -128,7 +126,6 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ignore_sigpipe();
     warnings_bridge::install();
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add("__build__", ::rlmesh::binding::CURRENT_WORKFLOW_EDITION)?;
 
     types::register_exceptions(m)?;
     spaces::register_classes(m)?;
@@ -207,25 +204,6 @@ pub fn rlmesh(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(feature = "stub-gen")]
 pub fn stub_info() -> pyo3_stub_gen::Result<pyo3_stub_gen::StubInfo> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    pyo3_stub_gen::StubInfo::from_pyproject_toml(resolve_pyproject_toml(&manifest_dir))
-}
-
-#[cfg(feature = "stub-gen")]
-fn resolve_pyproject_toml(manifest_dir: &std::path::Path) -> PathBuf {
-    let mut candidates = vec![
-        manifest_dir.join("../pyproject.toml"),
-        PathBuf::from("python/pyproject.toml"),
-        PathBuf::from("pyproject.toml"),
-    ];
-
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.push(current_dir.join("python/pyproject.toml"));
-        candidates.push(current_dir.join("pyproject.toml"));
-    }
-
-    candidates
-        .into_iter()
-        .find(|path| path.exists())
-        .unwrap_or_else(|| manifest_dir.join("../pyproject.toml"))
+    let pyproject = concat!(env!("CARGO_MANIFEST_DIR"), "/../pyproject.toml");
+    pyo3_stub_gen::StubInfo::from_pyproject_toml(pyproject)
 }

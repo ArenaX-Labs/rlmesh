@@ -17,7 +17,6 @@ const SUPPLEMENTAL_EXPORTS: &[&str] = &[
 const SUPPLEMENTAL_STUBS: &str = r#"
 __version__: builtins.str
 
-__build__: builtins.str
 
 class RLMeshException(builtins.RuntimeError): ...
 
@@ -48,14 +47,6 @@ class SandboxRunInfo(TypedDict):
     resolved_source: str
     address: str
     container_id: str
-
-class SandboxBuildInfo(TypedDict):
-    requested_source: str
-    resolved_source: str
-    image: str
-    alias: str | None
-    image_id: str
-
 "#;
 const TENSOR_BUFFER_STUB: &str =
     "    def __buffer__(self, flags: builtins.int, /) -> memoryview: ...\n";
@@ -76,10 +67,8 @@ fn main() -> pyo3_stub_gen::Result<()> {
 
     if check {
         check_stub_fresh(&dest, &content)?;
-        check_no_stale_package_stub_dir(&manifest_dir)?;
     } else {
         fs::write(&dest, content)?;
-        remove_stale_package_stub_dir(&manifest_dir)?;
     }
     Ok(())
 }
@@ -156,27 +145,4 @@ fn check_stub_fresh(dest: &Path, expected: &str) -> io::Result<()> {
         "{} is stale; run `cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen` (or `mise run generate:python`)",
         dest.display()
     )))
-}
-
-fn check_no_stale_package_stub_dir(manifest_dir: &Path) -> io::Result<()> {
-    let stale_dir = package_stub_dir(manifest_dir);
-    if stale_dir.exists() {
-        return Err(io::Error::other(format!(
-            "{} is stale; run `cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen` (or `mise run generate:python`)",
-            stale_dir.display()
-        )));
-    }
-    Ok(())
-}
-
-fn remove_stale_package_stub_dir(manifest_dir: &Path) -> io::Result<()> {
-    let stale_dir = package_stub_dir(manifest_dir);
-    if stale_dir.exists() {
-        fs::remove_dir_all(stale_dir)?;
-    }
-    Ok(())
-}
-
-fn package_stub_dir(manifest_dir: &Path) -> PathBuf {
-    manifest_dir.join("../src/rlmesh/_rlmesh")
 }

@@ -195,7 +195,6 @@ SESSION_WIRE_REVISION: builtins.int
 TORSO: builtins.str
 __version__: builtins.str
 
-__build__: builtins.str
 
 class RLMeshException(builtins.RuntimeError): ...
 
@@ -226,14 +225,6 @@ class SandboxRunInfo(TypedDict):
     resolved_source: str
     address: str
     container_id: str
-
-class SandboxBuildInfo(TypedDict):
-    requested_source: str
-    resolved_source: str
-    image: str
-    alias: str | None
-    image_id: str
-
 @typing.final
 class AdapterPlan:
     r"""
