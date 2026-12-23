@@ -536,8 +536,13 @@ enum Way {
 enum Flow {
     Stopped,
     /// Takes `take` bytes more and hands on nothing.
-    Holding { take: usize },
-    Paced { chunk: usize, every: Duration },
+    Holding {
+        take: usize,
+    },
+    Paced {
+        chunk: usize,
+        every: Duration,
+    },
     Open,
 }
 

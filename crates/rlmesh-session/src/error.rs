@@ -55,10 +55,7 @@ pub enum SessionError {
         "no reply from the session host after {waited:.1?}: request {} is pending, its outcome unknown",
         .pending.id()
     )]
-    Pending {
-        waited: Duration,
-        pending: Pending,
-    },
+    Pending { waited: Duration, pending: Pending },
     #[error(
         "the session ended while joining it, or the link to its host was lost ({0:.1?} after the \
          last request): join again"

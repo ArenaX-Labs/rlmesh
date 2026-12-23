@@ -49,45 +49,27 @@ pub enum Error {
     #[error("the server is busy: {}", .0.message)]
     Busy(CtlError),
     #[error("request {request_id} was refused: {refusal}")]
-    Refused {
-        request_id: u64,
-        refusal: CtlError,
-    },
+    Refused { request_id: u64, refusal: CtlError },
     #[error("request {request_id} was refused: the server is at its limit of calls in flight ({})", .refusal.message)]
-    Overloaded {
-        request_id: u64,
-        refusal: CtlError,
-    },
+    Overloaded { request_id: u64, refusal: CtlError },
     #[error("{0}")]
     NotChannel(String),
     #[error("no pair server answered at {what} within {waited:?}")]
-    NoServer {
-        what: String,
-        waited: Duration,
-    },
+    NoServer { what: String, waited: Duration },
     #[error(
         "request {request_id}: the server ended it without an answer {attempts} times: it went \
          away or ended this connection"
     )]
-    Gone {
-        request_id: u64,
-        attempts: u32,
-    },
+    Gone { request_id: u64, attempts: u32 },
     #[error(
         "request {request_id}: nothing from the server for the idle timeout ({idle:?}): it is \
          stuck or unreachable, and the connection is closed"
     )]
-    Silent {
-        request_id: u64,
-        idle: Duration,
-    },
+    Silent { request_id: u64, idle: Duration },
     #[error("request {0} was cancelled")]
     Cancelled(u64),
     #[error("the request is {len} bytes, over the server's limit of {limit}")]
-    TooLarge {
-        len: usize,
-        limit: usize,
-    },
+    TooLarge { len: usize, limit: usize },
     #[error("the connection is closed")]
     Closed,
 }
