@@ -10,37 +10,9 @@ fn numbers(values: &[f64]) -> Vec<f32> {
 fn segment() -> ActionSegment {
     ActionSegment {
         role: Some("action/gripper".to_owned()),
-        start: 0,
         stop: 1,
-        src_encoding: None,
-        dst_encoding: None,
-        src_range: None,
-        dst_range: None,
-        model_scale: None,
-        model_offset: None,
-        model_axis_scale: None,
-        model_axis_offset: None,
-        model_invert: false,
-        model_threshold: None,
-        scale: None,
-        offset: None,
-        axis_scale: None,
-        axis_offset: None,
-        invert: false,
-        threshold: None,
-        scatter: None,
-        labels: None,
-        model_labels: None,
-        binarize: false,
-        working_range: None,
-        binary_levels: (-1.0, 1.0),
-        clip: None,
         fill: None,
-        frame: None,
-        reference: None,
-        part: None,
-        flip: None,
-        unit_factor: None,
+        ..ActionSegment::filled(&Actuator::default())
     }
 }
 

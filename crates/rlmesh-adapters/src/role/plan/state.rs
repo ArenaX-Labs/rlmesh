@@ -11,7 +11,7 @@ pub struct PreviousAction {
     pub stop: u32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatePiece {
     pub source: NodePath,
     /// The field's place in a flat leaf, sliced out before any conversion.

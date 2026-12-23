@@ -1,4 +1,5 @@
 use crate::role::frames::FrameRef;
+use crate::spec::Actuator;
 use rlmesh_protocol::spec::rotation::Rotation;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +48,46 @@ pub struct ActionSegment {
     pub part: Option<String>,
     /// `(width, value)`: reads nothing from the model.
     pub fill: Option<(u32, f64)>,
+}
+
+impl ActionSegment {
+    /// Emits the actuator's `fill` and reads nothing.
+    pub fn filled(env: &Actuator) -> Self {
+        Self {
+            role: env.role.clone(),
+            start: 0,
+            stop: 0,
+            src_encoding: None,
+            dst_encoding: None,
+            src_range: None,
+            dst_range: None,
+            model_scale: None,
+            model_offset: None,
+            model_axis_scale: None,
+            model_axis_offset: None,
+            model_invert: false,
+            model_threshold: None,
+            unit_factor: None,
+            flip: None,
+            scale: None,
+            offset: None,
+            axis_scale: None,
+            axis_offset: None,
+            invert: false,
+            threshold: None,
+            scatter: None,
+            labels: env.labels.clone(),
+            model_labels: None,
+            binarize: false,
+            working_range: None,
+            binary_levels: (-1.0, 1.0),
+            clip: None,
+            frame: None,
+            reference: None,
+            part: env.part.clone(),
+            fill: Some((env.dim, env.fill)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

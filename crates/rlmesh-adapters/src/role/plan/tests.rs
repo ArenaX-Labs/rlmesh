@@ -45,30 +45,8 @@ fn image(placement: &str, source: &str, stack: u32, offsets: Option<Vec<i32>>) -
 fn piece(source: &str) -> StatePiece {
     StatePiece {
         source: key(source),
-        src_offset: None,
-        src_dim: None,
-        src_encoding: None,
-        dst_encoding: None,
-        post_rotate: None,
-        dim: None,
-        index: None,
-        src_range: None,
-        dst_range: None,
-        scale: None,
-        offset: None,
-        axis_scale: None,
-        axis_offset: None,
-        gather: None,
-        labels: None,
-        fill: None,
-        absent_role: None,
-        previous: None,
         width: Some(1),
-        frame: None,
-        provenance: None,
-        part: None,
-        flip: None,
-        unit_factor: None,
+        ..StatePiece::default()
     }
 }
 

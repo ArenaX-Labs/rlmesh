@@ -58,31 +58,15 @@ fn fill_piece(
     component: &ConcatPart,
 ) -> StatePiece {
     StatePiece {
-        source: NodePath::root(),
-        src_offset: None,
-        src_dim: None,
-        src_encoding: None,
-        dst_encoding: None,
-        post_rotate: None,
         dim: Some(width),
-        index: None,
-        src_range: None,
-        dst_range: None,
-        scale: None,
-        offset: None,
         axis_scale: component.axis_scale.clone(),
         axis_offset: component.axis_offset.clone(),
-        gather: None,
         labels: component.labels.clone(),
         fill: Some(fill),
         absent_role,
-        previous: None,
-        frame: None,
-        provenance: None,
         part,
         width: Some(width),
-        flip: None,
-        unit_factor: None,
+        ..StatePiece::default()
     }
 }
 
@@ -137,35 +121,18 @@ fn previous_action_piece(
         ));
     }
     Ok(StatePiece {
-        source: NodePath::root(),
-        src_offset: None,
-        src_dim: None,
-        src_encoding: None,
-        dst_encoding: None,
-        post_rotate: None,
         dim: Some(width),
-        index: None,
-        src_range: None,
-        dst_range: None,
-        scale: None,
-        offset: None,
-        axis_scale: None,
-        axis_offset: None,
         gather,
         labels: component.labels.clone().or_else(|| actuator.labels.clone()),
         fill: Some(component.fill),
-        absent_role: None,
         previous: Some(PreviousAction {
             role: role.to_owned(),
             start,
             stop: start + actuator.dim,
         }),
-        frame: None,
-        provenance: None,
         part: bound.part,
         width: Some(width),
-        flip: None,
-        unit_factor: None,
+        ..StatePiece::default()
     })
 }
 

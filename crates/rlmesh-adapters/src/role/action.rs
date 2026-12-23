@@ -242,40 +242,7 @@ pub(super) fn plan_action(
     let mut seen_env: BTreeMap<LeafKey, ()> = BTreeMap::new();
     for env_component in env {
         let Some(role) = &env_component.role else {
-            segments.push(ActionSegment {
-                role: None,
-                start: 0,
-                stop: 0,
-                src_encoding: None,
-                dst_encoding: None,
-                src_range: None,
-                dst_range: None,
-                model_scale: None,
-                model_offset: None,
-                model_axis_scale: None,
-                model_axis_offset: None,
-                model_invert: false,
-                model_threshold: None,
-                scale: None,
-                offset: None,
-                axis_scale: None,
-                axis_offset: None,
-                invert: false,
-                threshold: None,
-                scatter: None,
-                labels: None,
-                model_labels: None,
-                binarize: false,
-                working_range: None,
-                binary_levels: (-1.0, 1.0),
-                clip: None,
-                frame: None,
-                reference: None,
-                part: None,
-                fill: Some((env_component.dim, env_component.fill)),
-                flip: None,
-                unit_factor: None,
-            });
+            segments.push(ActionSegment::filled(env_component));
             continue;
         };
         let env_key: LeafKey = (role.clone(), env_component.part.clone(), None);
@@ -305,40 +272,7 @@ pub(super) fn plan_action(
         )?;
         let Some(bound) = bound else {
             if env_component.optional {
-                segments.push(ActionSegment {
-                    role: Some(role.clone()),
-                    start: 0,
-                    stop: 0,
-                    src_encoding: None,
-                    dst_encoding: None,
-                    src_range: None,
-                    dst_range: None,
-                    model_scale: None,
-                    model_offset: None,
-                    model_axis_scale: None,
-                    model_axis_offset: None,
-                    model_invert: false,
-                    model_threshold: None,
-                    scale: None,
-                    offset: None,
-                    axis_scale: None,
-                    axis_offset: None,
-                    invert: false,
-                    threshold: None,
-                    scatter: None,
-                    labels: env_component.labels.clone(),
-                    model_labels: None,
-                    binarize: false,
-                    working_range: None,
-                    binary_levels: (-1.0, 1.0),
-                    clip: None,
-                    frame: None,
-                    reference: None,
-                    part: env_component.part.clone(),
-                    fill: Some((env_component.dim, env_component.fill)),
-                    flip: None,
-                    unit_factor: None,
-                });
+                segments.push(ActionSegment::filled(env_component));
                 continue;
             }
             return Err(err(
