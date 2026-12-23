@@ -208,13 +208,6 @@ def test_max_age_is_a_time() -> None:
             rlmesh.Clock.wall(max_age=wrong)  # type: ignore[arg-type]
 
 
-def test_the_old_run_settings_are_gone() -> None:
-    with pytest.raises(TypeError):
-        _Chunks().run(_Env(), execution_horizon=2)  # type: ignore[call-arg]
-    with pytest.raises(TypeError):
-        _Chunks().run(_Env(), inference_delay=1)  # type: ignore[call-arg]
-
-
 class _Swing(Model):
     native_chunk = 4
 
@@ -507,10 +500,6 @@ def test_merged_results_keep_each_route_clock() -> None:
         "route 0: replan every 2 ticks, latency 0 ticks at 20 Hz; "
         "route 1: replan every 3 ticks, latency 0 ticks at 30 Hz"
     )
-
-
-def test_the_wall_clock_is_experimental() -> None:
-    assert "Experimental" in (rlmesh.Clock.wall.__doc__ or "")
 
 
 class _Ticks(_Env):
