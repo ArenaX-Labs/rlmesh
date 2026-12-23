@@ -25,7 +25,7 @@ Corner = Callable[..., object]
 ActionSpace = Callable[["Sequence[Any] | None"], object]
 
 
-class Split:
+class SplitCorner:
     """A corner whose ``preprocess`` runs outside the model's lock, while another batch is in its forward."""
 
     __slots__ = ("forward", "preprocess")
@@ -39,7 +39,7 @@ class Split:
 
 
 def _forward_of(fn: Corner) -> Corner:
-    return fn.forward if isinstance(fn, Split) else fn
+    return fn.forward if isinstance(fn, SplitCorner) else fn
 
 
 def accepts_context(fn: Corner, base_arity: int) -> bool:
@@ -124,7 +124,7 @@ def split_lanes(
     return bridge.tree_unstack(value, n, chunks=chunks, space=space)
 
 
-def _debatch(
+def _single_lane_from_batch(
     bridge: ValueBridge,
     batched_fn: Corner,
     space_of: ActionSpace,
@@ -152,9 +152,9 @@ def _debatch(
     ) -> object:
         return answer(context, batch, horizon)
 
-    if isinstance(batched_fn, Split):
+    if isinstance(batched_fn, SplitCorner):
         preprocess = batched_fn.preprocess
-        return Split(
+        return SplitCorner(
             lambda observation: preprocess(stacked(observation)),
             predict_one if arity == 1 else predict_chunk_one,
         )
@@ -287,7 +287,7 @@ def _lanes_of(
     return rows, space, lanes
 
 
-def _dechunk(
+def _single_action_from_chunk(
     chunk_fn: Corner,
     *,
     batched: bool,
@@ -296,10 +296,10 @@ def _dechunk(
 ) -> Corner:
     """A single-action corner from a chunk one: ask for one action and take the first."""
     takes_context = accepts_context(chunk_fn, 2)
-    if isinstance(chunk_fn, Split):
-        return Split(
+    if isinstance(chunk_fn, SplitCorner):
+        return SplitCorner(
             chunk_fn.preprocess,
-            _dechunk(
+            _single_action_from_chunk(
                 chunk_fn.forward,
                 batched=batched,
                 native_chunk=native_chunk,
@@ -407,16 +407,16 @@ def _synthesize_corners(  # pyright: ignore[reportUnusedFunction]
 
     if pcb is not None:
         if pc is None:
-            pc = _debatch(bridge, pcb, space_of, arity=2)
+            pc = _single_lane_from_batch(bridge, pcb, space_of, arity=2)
         if pb is None and can_dechunk:
-            pb = _dechunk(
+            pb = _single_action_from_chunk(
                 pcb, batched=True, native_chunk=native_chunk, space_of=space_of
             )
     if p is None:
         if pb is not None:
-            p = _debatch(bridge, pb, space_of, arity=1)
+            p = _single_lane_from_batch(bridge, pb, space_of, arity=1)
         elif pc is not None and can_dechunk:
-            p = _dechunk(
+            p = _single_action_from_chunk(
                 pc, batched=False, native_chunk=native_chunk, space_of=space_of
             )
     return p, pc, pb, pcb

@@ -44,7 +44,7 @@ from ._construct import accepts_episode_id as accepts_episode_id
 from ._construct import suppress_autoload as suppress_autoload
 from ._corners import (
     Corner,
-    Split,
+    SplitCorner,
     _forward_of,  # pyright: ignore[reportPrivateUsage]
     _normalize_chunk,  # pyright: ignore[reportPrivateUsage]
     _refusing_coroutines,  # pyright: ignore[reportPrivateUsage]
@@ -75,7 +75,7 @@ PredictFn = Callable[[ObsT], ActT]
 
 
 def _split(preprocess: Callable[[Any], Any], corner: Corner | None) -> Corner | None:
-    return None if corner is None else Split(preprocess, corner)
+    return None if corner is None else SplitCorner(preprocess, corner)
 
 
 #: Stands for a subclass that is its own policy: holding itself would be a cycle.
@@ -263,7 +263,7 @@ class ModelBase(Generic[ObsT, ActT]):
 
     def _gated(self, corner: Corner | None) -> Corner | None:
         """``corner`` with its calls through the model's gate; a preprocess stage stays outside it."""
-        if not isinstance(corner, Split):
+        if not isinstance(corner, SplitCorner):
             return self._call_gate.gated(corner)
         preprocess = corner.preprocess
         calls = self._call_gate
@@ -275,7 +275,9 @@ class ModelBase(Generic[ObsT, ActT]):
             with lock:
                 return preprocess(observation)
 
-        return Split(gated_preprocess, cast("Corner", calls.gated(corner.forward)))
+        return SplitCorner(
+            gated_preprocess, cast("Corner", calls.gated(corner.forward))
+        )
 
     def _check_overlap(
         self, owner: str, limit: int | None, *, asynchronous: bool
@@ -929,7 +931,7 @@ class ModelBase(Generic[ObsT, ActT]):
         def preprocess_of(
             corner: Corner | None, batched: bool
         ) -> Callable[[Any], object] | None:
-            if not isinstance(corner, Split):
+            if not isinstance(corner, SplitCorner):
                 return None
             preprocess = corner.preprocess
             if batched:
@@ -948,7 +950,7 @@ class ModelBase(Generic[ObsT, ActT]):
         }
 
         def forward_of(corner: Corner) -> tuple[Corner, Callable[[Any], Any]]:
-            if isinstance(corner, Split):
+            if isinstance(corner, SplitCorner):
                 return corner.forward, lambda preprocessed: preprocessed
             return corner, observe
 
@@ -988,7 +990,7 @@ class ModelBase(Generic[ObsT, ActT]):
         def batch_input(
             corner: Corner,
         ) -> Callable[[Any, list[Mapping[str, Any]]], tuple[object, int] | None]:
-            if isinstance(corner, Split):
+            if isinstance(corner, SplitCorner):
                 return lambda preprocessed, context: (preprocessed, len(context))
 
             def fused(
