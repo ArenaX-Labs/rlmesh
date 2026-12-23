@@ -7,23 +7,17 @@ use rlmesh_spaces::{MetaMap, SpaceValue};
 pub struct ResetRequest {
     pub seed: Option<i64>,
     pub options: Option<MetaMap>,
-    pub timeout_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StepRequest {
     pub action: Option<SpaceValue>,
-    pub timeout_ms: i64,
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CloseRequest;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResetResult {
     pub observation: Option<SpaceValue>,
     pub info: Option<MetaMap>,
-    pub episode_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -36,9 +30,6 @@ pub struct StepResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CloseResult;
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RenderFrame {
     pub frame: Vec<u8>,
 }
@@ -46,7 +37,6 @@ pub struct RenderFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RenderRequest {
     pub env_index: Option<usize>,
-    pub timeout_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

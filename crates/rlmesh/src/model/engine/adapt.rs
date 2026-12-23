@@ -9,11 +9,11 @@ use rlmesh_adapters::v1::{
 };
 
 use super::route::{RouteEntry, admit_fresh_lanes};
-use crate::binding::spaces::{SpaceKind, SpaceValue};
 use crate::model::handler::PredictFrames;
 use crate::model::predict_fn::RouteConfig;
 use crate::model::types::{EpisodeInfo, ModelObservation};
 use crate::{Error, Result};
+use rlmesh_spaces::{SpaceKind, SpaceValue};
 
 fn obs_keys(config: &RouteConfig) -> BTreeSet<String> {
     let referenced = config.adapter.referenced_obs_keys();

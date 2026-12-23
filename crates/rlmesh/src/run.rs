@@ -15,7 +15,8 @@ mod wall;
 
 pub use bind::Binding;
 pub(crate) use cadence::default_cadence;
-pub use cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
+pub use cadence::{CadenceDecl, Replan};
+pub(crate) use cadence::{EnvChunk, replan_cadence};
 pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
 pub use options::{BindOptions, RunOptions, max_episode_from_secs, resolve_execution_horizon};
@@ -121,7 +122,8 @@ pub fn bind<'a>(
     Binding::create(model.into(), env.into(), options)
 }
 
-pub(crate) fn run_prepared(
+#[doc(hidden)]
+pub fn run_prepared(
     model: crate::binding::model::PreparedModel,
     env: EnvTarget<'_>,
     options: RunOptions<'_>,
@@ -135,7 +137,8 @@ pub(crate) fn run_prepared(
     ))
 }
 
-pub(crate) fn bind_prepared<'a>(
+#[doc(hidden)]
+pub fn bind_prepared<'a>(
     model: crate::binding::model::PreparedModel,
     env: EnvTarget<'a>,
     options: BindOptions<'a>,
@@ -143,9 +146,8 @@ pub(crate) fn bind_prepared<'a>(
     Binding::create(ModelTarget(ModelKind::Prepared(model)), env, options)
 }
 
-pub(crate) fn adapted_env(
-    adapter: Box<dyn crate::binding::model::EnvAdapter>,
-) -> EnvTarget<'static> {
+#[doc(hidden)]
+pub fn adapted_env(adapter: Box<dyn crate::binding::model::EnvAdapter>) -> EnvTarget<'static> {
     EnvTarget(targets::EnvKind::Adapted(adapter))
 }
 

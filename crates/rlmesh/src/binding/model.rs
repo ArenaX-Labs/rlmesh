@@ -1,23 +1,19 @@
 use std::sync::Arc;
 
 pub use crate::lockstep::robot_env::Drives;
-pub use crate::model::bind::{Binding, BoundStep};
 pub use crate::model::engine::{AdaptedModelHandler, chunk_length_text, short_chunk_text};
 pub use crate::model::handler::{
     HeldState, HistoryNeeds, ModelHandler, ModelPreprocess, ModelResetOptions, ModelRouteSetup,
     PredictFrames, PreprocessedBatch, ResolveOptions, RouteNeeds,
 };
 pub use crate::model::local::{ConnectedEnv, LockstepEnv};
-pub use crate::model::predict_fn::{
-    Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver, SpecLessGroup,
-};
+pub use crate::model::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver};
 pub use crate::model::random::RandomSampleHandler;
-pub use crate::model::stages::StageTimes;
 pub use crate::model::types::{EpisodeInfo, HistoryFrame, ModelObservation, ModelRouteContext};
-pub use crate::model::worker::{ModelWorker, RunLocalOptions};
 pub use crate::model::{DynPolicy, PolicyDecl};
 
-use crate::{Corners, Error, Kwargs, Model, ModelOptions, Result};
+use crate::model::facade::RunSlot;
+use crate::{Corners, Error, Model, Result};
 
 pub fn model_handler(model: &Model) -> AdaptedModelHandler {
     crate::model::bridge::engine_handler(Arc::clone(model.shared()))
@@ -32,14 +28,7 @@ pub fn corners_from_bits(bits: u32) -> Result<Corners> {
     Ok(Corners::from_bits(bits))
 }
 
-pub fn new_model(
-    policy: Box<dyn DynPolicy>,
-    decl: PolicyDecl,
-    options: ModelOptions,
-    config: Option<Kwargs>,
-) -> Result<Model> {
-    crate::model::construct(policy, decl, options, config)
-}
+pub use crate::model::facade::construct as new_model;
 
 pub fn served_model(address: &str) -> Result<crate::RemoteModel> {
     // The address may carry a key: errors show it without.
@@ -71,37 +60,6 @@ impl CallerJobs {
     }
 }
 
-/// The run borrows the model and never closes it.
-pub async fn run_model_local_async(
-    model: &Model,
-    options: RunLocalOptions,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
-) -> Result<crate::run::runtime::RuntimeReport> {
-    crate::model::run_local(model, options, cancellation, hooks).await
-}
-
-pub fn run_model_local(
-    model: &Model,
-    options: RunLocalOptions,
-) -> Result<crate::run::runtime::RuntimeReport> {
-    if crate::env::server::in_async_context() {
-        return Err(Error::Runtime(
-            "run_model_local() blocks; call run_model_local_async() from async code".to_string(),
-        ));
-    }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| Error::Internal(format!("failed to create tokio runtime: {err}")))?;
-    runtime.block_on(run_model_local_async(
-        model,
-        options,
-        tokio_util::sync::CancellationToken::new(),
-        Arc::new(crate::run::runtime::NoopRuntimeHooks),
-    ))
-}
-
 pub fn serve_model(
     model: &Model,
     address: &str,
@@ -115,27 +73,13 @@ pub struct PreparedModel {
     pub handler: Box<dyn ModelHandler>,
     pub presentation: Option<Box<dyn Presentation>>,
     pub run_gate: Arc<std::sync::atomic::AtomicBool>,
-    pub run_lease: Option<Arc<RunLease>>,
+    pub run_lease: Option<Arc<RunSlot>>,
     pub cadence: crate::run::CadenceDecl,
     pub workflow_edition: Option<String>,
     pub has_chunk: Option<bool>,
 }
 
-pub fn run_prepared(
-    model: PreparedModel,
-    env: crate::EnvTarget<'_>,
-    options: crate::RunOptions<'_>,
-) -> Result<crate::RunResult> {
-    crate::run::run_prepared(model, env, options)
-}
-
-pub fn bind_prepared<'a>(
-    model: PreparedModel,
-    env: crate::EnvTarget<'a>,
-    options: crate::BindOptions<'a>,
-) -> Result<crate::Binding<'a>> {
-    crate::run::bind_prepared(model, env, options)
-}
+pub use crate::run::{adapted_env, bind_prepared, run_prepared};
 
 /// For targets the facade cannot build itself, such as a Python env server.
 pub trait EnvAdapter: Send {
@@ -154,11 +98,6 @@ pub struct AdaptedEnv {
     /// An object in the caller's process: hooks and viewers reach it other than through the run's
     /// events.
     pub local: bool,
-}
-
-/// The core opens and releases it, also with no budget and after a failed connection.
-pub fn adapted_env(adapter: Box<dyn EnvAdapter>) -> crate::EnvTarget<'static> {
-    crate::run::adapted_env(adapter)
 }
 
 pub(crate) struct OwnedTarget {
@@ -193,24 +132,14 @@ impl Drop for OwnedTarget {
     }
 }
 
-pub fn with_caller_poll<R>(poll: Arc<dyn Fn() + Send + Sync>, call: impl FnOnce() -> R) -> R {
-    crate::drive::with_caller_poll(poll, call)
-}
+pub use crate::drive::with_caller_poll;
 
 pub use crate::run::RunFrame;
 
-pub fn adapter_value(value: &crate::Value) -> Result<rlmesh_adapters::v1::Value> {
-    crate::model::bridge::to_adapter(value)
-}
+pub use crate::model::bridge::{from_adapter as facade_value, to_adapter as adapter_value};
 
-pub fn facade_value(value: rlmesh_adapters::v1::Value) -> Result<crate::Value> {
-    crate::model::bridge::from_adapter(value)
-}
-
-pub use crate::model::facade::RunSlot as RunLease;
-
-pub fn claim_run(gate: Arc<std::sync::atomic::AtomicBool>) -> Result<Arc<RunLease>> {
-    RunLease::claim(gate).map(Arc::new)
+pub fn claim_run(gate: Arc<std::sync::atomic::AtomicBool>) -> Result<Arc<RunSlot>> {
+    RunSlot::claim(gate).map(Arc::new)
 }
 
 pub(crate) fn caller_port(port: crate::drive::CallerPort) -> CallerJobs {

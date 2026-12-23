@@ -26,7 +26,7 @@ impl RemoteEnv {
     ) -> Result<(Value, InfoDict)> {
         refuse_in_async_context("RemoteEnv::reset")?;
         let subscriptions = self.admit(cancel.as_ref())?;
-        block_on_library(self.reset_in(seed, options, Some(subscriptions)))
+        block_on_library(self.reset_in(seed, options, subscriptions))
     }
 
     #[allow(clippy::type_complexity)]
@@ -37,7 +37,7 @@ impl RemoteEnv {
     ) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;
         let subscriptions = self.admit(cancel.as_ref())?;
-        block_on_library(self.step_in(action, Some(subscriptions)))
+        block_on_library(self.step_in(action, subscriptions))
     }
 
     /// Dial and handshake. Invalid options are the ValueError class, a dial
@@ -82,8 +82,7 @@ impl RemoteEnv {
         seed: Option<i64>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
-        refuse_in_async_context("RemoteEnv::reset")?;
-        block_on_library(self.reset_in(seed, options, None))
+        self.reset_cancel(seed, options, None)
     }
 
     /// The async twin of [`reset`](Self::reset).
@@ -92,19 +91,16 @@ impl RemoteEnv {
         seed: Option<i64>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
-        in_library(self.reset_in(seed, options, None)).await
+        let subscriptions = self.admit(None)?;
+        in_library(self.reset_in(seed, options, subscriptions)).await
     }
 
     async fn reset_in(
         &mut self,
         seed: Option<i64>,
         options: Option<&InfoDict>,
-        subscriptions: Option<Vec<crate::ext::CancelSubscription>>,
+        subscriptions: Vec<crate::ext::CancelSubscription>,
     ) -> Result<(Value, InfoDict)> {
-        let subscriptions = match subscriptions {
-            Some(s) => s,
-            None => self.admit(None)?,
-        };
         let options = options.cloned();
         self.io_subscribed(subscriptions, move |core| {
             Box::pin(async move {
@@ -127,8 +123,7 @@ impl RemoteEnv {
     /// connection was lost), until the next `reset` that succeeds.
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
-        refuse_in_async_context("RemoteEnv::step")?;
-        block_on_library(self.step_in(action, None))
+        self.step_cancel(action, None)
     }
 
     /// The async twin of [`step`](Self::step).
@@ -137,19 +132,16 @@ impl RemoteEnv {
         &mut self,
         action: Value,
     ) -> Result<(Value, f64, bool, bool, InfoDict)> {
-        in_library(self.step_in(action, None)).await
+        let subscriptions = self.admit(None)?;
+        in_library(self.step_in(action, subscriptions)).await
     }
 
     #[allow(clippy::type_complexity)]
     async fn step_in(
         &mut self,
         action: Value,
-        subscriptions: Option<Vec<crate::ext::CancelSubscription>>,
+        subscriptions: Vec<crate::ext::CancelSubscription>,
     ) -> Result<(Value, f64, bool, bool, InfoDict)> {
-        let subscriptions = match subscriptions {
-            Some(s) => s,
-            None => self.admit(None)?,
-        };
         let stepped = self
             .io_subscribed(subscriptions, move |core| {
                 Box::pin(async move {

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::types::{EpisodeInfo, ModelObservation};
+use crate::Result;
 use crate::lockstep::robot_env::Drives;
-use crate::{Result, binding::spaces};
+use rlmesh_spaces as spaces;
 
 /// Runs without the predict lock, so it synchronises its own state. An env's adapter is resolved
 /// before its first predict, and never again while one is in flight.

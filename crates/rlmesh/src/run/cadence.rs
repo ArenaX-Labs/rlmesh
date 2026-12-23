@@ -3,7 +3,7 @@
 use super::options::{check_horizon, resolve_execution_horizon};
 use crate::Result;
 use crate::clock::{Span, Stepped};
-use crate::model::ModelHandler;
+use crate::model::handler::ModelHandler;
 
 /// Values are as given, so a bad one is refused by name when a run or bind follows the model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

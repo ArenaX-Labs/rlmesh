@@ -171,28 +171,6 @@ fn seeds_on_a_vector_env_that_resets_its_own_lanes_are_refused_before_execution(
 }
 
 #[tokio::test]
-async fn a_base_seed_derives_the_same_reset_seeds_in_every_process() {
-    use crate::model::random::RandomSampleHandler;
-    use crate::model::worker::{ModelWorker, RunLocalOptions};
-
-    let env = Steps::new();
-    let resets = Arc::clone(&env.resets);
-    let server = crate::EnvServer::new(env, quick()).unwrap();
-    server.start().unwrap();
-    let options = RunLocalOptions::parse(server.address())
-        .unwrap()
-        .for_episodes(2)
-        .base_seed(4242);
-    ModelWorker::new(RandomSampleHandler::default())
-        .run_local_async(options)
-        .await
-        .unwrap();
-    server.shutdown_async().await.unwrap();
-    let seeds: Vec<Option<i64>> = resets.lock().unwrap().iter().map(|reset| reset.0).collect();
-    assert_eq!(seeds, [Some(3_549_056_084), Some(3_732_510_325)]);
-}
-
-#[tokio::test]
 async fn a_v2_handle_connects_and_drops_inside_a_current_thread_runtime() {
     let server = crate::EnvServer::new(Steps::new(), quick()).unwrap();
     server.start().unwrap();

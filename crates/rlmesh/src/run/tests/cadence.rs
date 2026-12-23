@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::binding::model::ModelObservation;
-use crate::binding::{CadenceDecl, Replan, replan_cadence};
+use crate::run::{CadenceDecl, Replan, replan_cadence};
 
 struct Server {
     reports: Option<u32>,
@@ -10,7 +10,7 @@ struct Server {
 }
 
 #[async_trait::async_trait]
-impl crate::model::ModelHandler for Server {
+impl crate::model::handler::ModelHandler for Server {
     async fn predict(&mut self, _: ModelObservation) -> Result<Vec<rlmesh_spaces::SpaceValue>> {
         unreachable!("only asked for its cadence")
     }
@@ -158,12 +158,12 @@ fn the_caller_names_the_cadence_else_the_model_its_server_first_then_its_declara
         });
         let handler = server
             .as_mut()
-            .map(|server| server as &mut dyn crate::model::ModelHandler);
+            .map(|server| server as &mut dyn crate::model::handler::ModelHandler);
         let got = crate::drive::block_on_library(replan_cadence(
             replan,
             declared,
             handler,
-            crate::binding::EnvChunk::Known(1),
+            crate::run::EnvChunk::Known(1),
         ))
         .map(|got| got.expect("a known env decides the cadence"));
         match (got, expected) {
@@ -185,7 +185,7 @@ fn the_caller_names_the_cadence_else_the_model_its_server_first_then_its_declara
 
 #[test]
 fn a_model_that_declares_no_cadence_leaves_it_to_the_env_chunk() {
-    use crate::binding::EnvChunk;
+    use crate::run::EnvChunk;
     let decide = |declared, env| {
         crate::drive::block_on_library(replan_cadence(Replan::Model, declared, None, env)).unwrap()
     };

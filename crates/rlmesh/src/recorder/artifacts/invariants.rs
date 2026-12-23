@@ -1,4 +1,4 @@
-use rlmesh_spaces::{DType, SpaceKind, SpaceSpec, SpaceValue, Tensor};
+use rlmesh_spaces::{SpaceKind, SpaceSpec, SpaceValue, decode_scalars};
 use serde_json::Value;
 
 use super::is_image_space;
@@ -291,7 +291,11 @@ fn slow_predict(predict_ms: &mut [f32]) -> Option<EpisodeFlag> {
 fn numeric_leaves(value: &SpaceValue, space: &SpaceSpec, out: &mut Vec<f64>) {
     match (value, space.spec.as_ref()) {
         (SpaceValue::Box(_), _) if is_image_space(space) => {}
-        (SpaceValue::Box(tensor), _) => out.extend(tensor_values(tensor)),
+        (SpaceValue::Box(tensor), _) => {
+            let numbers = decode_scalars(&tensor.to_contiguous_bytes(), tensor.dtype());
+            let numbers = numbers.into_iter().flatten();
+            out.extend(numbers.map(|number| number.to_f64(tensor.dtype())));
+        }
         (SpaceValue::Discrete(value), _) => out.push(*value as f64),
         (SpaceValue::MultiBinary(values), _) => out.extend(values.iter().map(|&b| f64::from(b))),
         (SpaceValue::MultiDiscrete(values), _) => out.extend(values.iter().map(|&v| v as f64)),
@@ -311,35 +315,11 @@ fn numeric_leaves(value: &SpaceValue, space: &SpaceSpec, out: &mut Vec<f64>) {
     }
 }
 
-fn tensor_values(tensor: &Tensor) -> Vec<f64> {
-    fn chunks<const N: usize>(data: &[u8], decode: impl Fn([u8; N]) -> f64) -> Vec<f64> {
-        data.as_chunks::<N>()
-            .0
-            .iter()
-            .map(|chunk| decode(*chunk))
-            .collect()
-    }
-    let data = tensor.to_contiguous_bytes();
-    match tensor.dtype() {
-        DType::Float32 => chunks::<4>(&data, |b| f64::from(f32::from_le_bytes(b))),
-        DType::Float64 => chunks::<8>(&data, f64::from_le_bytes),
-        DType::Float16 => chunks::<2>(&data, |b| half::f16::from_le_bytes(b).to_f64()),
-        DType::Int8 => data.iter().map(|&b| f64::from(b as i8)).collect(),
-        DType::Int16 => chunks::<2>(&data, |b| f64::from(i16::from_le_bytes(b))),
-        DType::Int32 => chunks::<4>(&data, |b| f64::from(i32::from_le_bytes(b))),
-        DType::Int64 => chunks::<8>(&data, |b| i64::from_le_bytes(b) as f64),
-        DType::Uint8 | DType::Bool => data.iter().map(|&b| f64::from(b)).collect(),
-        DType::Uint16 => chunks::<2>(&data, |b| f64::from(u16::from_le_bytes(b))),
-        DType::Uint32 => chunks::<4>(&data, |b| f64::from(u32::from_le_bytes(b))),
-        DType::Uint64 => chunks::<8>(&data, |b| u64::from_le_bytes(b) as f64),
-        DType::Unspecified => Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rlmesh_spaces::spaces::BoxSpaceBuilder;
+    use rlmesh_spaces::{DType, Tensor};
     use serde_json::json;
 
     fn action_space(dims: usize) -> SpaceSpec {

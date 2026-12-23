@@ -60,7 +60,7 @@ pub(crate) enum Driven<'m> {
 }
 
 type MakeHandler =
-    Box<dyn FnOnce(Arc<LibraryContext>) -> Box<dyn crate::model::ModelHandler> + Send>;
+    Box<dyn FnOnce(Arc<LibraryContext>) -> Box<dyn crate::model::handler::ModelHandler> + Send>;
 
 pub(crate) async fn run_model(
     model: Driven<'_>,
@@ -218,11 +218,12 @@ pub(crate) async fn run_route(
     let watch = CancelWatch::start(cancel.into_iter().collect(), driver.clone())?;
     // One handler for a served model, so its describe and its routes share one connection.
     let mut served = served_handler(&model, trust_entrypoints, instruction.as_deref())?;
-    let reporter: Option<&mut dyn crate::model::ModelHandler> = match (&mut model, &mut served) {
-        (_, Some(served)) => Some(served),
-        (Driven::Prepared(model), None) => Some(&mut *model.handler),
-        _ => None,
-    };
+    let reporter: Option<&mut dyn crate::model::handler::ModelHandler> =
+        match (&mut model, &mut served) {
+            (_, Some(served)) => Some(served),
+            (Driven::Prepared(model), None) => Some(&mut *model.handler),
+            _ => None,
+        };
     let derived = crate::run::runtime::ModelClock::derive(stepped, declared, has_chunk, reporter);
     let decided = async {
         tokio::select! {

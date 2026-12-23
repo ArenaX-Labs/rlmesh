@@ -249,30 +249,12 @@ pub(crate) fn mint_id() -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::env::error::{EnvError, EnvErrorCode};
     use crate::*;
 
     pub(crate) const ENV_ADDRESS: &str = ":0/env";
 
     pub(crate) fn env_serve_options() -> ServeOptions {
         ServeOptions::default()
-    }
-
-    #[test]
-    fn facade_error_mapping_hides_core_error_types() {
-        let err = Error::Environment(EnvironmentError::from_wire(EnvError::new(
-            EnvErrorCode::InvalidAction,
-            "bad action",
-        )));
-        assert_eq!(
-            err,
-            Error::Environment(EnvironmentError {
-                code: ErrorCode::InvalidAction,
-                message: "bad action".to_string(),
-                is_recoverable: true,
-                class: None,
-            })
-        );
     }
 
     #[test]

@@ -87,7 +87,6 @@ impl Env for SleepyEnv {
         Ok(request::ResetResult {
             observation: Some(Self::obs()),
             info: None,
-            episode_id: None,
         })
     }
 
@@ -138,11 +137,8 @@ impl Env for SleepyEnv {
         Ok(RenderResult::default())
     }
 
-    async fn close(
-        &mut self,
-        _req: CloseRequest,
-    ) -> std::result::Result<request::CloseResult, EnvRuntimeError> {
-        Ok(request::CloseResult)
+    async fn close(&mut self) -> std::result::Result<(), EnvRuntimeError> {
+        Ok(())
     }
 }
 
@@ -246,7 +242,6 @@ async fn a_lanes_plan_runs_on_its_thread_in_order_with_its_steps() {
             0,
             request::StepRequest {
                 action: Some(SleepyEnv::obs()),
-                timeout_ms: 0,
             },
             true,
         )

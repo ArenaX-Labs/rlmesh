@@ -51,29 +51,22 @@ env = Env()
             let err = env
                 .step_single(SingleStepRequest {
                     action: Some(action.clone()),
-                    timeout_ms: 0,
                 })
                 .await
                 .unwrap_err();
-            assert_eq!(err.code, EnvErrorCode::InvalidAction);
-            assert!(err.is_recoverable);
-            assert_eq!(err.message, text);
+            assert!(matches!(err, EnvRuntimeError::InvalidValue(ref message) if message == text));
             let err = env
                 .step_vector(EnvStepRequest {
                     actions: vec![action],
-                    ..Default::default()
                 })
                 .await
                 .unwrap_err();
             assert!(matches!(err, EnvRuntimeError::InvalidValue(ref message) if message == text));
         }
         assert!(
-            env.step_single(SingleStepRequest {
-                action: None,
-                timeout_ms: 0,
-            })
-            .await
-            .is_ok()
+            env.step_single(SingleStepRequest { action: None })
+                .await
+                .is_ok()
         );
     }
 }

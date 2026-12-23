@@ -7,10 +7,10 @@ use super::route::{
     HeldCells, HeldTotals, RouteEntry, Routes, SpecLessHorizons, check_history_budget,
     lane_window_bytes,
 };
-use crate::binding::spaces::EnvContract;
 use crate::model::handler::{HistoryNeeds, ModelRouteSetup, ResolveOptions, RouteNeeds};
 use crate::model::predict_fn::{PredictFn, RouteResolver};
 use crate::{Error, Result};
+use rlmesh_spaces::EnvContract;
 
 fn check_horizon_doors(
     execution_horizon: u32,

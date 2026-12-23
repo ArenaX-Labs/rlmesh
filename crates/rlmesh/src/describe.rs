@@ -113,9 +113,9 @@ impl<'a> Describable<'a> {
     /// The env factory type form: each build default-constructs a fresh
     /// factory.
     pub fn env_factory<F: EnvFactory + Default + 'a>() -> Describable<'a> {
-        Describable(Target::Factory(Box::new(TypeForm::<F>(
-            std::marker::PhantomData,
-        ))))
+        Describable(Target::Factory(Form::<F, _>::boxed(|branch, native| {
+            build_spec(&mut F::default(), branch, native)
+        })))
     }
 }
 
@@ -147,7 +147,9 @@ impl Describable<'static> {
 
 impl<'a, F: EnvFactory> From<&'a mut F> for Describable<'a> {
     fn from(factory: &'a mut F) -> Describable<'a> {
-        Describable(Target::Factory(Box::new(InstanceForm(factory))))
+        Describable(Target::Factory(Form::<F, _>::boxed(
+            move |branch, native| build_spec(factory, branch, native),
+        )))
     }
 }
 
@@ -162,8 +164,22 @@ trait FactoryForm {
     fn env_spec(&mut self, branch: &Kwargs, native: bool) -> BuiltSpec;
 }
 
-struct TypeForm<F>(std::marker::PhantomData<fn() -> F>);
-struct InstanceForm<'a, F>(&'a mut F);
+struct Form<F, B> {
+    build: B,
+    factory: std::marker::PhantomData<fn() -> F>,
+}
+
+impl<F, B> Form<F, B> {
+    fn boxed(build: B) -> Box<Self>
+    where
+        B: FnMut(&Kwargs, bool) -> BuiltSpec,
+    {
+        Box::new(Self {
+            build,
+            factory: std::marker::PhantomData,
+        })
+    }
+}
 
 fn tags_json<F: EnvFactory>() -> Option<Json> {
     F::tags().map(|tags| serde_json::to_value(tags).unwrap_or(Json::Null))
@@ -198,20 +214,6 @@ fn space_json(space: &crate::spaces::Space) -> Result<Json> {
     space_spec_to_json(space.spec().wire()).map_err(|err| Error::invalid_argument(err.to_string()))
 }
 
-fn made_spec(made: &MadeEnv) -> Result<Json> {
-    match made {
-        MadeEnv::Env(env) => Ok(json!({
-            "observation_space": space_json(&env.observation_space())?,
-            "action_space": space_json(&env.action_space())?,
-        })),
-        MadeEnv::Vector(env) => Ok(json!({
-            "observation_space": space_json(&env.single_observation_space())?,
-            "action_space": space_json(&env.single_action_space())?,
-            "num_envs": env.num_envs(),
-        })),
-    }
-}
-
 fn served_spec(served: &ServedRead<'_>) -> Result<Json> {
     match served {
         ServedRead::Env(env) => Ok(json!({
@@ -242,9 +244,27 @@ fn served_mode(vector: Option<&dyn crate::VectorEnv>) -> Option<rlmesh_spaces::A
         _ => Some(rlmesh_spaces::AutoresetMode::Disabled),
     }
 }
+
+impl BuiltSpec {
+    fn read(env: &ServedRead<'_>, native: bool) -> BuiltSpec {
+        let id = || match env {
+            ServedRead::Env(env) => env.id(),
+            ServedRead::Vector(env) => env.id(),
+        };
+        BuiltSpec {
+            spec: served_spec(env).unwrap_or_else(|err| badge(&err)),
+            id: native_id(native.then(id).flatten()),
+            served_mode: served_mode(match env {
+                ServedRead::Env(_) => None,
+                ServedRead::Vector(env) => Some(*env),
+            }),
+        }
+    }
+}
+
 fn native_id(id: Option<String>) -> String {
     id.filter(|id| !id.is_empty())
-        .unwrap_or_else(|| "UnknownEnv-v1".into())
+        .unwrap_or_else(|| crate::env::sync_wire::UNKNOWN_ENV_ID.into())
 }
 
 fn build_spec<F: EnvFactory>(factory: &mut F, branch: &Kwargs, native: bool) -> BuiltSpec {
@@ -259,31 +279,21 @@ fn build_spec<F: EnvFactory>(factory: &mut F, branch: &Kwargs, native: bool) -> 
             };
         }
     };
-    let id = native_id(if native {
-        match &made {
-            MadeEnv::Env(e) => e.id(),
-            MadeEnv::Vector(e) => e.id(),
-        }
-    } else {
-        None
-    });
-    let spec = made_spec(&made).unwrap_or_else(|err| badge(&err));
-    let served_mode = served_mode(match &made {
-        MadeEnv::Env(_) => None,
-        MadeEnv::Vector(env) => Some(env.as_ref()),
-    });
+    let built = BuiltSpec::read(
+        &match &made {
+            MadeEnv::Env(env) => ServedRead::Env(env.as_ref()),
+            MadeEnv::Vector(env) => ServedRead::Vector(env.as_ref()),
+        },
+        native,
+    );
     let _ = match &mut made {
         MadeEnv::Env(env) => env.close(),
         MadeEnv::Vector(env) => env.close(),
     };
-    BuiltSpec {
-        spec,
-        id,
-        served_mode,
-    }
+    built
 }
 
-impl<F: EnvFactory + Default> FactoryForm for TypeForm<F> {
+impl<F: EnvFactory, B: FnMut(&Kwargs, bool) -> BuiltSpec> FactoryForm for Form<F, B> {
     fn type_name(&self) -> &'static str {
         std::any::type_name::<F>()
     }
@@ -306,34 +316,7 @@ impl<F: EnvFactory + Default> FactoryForm for TypeForm<F> {
         F::edition()
     }
     fn env_spec(&mut self, branch: &Kwargs, native: bool) -> BuiltSpec {
-        build_spec(&mut F::default(), branch, native)
-    }
-}
-
-impl<F: EnvFactory> FactoryForm for InstanceForm<'_, F> {
-    fn type_name(&self) -> &'static str {
-        std::any::type_name::<F>()
-    }
-    fn tags(&self) -> Option<Json> {
-        tags_json::<F>()
-    }
-    fn tag_params(&self) -> Vec<TagParam> {
-        F::tag_params()
-    }
-    fn branch_table(&self) -> Result<Vec<Kwargs>> {
-        branch_table::<F>()
-    }
-    fn tags_for(&self, branch: &Kwargs) -> Json {
-        branch_tags_json::<F>(branch)
-    }
-    fn catalog(&self) -> Option<Result<Json>> {
-        catalog_json::<F>()
-    }
-    fn edition(&self) -> Option<String> {
-        F::edition()
-    }
-    fn env_spec(&mut self, branch: &Kwargs, native: bool) -> BuiltSpec {
-        build_spec(self.0, branch, native)
+        (self.build)(branch, native)
     }
 }
 
@@ -447,21 +430,7 @@ fn factory_pieces(
         .collect::<Result<Vec<_>>>()?;
     let env_tags = form.tags().unwrap_or(Json::Null);
     let built = match &served {
-        Some(served) => BuiltSpec {
-            spec: served_spec(served).unwrap_or_else(|err| badge(&err)),
-            id: native_id(if host.language != "rust" {
-                match served {
-                    ServedRead::Env(e) => e.id(),
-                    ServedRead::Vector(e) => e.id(),
-                }
-            } else {
-                None
-            }),
-            served_mode: served_mode(match served {
-                ServedRead::Env(_) => None,
-                ServedRead::Vector(env) => Some(*env),
-            }),
-        },
+        Some(served) => BuiltSpec::read(served, host.language != "rust"),
         None => form.env_spec(&Kwargs::new(), host.language != "rust"),
     };
     let qualname = if host.language == "rust" {
@@ -570,22 +539,14 @@ pub(crate) fn envelope(
 
 /// `obj`'s metadata envelope.
 pub fn describe<'a>(obj: impl Into<Describable<'a>>, options: DescribeOptions) -> Result<Metadata> {
-    metadata(obj.into(), options, &Host::rust())
-}
-
-pub(crate) fn metadata(
-    obj: Describable<'_>,
-    options: DescribeOptions,
-    host: &Host,
-) -> Result<Metadata> {
     let text = envelope(
-        obj,
+        obj.into(),
         DescribeJsonOptions {
             kind: options.kind,
             generated_at: options.generated_at,
             ..Default::default()
         },
-        host,
+        &Host::rust(),
     )?;
     let json: Json = serde_json::from_str(&text)
         .map_err(|err| Error::Internal(format!("describe envelope is not JSON: {err}")))?;

@@ -13,8 +13,8 @@ use super::handler::{
 use super::predict_fn::{PredictFn, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::Result;
-use crate::binding::spaces::SpaceValue;
 use crate::lockstep::robot_env::Drives;
+use rlmesh_spaces::SpaceValue;
 
 mod adapt;
 mod corners;
