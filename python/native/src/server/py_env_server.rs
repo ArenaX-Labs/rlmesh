@@ -167,9 +167,15 @@ impl PyEnvServer {
         *state = ServerState::Stopped;
         drop(state);
 
-        // What the poll raised while the server drained.
-        crate::client::check_signals()?;
-        result.map_err(serve_failed)
+        let result = result.map_err(serve_failed);
+        // What the poll or the env raised while the server drained.
+        crate::client::check_signals().inspect_err(|raised| {
+            let failed = result.as_ref().err().map(|failed| failed.clone_ref(py));
+            if failed.is_some() && raised.cause(py).is_none() {
+                raised.set_cause(py, failed);
+            }
+        })?;
+        result
     }
 
     /// Serve on a background thread.
@@ -485,7 +491,7 @@ fn run_marked(
         if env.dispatch_background(tx) {
             std::thread::Builder::new()
                 .name("rlmesh-vector-env".to_string())
-                .spawn(move || run_foreground(rx, || {}))
+                .spawn(move || run_foreground(rx, || {}, drop))
                 .map_err(|e| format!("failed to spawn the vector env thread: {e}"))?;
         }
     }
@@ -538,12 +544,15 @@ fn run_marked(
         .name("rlmesh-env-server".to_string())
         .spawn(move || super::py_environment::as_server_callback(id, serve))
         .map_err(|e| format!("failed to spawn server thread: {e}"))?;
-    run_foreground(jobs, || {
-        if let Err(err) = crate::client::check_signals() {
-            crate::client::defer_interrupt(err);
-            signal_shutdown.trigger("sigint");
-        }
-    });
+    let end = |err| {
+        crate::client::defer_interrupt(err);
+        signal_shutdown.trigger("sigint");
+    };
+    run_foreground(
+        jobs,
+        || crate::client::check_signals().unwrap_or_else(end),
+        end,
+    );
     let result = server
         .join()
         .unwrap_or_else(|_| Err("server thread panicked".to_string()));

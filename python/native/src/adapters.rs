@@ -18,6 +18,8 @@ use rlmesh_adapters::v1::{
 };
 use serde::de::DeserializeOwned;
 
+use crate::model::LastPyError;
+
 const MAX_SPEC_BYTES: usize = 4 << 20;
 
 fn de_spec<T: DeserializeOwned>(label: &str, json: &str) -> PyResult<T> {
@@ -229,13 +231,22 @@ fn value_map_to_py<'py>(
     Ok(dict)
 }
 
+fn apply_error(err: &PyErr, last_error: &LastPyError) -> ApplyError {
+    last_error.keep_ending(err);
+    ApplyError::new(crate::types::py_err_shown(err))
+}
+
 pub(crate) struct PyCustomTransform {
     customs: HashMap<String, Py<PyAny>>,
+    last_error: LastPyError,
 }
 
 impl PyCustomTransform {
-    pub(crate) fn new(customs: HashMap<String, Py<PyAny>>) -> Self {
-        Self { customs }
+    pub(crate) fn new(customs: HashMap<String, Py<PyAny>>, last_error: LastPyError) -> Self {
+        Self {
+            customs,
+            last_error,
+        }
     }
 }
 
@@ -257,18 +268,27 @@ impl CustomTransform for PyCustomTransform {
             decode_value(result.bind(py))
         })
         .map(Some)
-        .map_err(|err| ApplyError::new(crate::types::py_err_shown(&err)))
+        .map_err(|err| apply_error(&err, &self.last_error))
     }
 }
 
 pub(crate) struct PyEncodings {
     obs: Option<Py<PyAny>>,
     action: Option<Py<PyAny>>,
+    last_error: LastPyError,
 }
 
 impl PyEncodings {
-    pub(crate) fn new(obs: Option<Py<PyAny>>, action: Option<Py<PyAny>>) -> Self {
-        Self { obs, action }
+    pub(crate) fn new(
+        obs: Option<Py<PyAny>>,
+        action: Option<Py<PyAny>>,
+        last_error: LastPyError,
+    ) -> Self {
+        Self {
+            obs,
+            action,
+            last_error,
+        }
     }
 }
 
@@ -283,7 +303,7 @@ impl EncodingTransform for PyEncodings {
             *payload = decode_value(result.bind(py))?;
             Ok(())
         })
-        .map_err(|err| ApplyError::new(crate::types::py_err_shown(&err)))
+        .map_err(|err| apply_error(&err, &self.last_error))
     }
 
     fn repack_action(&self, action: &mut Value) -> Result<(), ApplyError> {
@@ -296,7 +316,7 @@ impl EncodingTransform for PyEncodings {
             *action = decode_value(result.bind(py))?;
             Ok(())
         })
-        .map_err(|err| ApplyError::new(crate::types::py_err_shown(&err)))
+        .map_err(|err| apply_error(&err, &self.last_error))
     }
 }
 

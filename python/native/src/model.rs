@@ -86,34 +86,69 @@ struct PyPredict {
 }
 
 /// Kept for the one call or binding it belongs to. The lock is never held while an error is made or
-/// dropped: both run Python code, where Python's lock may change hands.
+/// dropped: both run Python code, where Python's lock may change hands. An error that
+/// [ends the program](crate::types::ends_program) goes before others.
 #[derive(Clone, Default)]
-pub(crate) struct LastPyError(Arc<rlmesh::binding::lock::Mutex<Option<PyErr>>>);
+pub(crate) struct LastPyError(Arc<rlmesh::binding::lock::Mutex<Option<Kept>>>);
+
+struct Kept {
+    err: PyErr,
+    ends: bool,
+}
 
 impl LastPyError {
-    fn slot(&self) -> rlmesh::binding::lock::MutexGuard<'_, Option<PyErr>> {
+    fn slot(&self) -> rlmesh::binding::lock::MutexGuard<'_, Option<Kept>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn take(&self) -> Option<PyErr> {
-        self.slot().take()
+        let kept = self.slot().take();
+        kept.map(|kept| kept.err)
+    }
+
+    pub(crate) fn take_ending(&self) -> Option<PyErr> {
+        let kept = self.slot().take_if(|kept| kept.ends);
+        kept.map(|kept| kept.err)
     }
 
     pub(crate) fn keep(&self, err: PyErr) {
-        let _replaced = self.slot().replace(err);
+        self.put(err, |kept, ends| ends || !kept.ends);
     }
 
     pub(crate) fn keep_first(&self, err: PyErr) {
+        self.put(err, |kept, ends| ends && !kept.ends);
+    }
+
+    fn put(&self, err: PyErr, replaces: impl Fn(&Kept, bool) -> bool) {
+        let ends = crate::gate::attach(|py| crate::types::ends_program(py, &err));
+        let mut new = Some(Kept { err, ends });
         let mut slot = self.slot();
-        if slot.is_none() {
-            *slot = Some(err);
+        if slot.as_ref().is_none_or(|kept| replaces(kept, ends)) {
+            std::mem::swap(&mut *slot, &mut new);
+        }
+        drop(slot);
+    }
+
+    /// Keeps `err` if it ends the program: whoever gets it as an error of ours still ends on it.
+    pub(crate) fn keep_ending(&self, err: &PyErr) {
+        let ends = crate::gate::attach(|py| {
+            crate::types::ends_program(py, err).then(|| err.clone_ref(py))
+        });
+        if let Some(err) = ends {
+            self.keep_first(err);
         }
     }
 
-    pub(crate) fn interrupt(&self, py: Python<'_>) -> Option<PyErr> {
+    pub(crate) fn ends_program(&self) -> bool {
+        self.slot().as_ref().is_some_and(|kept| kept.ends)
+    }
+
+    /// The kept error, if it ends the program.
+    pub(crate) fn ending(&self, py: Python<'_>) -> Option<PyErr> {
+        let slot = self.slot();
         // The copy runs no Python code: whoever keeps an error has read it before.
-        let kept = self.slot().as_ref().map(|err| err.clone_ref(py));
-        kept.filter(|err| err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py))
+        let kept = slot.as_ref().filter(|kept| kept.ends);
+        kept.map(|kept| kept.err.clone_ref(py))
     }
 
     pub(crate) fn take_or(&self, error: rlmesh::Error) -> PyErr {

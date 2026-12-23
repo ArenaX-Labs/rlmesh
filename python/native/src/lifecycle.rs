@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use pyo3::exceptions::PyKeyboardInterrupt;
 use pyo3::prelude::*;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods};
@@ -293,7 +292,7 @@ pub fn set_ready_hook(hook: Option<Py<PyAny>>) {
                 };
                 let Err(err) = call() else { return };
                 // The hook is on the serve's main thread, where Python raises a SIGINT: the poll takes it.
-                if err.is_instance_of::<PyKeyboardInterrupt>(py) {
+                if crate::types::ends_program(py, &err) {
                     crate::client::defer_interrupt(err);
                 } else {
                     err.write_unraisable(py, None);

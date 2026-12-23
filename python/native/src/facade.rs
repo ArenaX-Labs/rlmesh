@@ -312,24 +312,27 @@ impl PyFacadeHooks {
     }
 }
 
+impl PyFacadeHooks {
+    /// The run cannot fail where it asks: its next look for signals ends it for an exit.
+    fn answer<T>(&self, asked: PyResult<T>) -> Option<T> {
+        asked.inspect_err(|err| self.error.keep_ending(err)).ok()
+    }
+}
+
 impl RunHooks for PyFacadeHooks {
     fn observes(&self) -> bool {
         crate::gate::attach(|py| {
-            self.relay
-                .bind(py)
-                .call_method0("observes")
-                .and_then(|observes| observes.extract::<bool>())
-                .unwrap_or(true)
+            let observes = self.relay.bind(py).call_method0("observes");
+            let observes = observes.and_then(|observes| observes.extract());
+            self.answer(observes).unwrap_or(true)
         })
     }
 
     fn transforms_actions(&self) -> Option<String> {
         crate::gate::attach(|py| {
-            self.relay
-                .bind(py)
-                .call_method0("transforms_actions")
-                .and_then(|name| name.extract::<Option<String>>())
-                .unwrap_or_else(|_| Some("a hook".into()))
+            let name = self.relay.bind(py).call_method0("transforms_actions");
+            let name = name.and_then(|name| name.extract());
+            self.answer(name).unwrap_or(Some("a hook".into()))
         })
     }
 
@@ -444,7 +447,7 @@ impl rlmesh::binding::model::Presentation for PyFacadeHooks {
         })
     }
     fn interrupted(&self) -> bool {
-        crate::gate::attach(|py| self.error.interrupt(py).is_some())
+        crate::gate::attach(|py| self.error.ending(py).is_some())
     }
     fn views(&self) -> bool {
         let mut views = false;
@@ -498,8 +501,11 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
     }
     fn address(&self) -> Option<String> {
         crate::gate::attach(|py| {
-            let address = self.target.bind(py).getattr("robot_address").ok()?;
-            address.extract::<Option<String>>().ok()?
+            let address = self.target.bind(py).getattr("robot_address");
+            let address = address.and_then(|address| address.extract());
+            address
+                .inspect_err(|err| self.error.keep_ending(err))
+                .ok()?
         })
     }
     fn open(
@@ -525,14 +531,10 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
                 .call_method1(py, "release", (close_env,))
                 .map(drop)
         })
-        // Only a Ctrl-C is kept in the slot, as it outlives a finished run. Else the run's own error
-        // comes first.
+        // Only what ends the program is kept in the slot, as it outlives a finished run. Else the
+        // run's own error comes first.
         .map_err(|err| {
-            crate::gate::attach(|py| {
-                if err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
-                    self.error.keep_first(err.clone_ref(py));
-                }
-            });
+            self.error.keep_ending(&err);
             let shown = rlmesh::Error::Internal(crate::types::py_err_shown(&err));
             rlmesh::binding::AttachedError::attach(shown, err)
         })
@@ -546,6 +548,21 @@ pub(crate) fn signal_poll(
     Arc::new(move || {
         if let Err(err) = crate::client::check_signals() {
             error.keep_first(err);
+            cancel();
+        }
+    })
+}
+
+/// [`signal_poll`] for a run, which also ends for an exit that it could only keep. A binding's
+/// close would be cut off by it.
+pub(crate) fn run_poll(
+    error: LastPyError,
+    cancel: impl Fn() + Clone + Send + Sync + 'static,
+) -> Arc<dyn Fn() + Send + Sync> {
+    let look = signal_poll(error.clone(), cancel.clone());
+    Arc::new(move || {
+        look();
+        if error.ends_program() {
             cancel();
         }
     })

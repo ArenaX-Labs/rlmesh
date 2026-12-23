@@ -157,6 +157,29 @@ def test_a_binding_is_a_context_manager() -> None:
         assert binding.done is True
 
 
+@pytest.mark.parametrize("ends", [SystemExit, KeyboardInterrupt])
+def test_an_exit_while_a_binding_closes_still_lets_go_of_its_env(
+    ends: type[BaseException],
+) -> None:
+    class Ends(rlmesh.RunHooks):
+        def on_episode_end(self, result: rlmesh.EpisodeResult) -> None:
+            raise ends
+
+    model = rlmesh.Model(lambda obs: 0)
+    server = rlmesh.EnvServer(_ForeverEnv(), "127.0.0.1:0")
+    server.start()
+    try:
+        binding = model.bind(server.address, hooks=Ends())
+        binding.reset()
+        binding.step()
+        with pytest.raises(ends):
+            binding.close()
+        with model.bind(server.address) as again:
+            again.reset()
+    finally:
+        server.shutdown()
+
+
 def test_a_closed_binding_rejects_any_further_use() -> None:
     binding = rlmesh.Model(lambda obs: 0).bind(_TinyEnv())
     binding.reset()

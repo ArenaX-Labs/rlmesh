@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from typing import Any, cast
 
+import gymnasium
 import numpy as np
 import pytest
 import rlmesh
@@ -20,6 +21,7 @@ import rlmesh.adapters as adapt
 import rlmesh.numpy
 from live_support import served_model, wait_until
 from rlmesh import parts
+from rlmesh.adapters import resolver
 from rlmesh.parts import Command, Safe
 
 WAIT = 20.0
@@ -402,15 +404,69 @@ def test_ctrl_c_gives_the_robot_back_at_once_and_a_second_ends_the_program(
 def test_a_ctrl_c_while_the_run_reads_the_spec_stays_one(
     arm: Arm, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def pressed(_: object) -> str:
-        signal.raise_signal(signal.SIGINT)
-        return ""
+    presses = iter([signal.SIGINT])
+    read = resolver.spec_text
 
-    monkeypatch.setattr("rlmesh.adapters.resolver.spec_text", pressed)
+    def pressed(spec: Any) -> str:
+        for press in presses:
+            signal.raise_signal(press)
+        return read(spec)
+
+    monkeypatch.setattr(resolver, "spec_text", pressed)
     spec = adapt.ModelSpec({}, adapt.Action(GRIPPER))
     model = rlmesh.numpy.Model(lambda obs: np.array([1.0], np.float32), spec=spec)
     with closing(model), pytest.raises(KeyboardInterrupt):
-        model.run(arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20))
+        clock = rlmesh.Clock.wall(tick_hz=20)
+        model.run(arm.robot.address, clock=clock, duration=10)
+
+
+LONG = 20_000
+
+
+class LongEnv(gymnasium.Env[int, int]):
+    observation_space = action_space = gymnasium.spaces.Discrete(2)
+    steps = 0
+
+    def reset(self, **_: Any) -> tuple[int, dict[str, Any]]:
+        return 0, {}
+
+    def step(self, action: int) -> tuple[int, float, bool, bool, dict[str, Any]]:
+        self.steps += 1
+        return 0, 0.0, self.steps == LONG, False, {}
+
+
+@pytest.mark.parametrize(
+    ("asked", "of"),
+    [
+        ("FacadeHookRelay.observes", "env"),
+        ("FacadeHookRelay.transforms_actions", "env"),
+        ("FacadeHookRelay.observes", "robot"),
+        ("EnvTarget.robot_address", "robot"),
+    ],
+)
+def test_a_ctrl_c_while_the_run_asks_its_hooks_ends_it(
+    arm: Arm, monkeypatch: pytest.MonkeyPatch, asked: str, of: str
+) -> None:
+    # A second one would end the tests' own process.
+    presses = iter([signal.SIGINT])
+
+    def pressed(_: object) -> None:
+        for press in presses:
+            signal.raise_signal(press)
+
+    name = f"rlmesh._models._facade.{asked}"
+    monkeypatch.setattr(name, property(pressed) if "address" in asked else pressed)
+    env = LongEnv()
+    with closing(rlmesh.numpy.Model(lambda obs: 0)) as model:
+        with pytest.raises(KeyboardInterrupt):
+            if of == "env":
+                model.run(env, seeds=[0], hooks=rlmesh.RunHooks())
+            else:
+                arm.robot.arm()
+                clock = rlmesh.Clock.wall(tick_hz=20)
+                model.spec = adapt.ModelSpec({}, adapt.Action(GRIPPER))
+                model.run(arm.robot.address, clock=clock, hooks=Record(), duration=10)
+    assert env.steps < LONG
 
 
 SERVES_DURING_A_RUN = """

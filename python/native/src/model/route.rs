@@ -68,14 +68,8 @@ impl RouteResolver for PyRouteResolver {
         };
         let spec = crate::gate::attach(|py| spec_fn.call0(py)?.extract::<Option<String>>(py));
         let spec = spec.map_err(|err| {
-            let (said, ends) = crate::gate::attach(|py| {
-                let ends = !err.is_instance_of::<pyo3::exceptions::PyException>(py);
-                (err.value(py).to_string(), ends)
-            });
-            if ends {
-                self.last_error.keep_first(err);
-            }
-            RLMeshError::adapter_resolution(said)
+            self.last_error.keep_ending(&err);
+            RLMeshError::adapter_resolution(crate::gate::attach(|py| err.value(py).to_string()))
         })?;
         Ok(match spec {
             Some(spec) => Drives::Spec(Box::new(SpecMetadata::from_json(&spec)?)),
@@ -91,6 +85,7 @@ impl RouteResolver for PyRouteResolver {
         let configure_fn = crate::gate::attach(|py| self.configure_fn.clone_ref(py));
         let contract = env_contract.clone();
         let (envs, route_key) = (self.envs.clone(), route_key.to_string());
+        let kept = self.last_error.clone();
         let observation_space = contract.observation_space.clone();
         let action_space = contract.action_space.clone();
         tokio::task::spawn_blocking(move || {
@@ -137,14 +132,17 @@ impl RouteResolver for PyRouteResolver {
                     adapter,
                     observation_space,
                     action_space,
-                    Box::new(PyCustomTransform::new(customs)),
-                    Box::new(PyEncodings::new(obs_encodings, action_encodings)),
+                    Box::new(PyCustomTransform::new(customs, kept.clone())),
+                    Box::new(PyEncodings::new(obs_encodings, action_encodings, kept)),
                 )))
             })
         })
         .await
         .map_err(|err| RLMeshError::Internal(format!("configure task panicked: {err}")))?
-        .map_err(|err| crate::types::resolve_callback_error(&err))
+        .map_err(|err| {
+            self.last_error.keep_ending(&err);
+            crate::types::resolve_callback_error(&err)
+        })
     }
 }
 

@@ -1,0 +1,293 @@
+"""An exit or a Ctrl-C raised in a user's code reaches the program as itself."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Callable
+from typing import Any, ClassVar
+
+import gymnasium as gym
+import numpy as np
+import pytest
+import rlmesh
+import rlmesh.adapters as adapt
+import rlmesh.numpy
+
+ZERO = np.zeros(1, np.float32)
+TURN = {"q": np.array([0, 0, 0, 1], np.float32)}
+ACTION = adapt.Action(adapt.Actuator(adapt.ACTION_JOINT_POS, dim=1))
+TAGS = adapt.EnvTags(
+    observation={"q": adapt.StateTag(adapt.EEF_ROT, encoding="quat_xyzw")},
+    action=ACTION,
+)
+
+
+class Ends(BaseException):
+    """What a program may define for itself."""
+
+
+class Raises:
+    """Raises ``error`` in the one ``place`` that a test names."""
+
+    place: ClassVar[str] = ""
+    error: ClassVar[BaseException] = Ends()
+
+    @classmethod
+    def at(cls, place: str) -> None:
+        if place == cls.place:
+            raise cls.error
+
+
+class Number:
+    def __init__(self, place: str) -> None:
+        self.place = place
+
+    def __float__(self) -> float:
+        Raises.at(self.place)
+        return 0.0
+
+
+class Env(gym.Env[Any, Any]):
+    observation_space = gym.spaces.Dict({"q": gym.spaces.Box(-1, 1, (4,), np.float32)})
+    action_space = gym.spaces.Box(-1, 1, (1,), np.float32)
+
+    def reset(self, **_: Any) -> tuple[Any, dict[str, Any]]:
+        Raises.at("reset")
+        return TURN, {}
+
+    def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+        Raises.at("step")
+        seen = {"q": [0, 0, 0, Number("an observation")]}
+        return seen, 0.0, True, False, {}
+
+    def close(self) -> None:
+        Raises.at("close")
+
+
+class Model(rlmesh.numpy.Model):
+    def predict(self, observation: Any) -> Any:
+        Raises.at("predict")
+        return [Number("an action")]
+
+    def on_episode_end(self, *_: Any) -> None:
+        Raises.at("on_episode_end")
+
+
+class Chunks(Model):
+    def predict_chunk(self, observation: Any) -> Any:
+        Raises.at("predict_chunk")
+        return [[Number("a chunk")], [0.0]]
+
+
+class Prepares(Model):
+    def preprocess(self, observation: Any, *_: Any) -> Any:
+        Raises.at("preprocess")
+        return observation
+
+
+def _raises_at(place: str, value: Any) -> Any:
+    Raises.at(place)
+    return value
+
+
+def _checked_where() -> str:
+    main = threading.current_thread() is threading.main_thread()
+    return "the first check of an encoding" if main else "its check on a route"
+
+
+class Adapted(Model):
+    spec = adapt.ModelSpec(
+        {
+            "c": adapt.Custom(lambda _: _raises_at("a custom input", ZERO)),
+            "r": adapt.State(
+                adapt.EEF_ROT,
+                encoding=adapt.CustomEncoding(
+                    base="quat_xyzw",
+                    from_base=lambda turn: _raises_at("a custom encoding", turn),
+                ),
+            ),
+        },
+        adapt.Action(
+            adapt.Actuator(adapt.ACTION_JOINT_POS, dim=1),
+        ),
+    )
+
+
+class Checked(Model):
+    spec = adapt.ModelSpec(
+        {
+            "r": adapt.State(
+                adapt.EEF_ROT,
+                encoding=adapt.CustomEncoding(
+                    base="quat_xyzw",
+                    from_base=lambda turn: turn,
+                    to_base=lambda turn: _raises_at(_checked_where(), turn),
+                ),
+            ),
+        },
+        ACTION,
+    )
+
+
+class Asks(Model):
+    spec = rlmesh.NO_ADAPTER
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inner = rlmesh.numpy.Model(
+            lambda _: ZERO,
+            spec=Adapted.spec,
+            on_episode_end=lambda *_: Raises.at("on_episode_end"),
+        )
+
+    def predict(self, observation: Any) -> Any:
+        return self.inner.predict(observation)
+
+
+class Hooks(rlmesh.RunHooks):
+    def on_step(self, event: rlmesh.StepEvent) -> None:
+        Raises.at("a hook")
+
+    def on_run_end(self, result: rlmesh.RunResult) -> None:
+        Raises.at("on_run_end")
+
+
+PLACES: dict[str, type[Model]] = {
+    **dict.fromkeys(
+        ["reset", "step", "close", "an observation", "a hook", "on_run_end"], Model
+    ),
+    **dict.fromkeys(["predict", "an action", "on_episode_end"], Model),
+    **dict.fromkeys(["predict_chunk", "a chunk"], Chunks),
+    "preprocess": Prepares,
+    **dict.fromkeys(["a custom input", "a custom encoding"], Adapted),
+    **dict.fromkeys(
+        ["the first check of an encoding", "its check on a route"], Checked
+    ),
+}
+
+
+def _env(model: type[Model]) -> Any:
+    return adapt.tag(Env(), TAGS) if hasattr(model, "spec") and model.spec else Env()
+
+
+def _run(model: type[Model], env: Any) -> None:
+    clock = rlmesh.Clock.stepped(replan_every=2 if model is Chunks else 1)
+    model().run(env, episodes=1, clock=clock, hooks=Hooks(), close_env=True)
+
+
+def _bind(model: type[Model], env: Any) -> None:
+    every = 2 if model is Chunks else 1
+    with model().bind(env, replan_every=every, hooks=Hooks(), close_env=True) as bound:
+        bound.reset()
+        bound.step()
+
+
+@pytest.mark.filterwarnings("ignore:the results are kept")
+@pytest.mark.parametrize("drive", [_run, _bind])
+@pytest.mark.parametrize(
+    "error", [SystemExit(7), KeyboardInterrupt(), Ends()], ids=repr
+)
+@pytest.mark.parametrize("place", PLACES)
+def test_what_ends_the_program_comes_out_as_itself(
+    place: str,
+    error: BaseException,
+    drive: Callable[[type[Model], Any], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = PLACES[place]
+    env = _env(model)
+    monkeypatch.setattr(Raises, "place", place)
+    monkeypatch.setattr(Raises, "error", error)
+    with pytest.raises(type(error)) as raised:
+        drive(model, env)
+    assert raised.value is error or raised.value.__cause__ is error
+
+
+@pytest.mark.filterwarnings("ignore:the results are kept")
+@pytest.mark.parametrize("place", ["step", "predict", "on_episode_end", "close"])
+def test_run_routes_raises_an_exit_and_does_not_return_it(
+    place: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Raises, "place", place)
+    monkeypatch.setattr(Raises, "error", SystemExit(7))
+    with pytest.raises(SystemExit) as raised:
+        Model().run_routes([Env()], episodes=1, close_env=True)
+    assert raised.value.code == 7
+
+
+@pytest.mark.parametrize("place", ["a custom input", "on_episode_end"])
+def test_an_exit_in_an_inner_model_ends_the_outer_ones_run(
+    place: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Raises, "place", place)
+    monkeypatch.setattr(Raises, "error", SystemExit(7))
+    with pytest.raises(SystemExit):
+        Asks().run(adapt.tag(Env(), TAGS), episodes=1)
+
+
+# A foreground serve takes a SIGTERM itself and never calls the program's handler.
+PROGRAM = """
+import signal, sys, threading
+import gymnasium as gym, rlmesh, rlmesh.numpy
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(5))
+how = sys.argv[1]
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(2)
+    def reset(self, **_):
+        return 0, {}
+    def step(self, action):
+        if how == "an env's serve":
+            sys.exit(5)
+        if how == "a run":
+            signal.raise_signal(signal.SIGTERM)
+        return 0, 0.0, False, False, {}
+
+served = threading.Event()
+rlmesh._rlmesh.set_ready_hook(lambda ready: (address.append(ready["address"]), served.set()))
+address = []
+
+def drive(run):
+    def quietly():
+        served.wait()
+        try:
+            host, _, key = address[0].partition("#")
+            run(f"{host}/{key.rpartition('/')[2] or 'env'}" if key else host)
+        except Exception:
+            pass
+    threading.Thread(target=quietly, daemon=True).start()
+
+model = rlmesh.numpy.Model(lambda _: 0)
+if how == "a run":
+    model.run(Env(), max_episode_steps=1000)
+elif how == "an env's serve":
+    drive(lambda env: model.run(env, max_episode_steps=1000))
+    rlmesh.EnvServer(Env(), ":0/env").serve()
+else:
+    drive(lambda model: rlmesh.numpy.Model(model).run(Env(), max_episode_steps=1000))
+    def predict(_):
+        if how == "a model's serve that ends":
+            signal.raise_signal(signal.SIGTERM)
+            # The serve has heard of it by then, and waits only for this call.
+            threading.Event().wait(0.5)
+        sys.exit(5)
+    rlmesh.numpy.Model(predict).serve("127.0.0.1:0", name="model")
+print("goes on")
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+@pytest.mark.parametrize(
+    "how", ["a run", "an env's serve", "a model's serve", "a model's serve that ends"]
+)
+def test_an_exit_in_a_users_code_ends_the_program_with_its_code(
+    how: str,
+) -> None:
+    ended = subprocess.run(
+        [sys.executable, "-c", PROGRAM, how], capture_output=True, text=True, timeout=60
+    )
+    assert (ended.returncode, ended.stdout) == (5, ""), ended.stderr

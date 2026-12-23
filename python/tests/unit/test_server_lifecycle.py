@@ -241,8 +241,9 @@ def test_a_second_ctrl_c_interrupts_an_env_call_that_never_returns(
         "started = time.monotonic()\n"
         "try:\n"
         "    server.serve()\n"
-        "except (KeyboardInterrupt, RuntimeError) as exc:\n"
-        '    print(f"RETURNED {time.monotonic() - started:.1f} {exc!r}", flush=True)\n',
+        "except KeyboardInterrupt as exc:\n"
+        "    took = time.monotonic() - started\n"
+        '    print(f"RETURNED {took:.1f} {exc.__cause__!r}", flush=True)\n',
     )
 
     assert result.returncode == 0, result.stderr

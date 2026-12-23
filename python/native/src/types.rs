@@ -245,9 +245,15 @@ pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
     })
 }
 
+/// Whether `err` is meant for the program, not for its caller: a `SystemExit`, a Ctrl-C or another
+/// `BaseException` that is no `Exception`. It never becomes an error of ours.
+pub(crate) fn ends_program(py: Python<'_>, err: &PyErr) -> bool {
+    !err.is_instance_of::<pyo3::exceptions::PyException>(py)
+}
+
 /// `raised`, unless it is a refused resolve that `error` says more about.
 pub(crate) fn said_more(py: Python<'_>, raised: PyErr, error: Error) -> PyErr {
-    if !raised.is_instance_of::<pyo3::exceptions::PyException>(py) {
+    if ends_program(py, &raised) {
         return raised;
     }
     let text = raw_exception_text(raised.value(py));

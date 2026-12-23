@@ -161,7 +161,7 @@ impl Outgoing {
     }
 
     fn told<T>(&self, py: Python<'_>, encoded: PyResult<T>) -> PyResult<T> {
-        let encoded = encoded.map_err(|err| self.misfit(&err))?;
+        let encoded = encoded.map_err(|err| self.misfit(py, err))?;
         for note in self.edge.take_notes() {
             let text = format!("env {:?}: {note}", self.env);
             crate::gate::detach(py, || {
@@ -172,8 +172,11 @@ impl Outgoing {
         Ok(encoded)
     }
 
-    fn misfit(&self, err: &PyErr) -> PyErr {
-        let detail = crate::types::py_err_text(err);
+    fn misfit(&self, py: Python<'_>, err: PyErr) -> PyErr {
+        if crate::types::ends_program(py, &err) {
+            return err;
+        }
+        let detail = crate::types::py_err_text(&err);
         let detail = detail
             .strip_prefix("invalid box value: ")
             .unwrap_or(&detail);
@@ -201,7 +204,8 @@ pub(super) fn as_server_callback<R>(id: u64, work: impl FnOnce() -> R) -> R {
     result
 }
 
-pub type ForegroundJob = Box<dyn FnOnce() + Send>;
+/// It returns what the env raised to end the program.
+pub type ForegroundJob = Box<dyn FnOnce() -> Option<PyErr> + Send>;
 
 thread_local! {
     static FACADE_CALLER: std::cell::RefCell<Option<(rlmesh::binding::model::CallerJobs, crate::model::LastPyError)>> = const { std::cell::RefCell::new(None) };
@@ -243,10 +247,18 @@ pub enum Dispatch {
 const FOREGROUND_IDLE_POLL: Duration = Duration::from_millis(100);
 
 /// Runs the queued calls on this thread until every sender is dropped, with the env.
-pub fn run_foreground(jobs: std::sync::mpsc::Receiver<ForegroundJob>, mut on_idle: impl FnMut()) {
+pub fn run_foreground(
+    jobs: std::sync::mpsc::Receiver<ForegroundJob>,
+    mut on_idle: impl FnMut(),
+    mut on_end: impl FnMut(PyErr),
+) {
     loop {
         match jobs.recv_timeout(FOREGROUND_IDLE_POLL) {
-            Ok(job) => job(),
+            Ok(job) => {
+                if let Some(err) = job() {
+                    on_end(err);
+                }
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => on_idle(),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -564,13 +576,8 @@ where
         Dispatch::Facade(caller, error) => caller
             .run(move || {
                 let result = crate::gate::attach(work);
-                if let Err(err) = &result
-                    && let Some(interrupt) = crate::gate::attach(|py| {
-                        err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
-                            .then(|| err.clone_ref(py))
-                    })
-                {
-                    error.keep_first(interrupt);
+                if let Err(err) = &result {
+                    error.keep_ending(err);
                 }
                 result
             })
@@ -582,7 +589,13 @@ where
         Dispatch::Foreground(jobs) => {
             let (reply, replied) = tokio::sync::oneshot::channel();
             jobs.send(Box::new(move || {
-                let _ = reply.send(crate::gate::attach(work));
+                let result = crate::gate::attach(work);
+                let ends = crate::gate::attach(|py| {
+                    let err = result.as_ref().err()?;
+                    crate::types::ends_program(py, err).then(|| err.clone_ref(py))
+                });
+                let _ = reply.send(result);
+                ends
             }))
             .map_err(|_| {
                 EnvRuntimeError::Runtime(format!("{phase}: the serving thread has stopped"))

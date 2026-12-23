@@ -43,12 +43,11 @@ impl PyModel {
                     inners
                         .iter()
                         .map(|(key, inner)| {
-                            (
-                                *key,
-                                inner.borrow(py).build_handler(&LastPyError::default()),
-                            )
+                            let error = LastPyError::default();
+                            (*key, inner.borrow(py).build_handler(&error), error)
                         })
                         .collect(),
+                    last_error.clone(),
                 )
             })
         });
@@ -218,9 +217,10 @@ impl PyModel {
         } else {
             format!("{}/{name}", address.trim().trim_end_matches('/'))
         };
+        let last_error = LastPyError::default();
         let service = Arc::new(
             rlmesh::lockstep::ModelService::new(
-                self.build_handler(&LastPyError::default()),
+                self.build_handler(&last_error),
                 envelope.unwrap_or_default().to_owned(),
             )
             .declaring(workflow_edition)
@@ -257,8 +257,10 @@ impl PyModel {
                 let mut interrupted = None;
                 let result = loop {
                     tokio::select! {
-                        // The serve can drain before the poll sees Ctrl-C, which must still raise.
+                        // The serve can drain before the poll sees a Ctrl-C or an exit, which must
+                        // still raise.
                         result = &mut serve => break interrupted
+                            .or_else(|| last_error.take_ending())
                             .map_or_else(crate::client::check_signals, Err)
                             .and_then(|()| result.map_err(crate::session::gym_err)),
                         _ = poll.tick() => {
@@ -268,6 +270,11 @@ impl PyModel {
                                 }
                                 cancel.cancel();
                                 interrupted = Some(err);
+                            } else if interrupted.is_none()
+                                && let Some(raised) = last_error.take_ending()
+                            {
+                                cancel.cancel();
+                                interrupted = Some(raised);
                             }
                         }
                     }
