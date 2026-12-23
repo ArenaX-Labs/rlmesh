@@ -1,7 +1,7 @@
 use crate::abi::status::CapiError;
 use serde_json::{Value, json};
 
-pub(crate) fn host_runtime(text: &str) -> Result<Value, CapiError> {
+pub(crate) fn parse(text: &str) -> Result<Value, CapiError> {
     let invalid = |message: String| CapiError::invalid_arg(format!("host_runtime_json: {message}"));
     let value: Value = serde_json::from_str(text).map_err(|err| invalid(err.to_string()))?;
     let object = value

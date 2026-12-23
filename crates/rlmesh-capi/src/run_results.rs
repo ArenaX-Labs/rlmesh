@@ -4,8 +4,8 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
 use crate::border::{Handle, Out};
+use crate::bytes::RLMeshBytes;
 use crate::clock::{RLMeshClockSummary, RLMeshEnvTransport};
-use crate::codec::RLMeshBytes;
 use crate::ffi;
 use rlmesh::{EpisodeResult, RunResult, TelemetryRow};
 use std::ffi::{CStr, CString, c_char};

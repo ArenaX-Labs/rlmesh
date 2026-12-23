@@ -3,7 +3,7 @@ use crate::abi::status::{
     CapiError, callback_message, callback_recoverable, error_of_class, take_callback_class,
 };
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::value::handle::RLMeshValue;
 use rlmesh::{Error, Metadata, Value};
 use std::ffi::{CStr, CString, c_char};

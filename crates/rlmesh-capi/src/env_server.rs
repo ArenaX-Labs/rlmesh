@@ -4,7 +4,7 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::contract::RLMeshEnvContract;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVectorEnv};
 use crate::ffi;
@@ -104,7 +104,7 @@ unsafe fn options(
     let host = ext
         .as_ref()
         .and_then(|(_, host)| host.as_deref())
-        .map(crate::describe::host_runtime)
+        .map(crate::host_runtime::parse)
         .transpose()?
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();

@@ -4,7 +4,7 @@ use super::dtype::{dtype_from_c, dtype_to_c};
 use super::handle::{RLMeshValue, value_ref};
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::spaces::slice_arg;
 use rlmesh::{Tensor, Value};
 use std::ffi::c_void;

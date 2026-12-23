@@ -433,7 +433,7 @@ unsafe fn serve_options(
         .flatten();
     let host = host
         .as_deref()
-        .map(crate::describe::host_runtime)
+        .map(crate::host_runtime::parse)
         .transpose()?
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();

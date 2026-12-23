@@ -8,7 +8,7 @@ use rlmesh::{Metadata, Value};
 use super::tensor::{RLMeshTensor, tensor_ref};
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::space_handle::RLMeshStr;
 
 #[derive(Clone)]

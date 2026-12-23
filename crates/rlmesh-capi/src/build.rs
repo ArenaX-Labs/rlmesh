@@ -284,7 +284,7 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         SEEN.lock().unwrap().push((category, message));
-        unsafe { crate::model::rlmesh_callback_set_error(c"as error".as_ptr(), false) };
+        unsafe { crate::callback_error::rlmesh_callback_set_error(c"as error".as_ptr(), false) };
         1
     }
 

@@ -3,7 +3,7 @@ use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_value};
 use crate::adapters as ad;
 use crate::binding_api::{self, RLMeshBinding};
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::ffi;
 use crate::run_hooks::RLMeshRunContext;
 use crate::value::handle::{RLMeshValue, value_ref};

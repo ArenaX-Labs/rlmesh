@@ -6,7 +6,7 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value},
 };
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::ffi;
 use crate::value::handle::{RLMeshValue, value_ref};
 use rlmesh::adapters::SpecMetadata;

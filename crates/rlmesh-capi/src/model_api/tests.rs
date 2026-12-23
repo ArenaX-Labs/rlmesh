@@ -39,7 +39,7 @@ unsafe extern "C" fn predict(
     if p.fail.load(Ordering::Relaxed) {
         unsafe {
             *out = into_handle(Value::Int(0));
-            crate::model::rlmesh_callback_set_error_class(8, c"bad observation".as_ptr());
+            crate::callback_error::rlmesh_callback_set_error_class(8, c"bad observation".as_ptr());
         }
         return RLMeshStatus::Type as i32;
     }

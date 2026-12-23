@@ -1,6 +1,6 @@
 use super::*;
 use crate::border::tests::{lend, out_to};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::env_server::*;
 use crate::value::handle::{into_handle, value_ref};
 use rlmesh::spaces::{Discrete, DiscreteOptions};

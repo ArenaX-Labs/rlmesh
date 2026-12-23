@@ -4,7 +4,7 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard},
 };
 use crate::border::Out;
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::ffi;
 use rlmesh::clock::{
     ClockKind, ClockSummary, EnvTransport, PerTickReason, Span, Stepped, TransportKind,

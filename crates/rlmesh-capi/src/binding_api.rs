@@ -4,7 +4,7 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard},
 };
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::contract::RLMeshEnvContract;
 use crate::ffi;
 use crate::run_api::{Backing, RLMeshEnvTarget, RLMeshModelTarget};

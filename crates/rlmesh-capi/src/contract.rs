@@ -2,7 +2,7 @@
 
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::ffi;
 use crate::spaces::RLMeshSpaceSpec;
 use crate::value::handle::RLMeshValue;
@@ -256,7 +256,7 @@ mod tests {
         assert!(!has);
         assert_eq!(out.len, 0);
         unsafe {
-            crate::codec::rlmesh_bytes_free(out);
+            crate::bytes::rlmesh_bytes_free(out);
         }
         let c = RLMeshEnvContract::new(WireContract::default());
         let mut dict = null_mut();

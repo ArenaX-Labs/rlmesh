@@ -12,7 +12,7 @@ use crate::abi::{
     status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value},
 };
 use crate::border::{Handle, Out};
-use crate::codec::RLMeshBytes;
+use crate::bytes::RLMeshBytes;
 use crate::spaces::{RLMeshSpaceSpec, slice_arg, spec_ref};
 use crate::value::dtype::{DTYPE_OTHER, dtype_from_c, dtype_to_c, static_str};
 use crate::value::handle::RLMeshValue;
