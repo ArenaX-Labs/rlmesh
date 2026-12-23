@@ -217,8 +217,8 @@ impl LibraryContext {
     }
     /// Whether the language's interrupt was raised inside one of the run's callbacks.
     pub(crate) fn interrupted(&self) -> bool {
-        let presentation = self.presentation.lock().unwrap_or_else(|e| e.into_inner());
-        presentation.as_ref().is_some_and(|p| p.interrupted())
+        self.present(|observer| Ok(observer.interrupted()))
+            .unwrap_or_default()
     }
     pub(crate) fn directive(&self) -> Result<Flow> {
         self.present(|observer| observer.directive())
