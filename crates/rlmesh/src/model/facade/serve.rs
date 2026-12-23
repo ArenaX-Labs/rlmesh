@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::lifecycle::ShutdownTrigger;
 
 use super::queue::Shared;
-use super::{CancelWatcher, Model, ModelServeOptions};
+use super::{CancelWatcher, ModelServeOptions};
 use crate::{Error, Result};
 
 pub(in crate::model) fn serve_blocking(
@@ -107,23 +107,4 @@ fn serve_until_stopped(
         (Ok(()), Ok(())) if cancelled || interrupted => Err(Error::Cancelled),
         (Ok(()), Ok(())) => Ok(()),
     }
-}
-
-pub(crate) async fn run_local(
-    model: &Model,
-    options: super::super::worker::RunLocalOptions,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
-) -> Result<crate::run::runtime::RuntimeReport> {
-    let shared = model.shared();
-    shared.check_not_reentrant("run")?;
-    shared.admit()?;
-    let _slot = shared.claim_run()?;
-    let declared = super::super::local::Declared {
-        model_chunk: shared.decl.native_chunk,
-        has_chunk: Some(shared.decl.has_chunk()),
-    };
-    let mut handler = super::super::bridge::engine_handler(Arc::clone(shared));
-    super::super::local::run_local_declared(&mut handler, options, declared, cancellation, hooks)
-        .await
 }

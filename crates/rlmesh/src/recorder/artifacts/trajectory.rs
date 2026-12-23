@@ -8,7 +8,7 @@ use bytes::Bytes;
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
-use rlmesh_spaces::{DType, SpaceKind, SpaceSpec, SpaceValue, Tensor};
+use rlmesh_spaces::{DType, Scalar, SpaceKind, SpaceSpec, SpaceValue, Tensor, decode_scalars};
 use serde_json::{Map, Value, json};
 
 use super::is_image_space;
@@ -295,67 +295,17 @@ fn leaves_to_json(value: &SpaceValue, space: &SpaceSpec, images: &mut Option<Vec
 }
 
 fn tensor_to_json(tensor: &Tensor) -> Value {
-    let data = tensor.to_contiguous_bytes();
-    let numbers = match tensor.dtype() {
-        DType::Float32 => decode_chunks(&data, 4, |b| {
-            json!(f32::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Float64 => decode_chunks(&data, 8, |b| {
-            json!(f64::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Int8 => Some(data.iter().map(|&b| json!(b as i8)).collect()),
-        DType::Int16 => decode_chunks(&data, 2, |b| {
-            json!(i16::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Int32 => decode_chunks(&data, 4, |b| {
-            json!(i32::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Int64 => decode_chunks(&data, 8, |b| {
-            json!(i64::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Uint8 => Some(data.iter().map(|&b| json!(b)).collect()),
-        DType::Uint16 => decode_chunks(&data, 2, |b| {
-            json!(u16::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Uint32 => decode_chunks(&data, 4, |b| {
-            json!(u32::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Uint64 => decode_chunks(&data, 8, |b| {
-            json!(u64::from_le_bytes(
-                b.try_into().expect("chunk width checked")
-            ))
-        }),
-        DType::Bool => Some(data.iter().map(|&b| json!(b != 0)).collect()),
-        DType::Float16 => decode_chunks(&data, 2, |b| {
-            json!(half::f16::from_le_bytes(b.try_into().expect("chunk width checked")).to_f32())
-        }),
-        DType::Unspecified => None,
+    let unsigned = tensor.dtype() == DType::Uint64;
+    let Ok(numbers) = decode_scalars(&tensor.to_contiguous_bytes(), tensor.dtype()) else {
+        return Value::Null;
     };
-    match numbers {
-        Some(numbers) => json!({ "shape": tensor.shape(), "data": numbers }),
-        None => Value::Null,
-    }
-}
-
-fn decode_chunks(data: &[u8], width: usize, decode: impl Fn(&[u8]) -> Value) -> Option<Vec<Value>> {
-    if !data.len().is_multiple_of(width) {
-        return None;
-    }
-    Some(data.chunks_exact(width).map(decode).collect())
+    let numbers = numbers.into_iter().map(|number| match number {
+        Scalar::Bool(value) => json!(value),
+        Scalar::Int(_) if unsigned => json!(number.as_u64()),
+        Scalar::Int(value) => json!(value),
+        Scalar::Float(value) => json!(value),
+    });
+    json!({ "shape": tensor.shape(), "data": numbers.collect::<Vec<_>>() })
 }
 
 #[cfg(test)]

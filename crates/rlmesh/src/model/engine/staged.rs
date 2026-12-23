@@ -18,7 +18,7 @@ use super::corners::{
 use super::predict::{GroupLane, assembles_in_parallel, charge_wall, fuses_spec_less};
 use super::route::{RouteEntry, Routes, SpecLessHorizons};
 use crate::model::handler::{ModelPreprocess, PredictFrames, PreprocessedBatch};
-use crate::model::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, SpecLessGroup};
+use crate::model::predict_fn::{Corner, PredictFn, RouteConfig};
 use crate::model::types::{EpisodeInfo, ModelObservation};
 use crate::{Error, Result};
 
@@ -48,10 +48,18 @@ struct Call {
 
 pub(super) struct Plan {
     results: Vec<Option<Result<PredictFrames>>>,
-    spec_less: Option<(Vec<usize>, Preprocessed)>,
+    spec_less: Vec<SpecLess>,
     calls: Vec<Call>,
     parallel: bool,
     adapter_ns: u64,
+}
+
+struct SpecLess {
+    index: usize,
+    observation: ModelObservation,
+    horizon: u32,
+    /// May share one batched corner call with other groups.
+    fused: bool,
 }
 
 enum Staged {
@@ -133,15 +141,14 @@ impl EnginePreprocess {
         };
 
         let mut results: Vec<Option<Result<PredictFrames>>> = Vec::with_capacity(staged.len());
-        let mut spec_less_indices = Vec::new();
         let mut spec_less = Vec::new();
         let mut assembled = Vec::new();
         for (index, staged) in staged.into_iter().enumerate() {
             results.push(None);
             match staged {
                 Staged::SpecLess(observation, horizon) => {
-                    spec_less_indices.push(index);
-                    spec_less.push(SpecLessGroup {
+                    spec_less.push(SpecLess {
+                        index,
                         fused: fused && fuses_spec_less(&observation),
                         observation,
                         horizon,
@@ -161,12 +168,6 @@ impl EnginePreprocess {
             }
         }
 
-        let spec_less = (!spec_less.is_empty()).then(|| {
-            (
-                spec_less_indices,
-                self.predict.preprocess_spec_less(spec_less),
-            )
-        });
         let mut calls = Vec::new();
         if fused {
             let mut buckets: BTreeMap<u32, Vec<Assembled>> = BTreeMap::new();
@@ -275,10 +276,21 @@ pub(super) fn forward(
         Err(error) => return (0..groups).map(|_| Err(error.clone())).collect(),
     };
     adapter_ns.fetch_add(assembled_ns, Ordering::Relaxed);
-    if let Some((indices, preprocessed)) = spec_less {
-        let served = predict.predict_spec_less_preprocessed(preprocessed, indices.len());
-        if served.len() == indices.len() {
-            for (index, outcome) in indices.into_iter().zip(served) {
+    let mut fused_indices = Vec::new();
+    let mut fused = Vec::new();
+    for group in spec_less {
+        if group.fused {
+            fused_indices.push(group.index);
+            fused.push((group.observation, group.horizon));
+        } else {
+            results[group.index] =
+                Some(predict.predict_spec_less_chunked(group.observation, group.horizon));
+        }
+    }
+    if !fused.is_empty() {
+        let served = predict.predict_spec_less_grouped(fused);
+        if served.len() == fused_indices.len() {
+            for (index, outcome) in fused_indices.into_iter().zip(served) {
                 results[index] = Some(outcome);
             }
         }

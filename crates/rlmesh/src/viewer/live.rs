@@ -115,7 +115,7 @@ impl Viewer {
             }
             *last = Some(now);
         }
-        let Some(img) = frame::rgb_from_hwc(buf, width, height, channels) else {
+        let Some(img) = crate::recorder::video::rgb_from_hwc(buf, width, height, channels) else {
             return;
         };
         if let Some(terminal) = &self.terminal {

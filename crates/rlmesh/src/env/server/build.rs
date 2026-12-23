@@ -13,7 +13,8 @@ use super::{
     Shared, State, bind, lock,
 };
 use crate::adapters::{EnvTags, SpecMetadata};
-use crate::env::envelope::{DescribingHost, env_envelope};
+use crate::describe::Host;
+use crate::env::envelope::env_envelope;
 use crate::env::single_lane::SingleLaneEnv;
 use crate::env::sync_wire::{env_contract_of, vector_contract_of};
 use crate::env::{Env, VectorEnv};
@@ -81,14 +82,12 @@ impl EnvServer {
         };
         let envelope = env_envelope(
             &self.shared.contract,
-            None,
-            None,
-            &DescribingHost {
+            &Host {
                 component,
                 language,
                 extra,
             },
-            Some(&resources.workflow_edition),
+            &resources.workflow_edition,
             matches!(resources.served, Served::Vector(_)),
         )?;
         let envelope =
@@ -252,10 +251,8 @@ impl EnvServer {
             None if options.ext.as_ref().is_some_and(|ext| ext.publish_describe) => {
                 Some(env_envelope(
                     &contract,
-                    None,
-                    None,
-                    &DescribingHost::rust(),
-                    Some(&edition),
+                    &Host::rust(),
+                    &edition,
                     matches!(served, Served::Vector(_)),
                 )?)
             }

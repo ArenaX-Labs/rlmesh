@@ -18,7 +18,6 @@ pub(crate) use calls::Row;
 pub use erased::{DynPolicy, PolicyDecl};
 pub use queue::RunSlot;
 pub(crate) use queue::Shared;
-pub(crate) use serve::run_local;
 
 use calls::Resolved;
 use erased::Erased;
@@ -150,7 +149,8 @@ fn check_config(keys: Option<&[(String, bool)]>, config: &Kwargs, from_config: b
     Ok(())
 }
 
-pub(crate) fn construct(
+#[doc(hidden)]
+pub fn construct(
     mut policy: Box<dyn DynPolicy>,
     decl: PolicyDecl,
     options: ModelOptions,

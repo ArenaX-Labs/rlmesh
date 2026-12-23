@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use std::borrow::Cow;
 
 use rlmesh_spaces::spaces::SpaceKind as WireKind;
@@ -10,7 +12,7 @@ use super::place::{Edge, Place};
 use super::{Metadata, Value};
 use crate::{Error, Result, Tensor};
 
-pub(crate) fn value_from_space(spec: &WireSpec, value: SpaceValue) -> Result<Value> {
+pub fn value_from_space(spec: &WireSpec, value: SpaceValue) -> Result<Value> {
     if let rlmesh_spaces::Conformance::Structural(err) = rlmesh_spaces::conform(spec, &value) {
         return Err(Error::Protocol(err.to_string()));
     }
@@ -157,7 +159,7 @@ fn input_shape(value: &Value) -> Option<Vec<i64>> {
     }
 }
 
-pub(crate) fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
+pub fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
     value_at_edge(spec, value, None)
 }
 

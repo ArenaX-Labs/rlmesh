@@ -397,7 +397,8 @@ pub(crate) fn branches<F: EnvFactory>() -> Vec<Kwargs> {
     branches
 }
 
-pub(crate) fn check_branch_table<F: EnvFactory>() -> Result<()> {
+#[doc(hidden)]
+pub fn check_branch_table<F: EnvFactory>() -> Result<()> {
     let params = F::tag_params();
     if params.is_empty() {
         return Ok(());

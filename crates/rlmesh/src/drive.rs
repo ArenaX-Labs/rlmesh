@@ -159,10 +159,7 @@ thread_local! {
     static CALLER_POLL: std::cell::RefCell<Option<Arc<dyn Fn() + Send + Sync>>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn with_caller_poll<R>(
-    poll: Arc<dyn Fn() + Send + Sync>,
-    call: impl FnOnce() -> R,
-) -> R {
+pub fn with_caller_poll<R>(poll: Arc<dyn Fn() + Send + Sync>, call: impl FnOnce() -> R) -> R {
     struct Restore(Option<Arc<dyn Fn() + Send + Sync>>);
     impl Drop for Restore {
         fn drop(&mut self) {

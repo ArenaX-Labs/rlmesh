@@ -11,12 +11,12 @@ use super::corners::take_prefix;
 use super::route::check_history_budget;
 use super::*;
 use crate::Error;
-use crate::binding::spaces::EnvContract;
-use crate::binding::spaces::{self, DType, Tensor};
 use crate::model::handler::{ResolveOptions, RouteNeeds};
 use crate::model::predict_fn::RouteConfig;
 use crate::model::types::ModelRouteContext;
 use crate::settings::{FRAME_HISTORY_LIMIT, FRAME_HISTORY_LIMIT_DEFAULT};
+use rlmesh_spaces::EnvContract;
+use rlmesh_spaces::{self as spaces, DType, Tensor};
 
 const ENV_TAGS: &str = r#"{
         "observation": {"state": {"type": "state", "role": "proprio/gripper"}},

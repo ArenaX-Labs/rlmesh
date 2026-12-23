@@ -26,7 +26,7 @@ impl RemoteVectorEnv {
     ) -> Result<(Value, InfoDict)> {
         refuse_in_async_context("RemoteVectorEnv::reset")?;
         let subscriptions = self.admit(cancel.as_ref())?;
-        block_on_library(self.reset_in(seed, options, Vec::new(), Some(subscriptions)))
+        block_on_library(self.reset_in(seed, options, Vec::new(), subscriptions))
     }
 
     #[allow(clippy::type_complexity)]
@@ -101,8 +101,7 @@ impl RemoteVectorEnv {
         seed: Option<VectorSeed>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
-        refuse_in_async_context("RemoteVectorEnv::reset")?;
-        block_on_library(self.reset_in(seed, options, Vec::new(), None))
+        self.reset_cancel(seed, options, None)
     }
 
     /// The async twin of [`reset`](Self::reset).
@@ -111,7 +110,8 @@ impl RemoteVectorEnv {
         seed: Option<VectorSeed>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
-        in_library(self.reset_in(seed, options, Vec::new(), None)).await
+        let subscriptions = self.admit(None)?;
+        in_library(self.reset_in(seed, options, Vec::new(), subscriptions)).await
     }
 
     pub(crate) async fn reset_in(
@@ -119,12 +119,8 @@ impl RemoteVectorEnv {
         seed: Option<VectorSeed>,
         options: Option<&InfoDict>,
         env_indices: Vec<u32>,
-        subscriptions: Option<Vec<crate::ext::CancelSubscription>>,
+        subscriptions: Vec<crate::ext::CancelSubscription>,
     ) -> Result<(Value, InfoDict)> {
-        let subscriptions = match subscriptions {
-            Some(s) => s,
-            None => self.admit(None)?,
-        };
         let seeds = match seed {
             None => Vec::new(),
             Some(VectorSeed::One(seed)) => vec![seed],
@@ -157,8 +153,7 @@ impl RemoteVectorEnv {
         &mut self,
         actions: Value,
     ) -> Result<(Value, Vec<f64>, Vec<bool>, Vec<bool>, InfoDict)> {
-        refuse_in_async_context("RemoteVectorEnv::step")?;
-        block_on_library(self.step_in(actions))
+        self.step_cancel(actions, None)
     }
 
     /// The async twin of [`step`](Self::step).
@@ -224,5 +219,6 @@ pub(crate) async fn reset_lanes_in(
         .iter()
         .map(|index| wire_lane(*index))
         .collect::<Result<Vec<u32>>>()?;
-    env.reset_in(seed, options, lanes, None).await
+    let subscriptions = env.admit(None)?;
+    env.reset_in(seed, options, lanes, subscriptions).await
 }

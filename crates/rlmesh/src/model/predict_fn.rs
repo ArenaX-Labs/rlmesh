@@ -4,9 +4,9 @@ use super::types::EpisodeInfo;
 use async_trait::async_trait;
 use rlmesh_adapters::v1::{CustomTransform, EncodingTransform, ResolvedAdapter, Value};
 
-use crate::binding::spaces::{EnvContract, SpaceSpec, SpaceValue};
 use crate::lockstep::robot_env::Drives;
 use crate::{Result, model::types::ModelObservation};
+use rlmesh_spaces::{EnvContract, SpaceSpec, SpaceValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Corner {
@@ -49,14 +49,6 @@ impl std::fmt::Debug for Preprocessed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Preprocessed(..)")
     }
-}
-
-#[derive(Debug)]
-pub struct SpecLessGroup {
-    pub observation: ModelObservation,
-    pub horizon: u32,
-    /// May share one batched corner call with other groups.
-    pub fused: bool,
 }
 
 /// Methods take `&self` and may run on a blocking worker: per-episode state lives in the host's
@@ -206,59 +198,6 @@ pub trait PredictFn: Send + Sync {
             "{} has no preprocess stage",
             corner.name()
         )))
-    }
-
-    /// Outside the model's lock.
-    fn preprocess_spec_less(&self, groups: Vec<SpecLessGroup>) -> Preprocessed {
-        Preprocessed::new(groups)
-    }
-
-    /// One outcome per group, in order.
-    fn predict_spec_less_preprocessed(
-        &self,
-        preprocessed: Preprocessed,
-        groups: usize,
-    ) -> Vec<Result<super::handler::PredictFrames>> {
-        let Ok(spec_less) = preprocessed.downcast::<Vec<SpecLessGroup>>() else {
-            return (0..groups)
-                .map(|_| {
-                    Err(crate::Error::Internal(
-                        "spec-less preprocess returned a value its forward does not take".into(),
-                    ))
-                })
-                .collect();
-        };
-        let mut outcomes: Vec<Option<Result<super::handler::PredictFrames>>> =
-            (0..spec_less.len()).map(|_| None).collect();
-        let mut fused_indices = Vec::new();
-        let mut fused = Vec::new();
-        for (index, group) in spec_less.into_iter().enumerate() {
-            if group.fused {
-                fused_indices.push(index);
-                fused.push((group.observation, group.horizon));
-            } else {
-                outcomes[index] =
-                    Some(self.predict_spec_less_chunked(group.observation, group.horizon));
-            }
-        }
-        if !fused.is_empty() {
-            let served = self.predict_spec_less_grouped(fused);
-            if served.len() == fused_indices.len() {
-                for (index, outcome) in fused_indices.into_iter().zip(served) {
-                    outcomes[index] = Some(outcome);
-                }
-            }
-        }
-        outcomes
-            .into_iter()
-            .map(|outcome| {
-                outcome.unwrap_or_else(|| {
-                    Err(crate::Error::Internal(
-                        "spec-less grouped predict left a group unserved".into(),
-                    ))
-                })
-            })
-            .collect()
     }
 }
 

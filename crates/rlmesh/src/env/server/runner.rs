@@ -160,10 +160,7 @@ struct ServeParts {
     id: u64,
 }
 
-trait Driven: crate::lockstep::Served {}
-impl<E: crate::lockstep::Served> Driven for E {}
-
-fn drive<E: Driven + Send + Sync + 'static>(
+fn drive<E: crate::lockstep::Served + Send + Sync + 'static>(
     environment: E,
     runner: Runner,
     parts: ServeParts,

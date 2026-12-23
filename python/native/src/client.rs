@@ -247,7 +247,6 @@ impl ClientCore {
             Box::pin(client.reset(rlmesh::binding::env::VectorResetRequest {
                 seeds,
                 options,
-                timeout_ms: 0,
                 env_indices: Vec::new(),
             }))
         })
@@ -259,10 +258,7 @@ impl ClientCore {
         actions: Vec<rlmesh_spaces::SpaceValue>,
     ) -> PyResult<VectorStepResult> {
         self.run_rpc(py, move |client| {
-            Box::pin(client.step(rlmesh::binding::env::VectorStepRequest {
-                actions,
-                timeout_ms: 0,
-            }))
+            Box::pin(client.step(rlmesh::binding::env::VectorStepRequest { actions }))
         })
     }
 

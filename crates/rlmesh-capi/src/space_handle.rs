@@ -289,7 +289,7 @@ crate::abi::free!(
 pub extern "C" fn rlmesh_space_spec(space: Handle<RLMeshSpace>) -> *const RLMeshSpaceSpec {
     guard_value(std::ptr::null(), || {
         space_ref(&space).map_or(std::ptr::null(), |space| {
-            let wire: *const rlmesh::binding::spaces::SpaceSpec =
+            let wire: *const rlmesh_spaces::SpaceSpec =
                 rlmesh::binding::space_spec_wire(space.spec());
             wire.cast()
         })

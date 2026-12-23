@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use crate::binding::spaces;
 use crate::{Error, Result};
+use rlmesh_spaces as spaces;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EpisodeInfo {
@@ -175,7 +175,7 @@ pub(crate) fn check_actions_conform(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binding::spaces::{DType, SpaceValue, Tensor};
+    use rlmesh_spaces::{DType, SpaceValue, Tensor};
 
     fn obs_space() -> spaces::SpaceSpec {
         spaces::spaces::BoxSpaceBuilder::scalar(0.0, 255.0, vec![1])

@@ -5,16 +5,14 @@ use async_trait::async_trait;
 
 use super::error::EnvRuntimeError;
 use super::request::{
-    CloseRequest, CloseResult, RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest,
-    StepResult,
+    RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest, StepResult,
 };
 use super::types::{
-    CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
-    ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
-    StepResult as VectorStepResult,
+    ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
+    StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
-use crate::binding::spaces;
 use crate::timing::EndpointPhases;
+use rlmesh_spaces as spaces;
 
 #[async_trait]
 pub trait Env: Send {
@@ -42,10 +40,7 @@ pub trait Env: Send {
         req: RenderRequest,
     ) -> std::result::Result<RenderResult, EnvRuntimeError>;
 
-    async fn close(
-        &mut self,
-        req: CloseRequest,
-    ) -> std::result::Result<CloseResult, EnvRuntimeError>;
+    async fn close(&mut self) -> std::result::Result<(), EnvRuntimeError>;
 
     /// Cleared by the read.
     fn take_last_phases(&mut self) -> EndpointPhases {
@@ -95,10 +90,7 @@ pub trait VectorEnv: Send + Sync {
         req: RenderRequest,
     ) -> std::result::Result<RenderResult, EnvRuntimeError>;
 
-    async fn close(
-        &mut self,
-        req: CloseRequest,
-    ) -> std::result::Result<VectorCloseResult, EnvRuntimeError>;
+    async fn close(&mut self) -> std::result::Result<(), EnvRuntimeError>;
 
     /// Cleared by the read.
     fn take_last_phases(&mut self) -> EndpointPhases {

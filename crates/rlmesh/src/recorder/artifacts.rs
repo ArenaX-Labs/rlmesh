@@ -30,7 +30,7 @@ use invariants::EpisodeInvariants;
 use schema::{
     EPISODE_JSON, EPISODE_TRAJECTORY, EPISODE_VIDEO_DIR, EpisodeFile, EpisodeJson, EpisodeTiming,
     RecordSpec, SCHEMA_EPISODE_V1, TELEMETRY_WINDOWS, TrajectoryStream, Verdict, episode_dir,
-    infer_artifact_kind, is_safe_relative_path, selected,
+    infer_artifact_kind, selected,
 };
 pub use stamp::collect as collect_stamp;
 use trajectory::{StepRow, StepValue, TrajectoryWriter, step_value};
@@ -653,7 +653,7 @@ fn list_files(dir: &Path, root: &Path) -> std::io::Result<Vec<EpisodeFile>> {
                 continue;
             }
             let rel = video::relative(&path, root);
-            if !is_safe_relative_path(&rel) || rel.ends_with(".rlmesh-tmp") {
+            if rel.ends_with(".rlmesh-tmp") {
                 continue;
             }
             files.push(EpisodeFile {

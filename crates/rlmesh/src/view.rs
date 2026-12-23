@@ -175,15 +175,6 @@ impl FromStr for View {
 }
 impl fmt::Display for View {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let backend = match self.backend {
-            ViewBackend::Terminal => "terminal",
-            ViewBackend::Http => "http",
-            ViewBackend::Both => "both",
-        };
-        let format = match self.format {
-            ViewFormat::Jpeg => "jpeg",
-            ViewFormat::Png => "png",
-        };
         let hold = match self.hold {
             ViewHold::Off => "False".into(),
             ViewHold::UntilQuit => "True".into(),
@@ -192,11 +183,11 @@ impl fmt::Display for View {
         write!(
             f,
             "View(backend={}, port={}, fps={}, source={}, format={}, quality={}, hold={}, step_hz={})",
-            py_str(backend),
+            py_str(self.backend.as_str()),
             self.port,
             self.fps,
             self.source.as_deref().map_or_else(|| "None".into(), py_str),
-            py_str(format),
+            py_str(self.format.as_str()),
             self.quality,
             hold,
             self.step_hz.map_or_else(|| "None".into(), py_float)

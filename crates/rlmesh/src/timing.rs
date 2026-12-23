@@ -23,11 +23,6 @@ pub struct EndpointPhases {
 }
 
 impl EndpointPhases {
-    /// Zero is left off the wire: a reader could not tell it from silence.
-    pub fn reported(ns: u64) -> Option<u64> {
-        (ns != 0).then_some(ns)
-    }
-
     pub fn from_durations(
         decode: std::time::Duration,
         user: std::time::Duration,

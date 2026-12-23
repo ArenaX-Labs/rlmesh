@@ -162,7 +162,8 @@ pub(crate) fn work_context() -> Option<WorkContext> {
     WORK.with(|work| work.borrow().clone())
 }
 
-pub(crate) fn check_cancelled() -> Result<()> {
+#[doc(hidden)]
+pub fn check_cancelled() -> Result<()> {
     if work_context().is_some_and(|work| work.cancelled.load(std::sync::atomic::Ordering::SeqCst)) {
         Err(crate::Error::Cancelled)
     } else {
