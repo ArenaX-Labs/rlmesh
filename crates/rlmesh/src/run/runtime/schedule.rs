@@ -147,11 +147,7 @@ impl RouteClock {
 
 fn needs_chunks(env_chunk: u32, chunks: Option<bool>) -> Result<()> {
     match (env_chunk > 1, chunks) {
-        (true, Some(false)) => Err(Error::invalid_argument(format!(
-            "the model defines no predict_chunk() and replans every tick; the env plays \
-             {env_chunk} ticks per call and needs them ahead: give the model a predict_chunk() \
-             of at least {env_chunk} actions"
-        ))),
+        (true, Some(false)) => Err(crate::clock::no_chunks(env_chunk)),
         (true, None) => Err(Error::invalid_argument(format!(
             "the env plays {env_chunk} ticks per call and needs them ahead, and the model does \
              not say it computes chunks: a served model's describe must list predict_chunk or \
