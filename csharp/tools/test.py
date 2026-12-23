@@ -100,11 +100,8 @@ def native_gate(env, project, assembly):
 
 def main():
     """Run the task with the pinned repository tools."""
-    scratch = pathlib.Path.home() / ".cache/rlmesh-csharp/tmp"
-    scratch.mkdir(parents=True, exist_ok=True)
     env = dict(
         os.environ,
-        TMPDIR=str(scratch),
         RLMESH_RELEASE_BUILD="1",
         RLMESH_TEST_ROOT=str(ROOT),
         MSBUILDDISABLENODEREUSE="1",
