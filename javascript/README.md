@@ -366,13 +366,13 @@ What your own functions throw comes back from `run` as it was. A wrong value is 
 finite number`. Everything else is an
 `RLMeshError`, and its `code` says what happened:
 
-| Code                   | Meaning                                                                               |
-| ---------------------- | ------------------------------------------------------------------------------------- |
-| `UNREACHABLE`          | Nothing answers at that address. `run` waits 10 seconds for a server that is starting |
-| `ENVIRONMENT`, `MODEL` | The code at the other address threw. The message has its error                        |
-| `ADAPTER`              | The environment has no value with a role that the model's `spec` needs                |
-| `DISCONNECTED`         | The server closed during the run                                                      |
-| `INTERRUPTED`          | You pressed Ctrl-C                                                                    |
+| Code                   | Meaning                                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- |
+| `UNREACHABLE`          | Nothing answers at that address, or no longer does. `run` waits 10 seconds for a server that is starting |
+| `ENVIRONMENT`, `MODEL` | The code at the other address threw. The message has its error                                           |
+| `ADAPTER`              | The environment has no value with a role that the model's `spec` needs                                   |
+| `DISCONNECTED`         | The server closed during the run                                                                         |
+| `INTERRUPTED`          | You pressed Ctrl-C                                                                                       |
 
 Ctrl-C closes what is open, makes every moving part safe, and ends the process. A program that listens
 for `SIGINT` keeps that for itself.

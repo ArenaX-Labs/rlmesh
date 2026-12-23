@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use super::ModelService;
-use crate::lockstep::error::GymError;
+use crate::lockstep::error::{GymError, WENT_AWAY};
 use crate::lockstep::stop;
 use crate::model::handler::ModelHandler;
 
@@ -369,7 +369,7 @@ impl ModelServerProbe {
 
 fn gone(model: &ParticipantId) -> GymError {
     GymError::Closed(format!(
-        "the served model '{model}' went away before it answered: its server exited or ended \
+        "the served model '{model}' {WENT_AWAY}: its server exited or ended \
          this connection (it was idle past its timeout, or the link to it was lost)"
     ))
 }

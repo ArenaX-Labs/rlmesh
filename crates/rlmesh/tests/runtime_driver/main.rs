@@ -22,6 +22,7 @@ mod autoreset;
 mod chunking;
 mod clock;
 mod editions;
+mod env_gone;
 mod failures;
 mod lane_sessions;
 mod ledger;

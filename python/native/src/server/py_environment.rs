@@ -567,7 +567,13 @@ where
     W: FnOnce(Python<'_>) -> PyResult<T> + Send + 'static,
     M: Fn(String, bool, Option<String>) -> E,
 {
-    let work = move |py: Python<'_>| as_server_callback(server_id, || work(py));
+    let stop = rlmesh::binding::env::call_stop();
+    // Looked at once the interpreter's lock is held: another lane's step may stop the server
+    // while this call waits for it.
+    let work = move |py: Python<'_>| match stop.is_some_and(|stop| stop.is_cancelled()) {
+        true => Ok(None),
+        false => as_server_callback(server_id, || work(py)).map(Some),
+    };
     let result = match dispatch {
         // In place, as the call may start a runtime: a lane's close can be an RLMesh client's.
         Dispatch::Pinned => tokio::task::block_in_place(|| crate::gate::attach(work)),
@@ -610,7 +616,7 @@ where
             })?
         }
     };
-    result.map_err(|e: PyErr| {
+    let answered = result.map_err(|e: PyErr| {
         let recoverable = py_err_is_recoverable(&e);
         let mut message = format!("{phase} failed: {}", crate::types::py_err_text(&e));
         if let Some((place, traceback)) = raised_at(&e) {
@@ -624,7 +630,8 @@ where
             }
         }
         into_err(message, recoverable, builtin_class(&e))
-    })
+    })?;
+    answered.ok_or_else(|| into_err(rlmesh::lockstep::STOPPED_SERVING.into(), false, None))
 }
 
 fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {

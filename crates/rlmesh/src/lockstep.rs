@@ -24,7 +24,7 @@ pub mod adapters {
 }
 
 pub use client::{Keep, LeafStep, LeafTick, LockstepClient, PlayAsks};
-pub use error::GymError;
+pub use error::{GymError, STOPPED_SERVING, WENT_AWAY};
 pub use exchange::{DirectLink, LockstepHandler, LockstepLink, Request};
 pub use map::{GymEnvInfo, GymMap};
 pub use model::{

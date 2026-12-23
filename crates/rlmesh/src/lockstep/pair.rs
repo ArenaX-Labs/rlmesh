@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::lockstep::client::Keep;
-use crate::lockstep::error::{GymError, failure_to_json};
+use crate::lockstep::error::{GymError, WENT_AWAY, failure_to_json};
 use crate::lockstep::exchange::{
     DirectLink, LockstepHandler, LockstepLink, Request, TickOut, timed,
 };
@@ -861,7 +861,7 @@ pub struct PairLink {
 
 fn gone(robot: &ParticipantId) -> GymError {
     GymError::Closed(format!(
-        "the served env '{robot}' went away before it answered: its server exited, or ended this \
+        "the served env '{robot}' {WENT_AWAY}: its server exited, or ended this \
          connection (it was idle past its timeout, or a driver under this one's id took it over)"
     ))
 }

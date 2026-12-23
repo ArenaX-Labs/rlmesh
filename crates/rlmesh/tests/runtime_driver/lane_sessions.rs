@@ -245,3 +245,63 @@ async fn an_evict_never_waits_behind_a_parked_lane_predict() {
     .unwrap();
     assert_eq!(report.total_episodes, 9);
 }
+
+/// Lane 1's server goes away in its second step, and lane 0's second step is answered after that.
+#[derive(Clone)]
+struct GoneEnv {
+    env: LaneTestEnv,
+    gone: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl RuntimeEnv for GoneEnv {
+    async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        self.env.reset(request).await
+    }
+
+    async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        let lane = request.env_indices[0] as usize;
+        let second = self.env.inner.lock().expect("lane env").step[lane] == 1;
+        if second && lane == 1 {
+            self.gone.notify_one();
+            let why = "the served env went away before it answered";
+            let gone = rlmesh::Error::Connection(why.into());
+            return Err(RuntimeError::env_rpc("env.step", 0, gone));
+        }
+        if second {
+            self.gone.notified().await;
+            tokio::task::yield_now().await;
+        }
+        self.env.step(request).await
+    }
+
+    async fn close(&mut self, timeout: Duration) -> Result<(), String> {
+        self.env.close(timeout).await
+    }
+}
+
+#[tokio::test]
+async fn a_run_whose_env_went_away_hears_of_the_steps_other_lanes_had_played() {
+    let env = GoneEnv {
+        env: LaneTestEnv::new(vec![(2, Duration::ZERO), (9, Duration::ZERO)]),
+        gone: Arc::default(),
+    };
+    let hooks = Arc::new(RecordingHooks::default());
+    let error = new_driver(
+        lane_spec(2, 4, Vec::new()),
+        env.clone(),
+        TestModel::default(),
+        hooks.clone(),
+    )
+    .run()
+    .await
+    .expect_err("the env went away");
+
+    assert!(error.to_string().contains("went away"), "{error}");
+    let state = env.env.inner.lock().expect("lane env");
+    assert_eq!(state.step, [2, 1]);
+    assert_eq!(state.resets.len(), 2, "no reset follows");
+    let steps = hooks.step_infos.lock().expect("steps").len();
+    assert_eq!(steps, 3);
+    assert_eq!(hooks.completed_ids().len(), 1, "lane 0's episode had ended");
+}

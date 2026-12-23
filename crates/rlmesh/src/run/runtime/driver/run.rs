@@ -269,8 +269,38 @@ where
                     let outcome = joined.map_err(|error| RuntimeError::Protocol(format!(
                         "env operation task failed: {error}"
                     )))?;
-                    self.on_env_outcome(outcome, &mut groups, state, env_ops, telemetry)
-                        .await?;
+                    let mut cut = false;
+                    let applied = self
+                        .on_env_outcome(outcome, &mut groups, state, env_ops, telemetry)
+                        .await;
+                    if let Err(error) = applied {
+                        if !self.env_gone && !error.is_env_gone() {
+                            return Err(error);
+                        }
+                        self.note_failed(error);
+                        cut = true;
+                    }
+                    if self.env_gone {
+                        cut |= !self
+                            .take_answered(&mut groups, state, env_ops, telemetry, cancellation)
+                            .await;
+                        for group in &mut groups {
+                            // Held for the roll that would have followed.
+                            let completed = std::mem::take(&mut group.pending_completed);
+                            self.fan_out_completions(completed).await;
+                        }
+                        if !cut {
+                            return Ok("completed requested episodes");
+                        }
+                        if cancellation.is_cancelled() {
+                            return Err(self.cancelled_error(state, &groups));
+                        }
+                        let gone = self.gone_with.take();
+                        return Err(gone.unwrap_or_else(|| {
+                            let gone = crate::Error::Connection(super::went_away());
+                            RuntimeError::env_rpc("env.step", 0, gone)
+                        }));
+                    }
                     for gid in 0..groups.len() {
                         self.retire_play(gid, &mut groups, telemetry);
                     }
@@ -281,6 +311,68 @@ where
                     self.on_predict_outcome(outcome, &mut groups, state, telemetry)?;
                 }
             }
+        }
+    }
+
+    /// Applies what the env answered before it went away: the steps of other lanes, and the ticks
+    /// of the plays in flight. A server that stops answers those before it refuses a call, so only
+    /// the wait for the next answer is bounded, not what the hooks do with it. Returns whether
+    /// that was all the run had asked for.
+    async fn take_answered(
+        &mut self,
+        groups: &mut [Group<E>],
+        state: &mut RouteState,
+        env_ops: &mut JoinSet<EnvOutcome<E>>,
+        telemetry: &Arc<Mutex<Aggregator>>,
+        cancellation: &CancellationToken,
+    ) -> bool {
+        let limit = self.spec.limits.service_close_timeout;
+        let mut finished = true;
+        loop {
+            for group in groups.iter_mut() {
+                if group.phase == EnvPhase::Ready && !Self::plays_on(group) {
+                    Self::go_idle(group);
+                    finished = false;
+                }
+            }
+            let sent = self.dispatch_steps(groups, state, env_ops, telemetry).await;
+            if let Err(error) = sent {
+                self.note_failed(error);
+                finished = false;
+            }
+            let next = tokio::time::timeout(limit, env_ops.join_next());
+            let joined = tokio::select! {
+                biased;
+                () = cancellation.cancelled() => return false,
+                joined = next => joined,
+            };
+            let applied = match joined {
+                Ok(Some(Ok(outcome))) => {
+                    self.on_env_outcome(outcome, groups, state, env_ops, telemetry)
+                        .await
+                }
+                Ok(Some(Err(error))) => Err(RuntimeError::Protocol(format!(
+                    "env operation task failed: {error}"
+                ))),
+                Ok(None) => {
+                    return finished && groups.iter().all(|group| group.phase == EnvPhase::Idle);
+                }
+                Err(_) => return false,
+            };
+            if let Err(error) = applied {
+                self.note_failed(error);
+                finished = false;
+            }
+        }
+    }
+
+    /// Keeps the first error that found the env gone, and logs any other: the run fails anyway.
+    fn note_failed(&mut self, error: RuntimeError) {
+        if error.is_env_gone() {
+            self.env_gone = true;
+            self.gone_with.get_or_insert(error);
+        } else {
+            tracing::warn!("after the env had gone away: {error}");
         }
     }
 

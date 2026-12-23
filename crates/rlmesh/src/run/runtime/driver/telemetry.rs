@@ -127,14 +127,16 @@ pub(super) fn record_play_ticks(telemetry: &Mutex<Aggregator>, applied: u64, del
 
 /// The calls a step or play made besides itself: the env's plan before a step, and each render
 /// request after it, with the frames the env failed to render.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(super) struct AuxCalls {
     pub(super) plan: Option<(Duration, u64)>,
     pub(super) renders: Vec<(Duration, u64)>,
     pub(super) missed: Vec<MissedFrame>,
+    /// What a render failed with that found the env gone.
+    pub(super) gone: Option<super::RuntimeError>,
 }
 
-/// A frame the env failed to render itself, which the run goes on without.
+/// A frame the env failed to render itself, or was gone before it could.
 #[derive(Clone, Debug)]
 pub(super) struct MissedFrame {
     pub(super) lane: u32,
@@ -147,32 +149,47 @@ pub(super) struct MissedFrame {
 impl AuxCalls {
     /// Renders `lane` of `env` as its own request, timing it: the frame of tick `step` of the
     /// lane's episode `episode_id`. A render the env itself fails is no frame, noted in
-    /// `missed`; any other failure is the error.
+    /// `missed`, and neither is one that finds the env gone, noted there and in `gone`: the step
+    /// it was for was played. Any other failure is the error.
     pub(super) async fn render<E: super::RuntimeEnv>(
         &mut self,
         env: &mut E,
         lane: u32,
         (episode_id, step): (&str, u64),
     ) -> Result<Option<Bytes>, super::RuntimeError> {
+        if let Some(gone) = &self.gone {
+            let error = gone.to_string();
+            self.miss(lane, episode_id, step, error);
+            return Ok(None);
+        }
         let started = tokio::time::Instant::now();
         let png = match env.render(lane).await {
             Ok(png) => png,
+            Err(err) if err.is_env_gone() => {
+                self.miss(lane, episode_id, step, err.to_string());
+                self.gone = Some(err);
+                return Ok(None);
+            }
             Err(err) => {
                 let Some(error) = err.frame_failure().map(ToString::to_string) else {
                     return Err(err);
                 };
-                self.missed.push(MissedFrame {
-                    lane,
-                    episode_id: episode_id.to_string(),
-                    step,
-                    error,
-                });
+                self.miss(lane, episode_id, step, error);
                 None
             }
         };
         let bytes = png.as_ref().map_or(0, |png| png.len() as u64);
         self.renders.push((started.elapsed(), bytes));
         Ok(png)
+    }
+
+    pub(super) fn miss(&mut self, lane: u32, episode_id: &str, step: u64, error: String) {
+        self.missed.push(MissedFrame {
+            lane,
+            episode_id: episode_id.to_string(),
+            step,
+            error,
+        });
     }
 }
 

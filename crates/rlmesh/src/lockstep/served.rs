@@ -13,7 +13,7 @@ use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec, SpaceValue};
 use tokio_util::sync::CancellationToken;
 
-use crate::lockstep::error::GymError;
+use crate::lockstep::error::{GymError, STOPPED_SERVING};
 use crate::lockstep::exchange::{LockstepHandler, Request, TickOut};
 use crate::lockstep::map::{self, GymMap, Side};
 use crate::lockstep::meta_json;
@@ -226,7 +226,8 @@ impl GymEnv {
         }
     }
 
-    /// Then each reset, step, plan and further tick of a play fails with [`GymError::Stopped`].
+    /// Then each reset, step, plan, render and further tick of a play fails with
+    /// [`GymError::Stopped`]. The last tick of a play goes without the frame it was asked for.
     #[must_use]
     pub fn stopped_by(mut self, stop: CancellationToken) -> Self {
         self.env.stopped_by(stop.clone());
@@ -363,7 +364,7 @@ impl GymEnv {
     }
 
     fn failed(&self, failure: EnvironmentError) -> GymError {
-        match self.stop.is_cancelled() && failure.message == GymError::Stopped.to_string() {
+        match self.stop.is_cancelled() && failure.message == STOPPED_SERVING {
             true => GymError::Stopped,
             false => GymError::Env(failure),
         }
@@ -675,6 +676,10 @@ impl GymEnv {
         }
         for ask in play.renders.iter().filter(|ask| ask.tick == tick) {
             for &lane in &ask.lanes {
+                if self.stop.is_cancelled() {
+                    tracing::warn!(lane, tick, "no frame: the server was told to stop");
+                    continue;
+                }
                 let frame = match self.env.render(lane).await {
                     Ok(frame) => frame,
                     Err(failure) if failure.misses_only_the_frame() => {
@@ -801,6 +806,7 @@ impl LockstepHandler for GymEnv {
 
     async fn render(&self, lane: u32) -> Result<Option<Bytes>, GymError> {
         self.refuse_failed(&[lane])?;
+        self.refuse_stopped()?;
         let frame = self.env.render(lane).await.map_err(GymError::Env)?;
         Ok(frame.map(Bytes::from))
     }

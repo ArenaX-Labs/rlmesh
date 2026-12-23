@@ -107,6 +107,20 @@ public sealed class MainThreadTests
     }
 
     [Fact]
+    public void AStepThatStopsItsServerAndWaitsForItReturns()
+    {
+        var scene = new Scene();
+        EnvServer server = null;
+        scene.OnStep = () => { server.Shutdown(); server.Wait(); };
+        server = Serve(scene);
+        var client = Client(server);
+        PumpUntil(() => scene.Closes == 1);
+        Assert.Equal((1, false), (scene.Steps, scene.Strayed));
+        MainThread.Stop(server);
+        client.Join(Deadline);
+    }
+
+    [Fact]
     public void ShutdownAllRunsWhileTheMainThreadPumps()
     {
         var scene = new Scene();

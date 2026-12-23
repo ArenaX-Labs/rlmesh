@@ -18,17 +18,18 @@ namespace RLMesh.Unity
         internal static void Claim() { id = Thread.CurrentThread.ManagedThreadId; }
 
         /// <summary>Waits until <see cref="Pump"/> has run the call.</summary>
-        internal static T Run<T>(Func<T> call)
+        internal static T Run<T>(Env env, Func<T> call)
         {
             if (Thread.CurrentThread.ManagedThreadId == id) return call();
             var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (calls) calls.Enqueue(() =>
             {
                 // Stopping a server from here would wait for this call, as it would on RLMesh's thread.
-                Callbacks.Inside = true;
+                var outer = Callbacks.Lent;
+                Callbacks.Lent = env;
                 try { done.SetResult(call()); }
                 catch (Exception error) { done.SetException(error); }
-                finally { Callbacks.Inside = false; }
+                finally { Callbacks.Lent = outer; }
             });
             return done.Task.GetAwaiter().GetResult();
         }
