@@ -18,6 +18,7 @@ from ._codec import (
     hashable_node,
     normalize_spec,
     one_or_many,
+    spec_json,
 )
 from .action import Action
 from .action_serialization import action_from_dict, action_to_dict
@@ -332,19 +333,17 @@ class EnvTags:
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible dict form of these tags."""
-        raw = {
+        return normalize_spec("env", self._raw())
+
+    def _raw(self) -> dict[str, Any]:
+        return {
             "observation": obs_node_to_dict(self.observation),
             "action": action_to_dict(self.action),
         }
-        return normalize_spec("env", raw, allow_custom=True)
 
     def to_json(self) -> str:
         """Return these tags serialized as a JSON string."""
-        from ..._rlmesh import adapters_spec_normalize
-
-        return adapters_spec_normalize(
-            "env", json.dumps(self.to_dict(), allow_nan=False), False
-        )
+        return spec_json("env", self._raw())
 
     def to_metadata(self) -> dict[str, Any]:
         """Return a metadata fragment to merge into the env contract."""
@@ -353,7 +352,7 @@ class EnvTags:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EnvTags:
         """Build tags from :meth:`to_dict` output."""
-        canonical = normalize_spec("env", data, allow_custom=True)
+        canonical = normalize_spec("env", data)
         return cls(
             observation=obs_node_from_dict(canonical["observation"]),
             action=action_from_dict(canonical["action"]),

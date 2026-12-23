@@ -13,13 +13,16 @@ from ..._rlmesh import adapters_spec_normalize, adapters_unknown_word
 from .custom_encoding import LOCAL_ARM, CustomEncoding
 
 
+def spec_json(side: str, raw: Mapping[str, Any], *, allow_custom: bool = True) -> str:
+    """A spec dict as canonical JSON; ``allow_custom`` is False where it is published."""
+    return adapters_spec_normalize(side, json.dumps(raw, allow_nan=False), allow_custom)
+
+
 def normalize_spec(
-    side: str, raw: Mapping[str, Any], *, allow_custom: bool
+    side: str, raw: Mapping[str, Any], *, allow_custom: bool = True
 ) -> dict[str, Any]:
-    """Validate and canonicalize a spec dict; ``allow_custom`` is False where it is published."""
-    return json.loads(
-        adapters_spec_normalize(side, json.dumps(raw, allow_nan=False), allow_custom)
-    )
+    """Validate and canonicalize a spec dict."""
+    return json.loads(spec_json(side, raw, allow_custom=allow_custom))
 
 
 def _words(field: str, value: Any) -> Iterator[tuple[str, str]]:
