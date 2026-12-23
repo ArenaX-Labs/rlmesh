@@ -38,8 +38,11 @@ pub(super) fn session_err(err: SessionError) -> Error {
 pub(super) const SERVER_CLOSED: &str = "the server closed";
 
 pub(super) fn core_err(err: &rlmesh::Error) -> Error {
-    // The library classes a server that went away as an error of its code. Only the words tell.
+    // The library classes a server that went away like one that never answered. Only the words tell.
     let text = err.to_string();
+    if text.contains(rlmesh::lockstep::WENT_AWAY) {
+        return error("DISCONNECTED", text);
+    }
     if [SERVER_CLOSED, "zenoh: session closed"]
         .iter()
         .any(|end| text.ends_with(end))

@@ -12,7 +12,7 @@ use rlmesh_session::wire::{
 use tokio_util::sync::CancellationToken;
 
 use crate::ErrorCode;
-use crate::lockstep::error::{GymError, failure_from_json};
+use crate::lockstep::error::{GymError, WENT_AWAY, failure_from_json};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -470,7 +470,7 @@ pub(crate) fn failure(json: &[u8], robot: &ParticipantId) -> Option<GymError> {
     let stopped = (failure.code, &failure.message) == (stopped.code, &stopped.message);
     Some(match stopped {
         true => GymError::Closed(format!(
-            "the served env '{robot}' went away before it answered: its server was told to stop"
+            "the served env '{robot}' {WENT_AWAY}: its server was told to stop"
         )),
         false => GymError::Env(failure),
     })

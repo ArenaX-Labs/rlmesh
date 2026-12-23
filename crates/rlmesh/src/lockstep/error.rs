@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 
 use crate::{EnvironmentError, ErrorCode};
 
+/// In the text of an error whose server was reached and is gone, and in no other.
+pub const WENT_AWAY: &str = "went away before it answered";
+
 /// The text of [`GymError::Stopped`]: a call that finds out on its own way to the env fails with it.
 pub const STOPPED_SERVING: &str = "the env stopped serving";
 

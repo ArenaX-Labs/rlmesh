@@ -461,10 +461,7 @@ test("a reset that closes its server is the last of every copy, and the run says
   let resets = 0;
   const reset = () => (resets++, void server.close(), here);
   server = await serve(still(undefined, { reset }), FREE, { numEnvs: 3 });
-  await assert.rejects(run(model(), server.address, { episodes: 3 }), ({ code, message }) => {
-    assert.match(`${code}: ${message}`, /its server was told to stop$|^DISCONNECTED: /);
-    return true;
-  });
+  await assert.rejects(run(model(), server.address, { episodes: 3 }), { code: "DISCONNECTED" });
   await server.closed;
   assert.equal(resets, 1);
 });
