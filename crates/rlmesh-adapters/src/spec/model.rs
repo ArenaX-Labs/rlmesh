@@ -86,7 +86,7 @@ impl<'de, N: TreeNode> Visitor<'de> for NodeVisitor<N> {
 }
 
 fn child<N: TreeNode, E: serde::de::Error>(step: String, node: serde_json::Value) -> Result<N, E> {
-    N::deserialize(node).map_err(|error| E::custom(parse::under(step, error)))
+    N::deserialize(node).map_err(|error| E::custom(parse::at_step(step, error)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
