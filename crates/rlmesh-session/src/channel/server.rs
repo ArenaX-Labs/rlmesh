@@ -1106,10 +1106,6 @@ impl Serving {
         self.shared.lock().core.config().clone()
     }
 
-    pub fn failure(&self) -> Option<String> {
-        self.status.borrow().clone()
-    }
-
     pub fn failed(&self) -> impl Future<Output = String> + Send + 'static {
         let mut status = self.status.clone();
         async move {
