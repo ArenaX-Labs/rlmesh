@@ -70,14 +70,12 @@ impl Packed {
 }
 
 impl Controller {
-    /// The leases it commands every one of its parts with now; `None` while one is missing, a
-    /// higher class has one of its parts, or one is not declared as it was settled.
+    /// The leases it commands every one of its parts with now; `None` while one is missing or has
+    /// no sender yet, a higher class has one of its parts, or one is not declared as it was
+    /// settled.
     pub(super) fn under(&self) -> Option<Under> {
-        let tokens: Vec<(ChannelId, LeaseToken)> = self
-            .leases()
-            .iter()
-            .map(|lease| (lease.channel, lease.token))
-            .collect();
+        self.leases.sync(&self.participant);
+        let tokens = self.leases.sending(self.participant.clock().now_ns());
         let binding = self.binding();
         if tokens.len() < binding.channels().len() {
             return None;

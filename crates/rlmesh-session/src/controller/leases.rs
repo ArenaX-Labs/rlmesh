@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::spec::Binding;
-use crate::wire::{AuthoritySnapshot, ChannelId, ClockMode, CtlReply, Lease, Mode, ParticipantId};
+use crate::wire::{
+    AuthoritySnapshot, ChannelId, ClockMode, CtlReply, Lease, LeaseToken, Mode, ParticipantId,
+};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -310,7 +312,7 @@ impl Leases {
         if together && asked < unheld.len() {
             return Ok(());
         }
-        let mut granted = Vec::new();
+        let mut granted = false;
         let mut refused = None;
         for (_, channels) in robots {
             let command = self.group().request_some(
@@ -319,6 +321,8 @@ impl Leases {
                 ttl_ns,
                 participant.clock().now_ns(),
             );
+            #[cfg(test)]
+            tests::held_back(tests::Point::Lease, participant.id(), &channels).await;
             let reply = match participant.command(command).await {
                 Ok(reply) => reply,
                 Err(err) => {
@@ -332,28 +336,38 @@ impl Leases {
             match &reply.result {
                 Ok(()) => {
                     self.note_taken(participant.id(), &reply);
-                    granted.extend(reply.leases.iter().cloned());
+                    granted = true;
                 }
                 Err(err) => refused = Some(SessionError::Rejected(err.clone())),
             }
         }
-        if granted.is_empty()
-            && let Some(err) = refused
-        {
+        if !granted && let Some(err) = refused {
             return Err(err);
         }
-        self.stand_down(participant).await?;
+        self.stand_down(participant).await
+    }
+
+    pub(super) fn sending(&self, now_ns: i64) -> Vec<(ChannelId, LeaseToken)> {
+        let publishers = self.publishers();
+        let held = self.group().held(now_ns);
+        held.iter()
+            .map(|lease| (lease.channel, lease.token))
+            .filter(|(channel, token)| publishers.get(channel).is_some_and(|p| p.token() == *token))
+            .collect()
+    }
+
+    async fn open_senders(&self, participant: &Participant) -> Result<(), SessionError> {
+        let _request = self.request.lock().await;
         if self.apart() {
             return Ok(());
         }
-        for lease in &granted {
-            let current = self
-                .publishers()
-                .get(&lease.channel)
-                .is_some_and(|p| p.token() == lease.token);
-            if current {
-                continue;
-            }
+        let now = participant.clock().now_ns();
+        let sending = self.sending(now);
+        let mut unopened = self.group().held(now);
+        unopened.retain(|lease| !sending.contains(&(lease.channel, lease.token)));
+        for lease in &unopened {
+            #[cfg(test)]
+            tests::held_back(tests::Point::Sender, participant.id(), &[lease.channel]).await;
             let publisher = participant.chunk_publisher(lease).await?;
             let part = participant
                 .authority()
@@ -453,6 +467,9 @@ pub(super) async fn keep_leases(
                 () = cancel.cancelled() => return,
                 () = tokio::time::sleep(REQUEST_GAP) => {}
             }
+        }
+        if let Err(err) = leases.open_senders(&participant).await {
+            debug!(participant = %participant.id(), %err, "opening a chunk sender failed");
         }
         tokio::select! {
             () = cancel.cancelled() => return,
