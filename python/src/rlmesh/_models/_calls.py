@@ -32,6 +32,20 @@ class ModelCalls:
         self._serves: dict[int, Callable[[], None]] = {}
         self._next_serve = 0
         self._inside: Callable[[], bool] = lambda: False
+        self.preprocess = threading.Lock()
+
+    def renew_in_child(self) -> None:
+        """Forget the parent's other threads: none is here to end its call or to give back a lock."""
+        here = threading.get_ident()
+        self._state, self.preprocess = threading.Condition(), threading.Lock()
+        self._serves = {}
+        self._next_ticket = self._serving_ticket
+        if self._owner == here:
+            self._next_ticket += 1
+        else:
+            self._owner = None
+        if self._phase == "closing" and self._closing_thread != here:
+            self._phase, self._closing_thread = "closed", None
 
     def also_inside(self, check: Callable[[], bool]) -> None:
         """Count threads ``check`` claims, the model's own predict threads, as inside a call."""

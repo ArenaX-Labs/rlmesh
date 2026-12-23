@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ErrorCode;
 use crate::lockstep::error::{GymError, WENT_AWAY, failure_from_json};
+use crate::per_process::PerProcess;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -135,13 +136,11 @@ struct RunningCall {
     finished: Finished,
 }
 
-static RUNNING_CALLS: std::sync::Mutex<Vec<RunningCall>> = std::sync::Mutex::new(Vec::new());
+static RUNNING_CALLS: PerProcess<std::sync::Mutex<Vec<RunningCall>>> = PerProcess::new();
 static CALL_IDS: AtomicU64 = AtomicU64::new(0);
 
 fn running_calls() -> std::sync::MutexGuard<'static, Vec<RunningCall>> {
-    RUNNING_CALLS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    RUNNING_CALLS.lock()
 }
 
 fn overlap(a: &[u32], b: &[u32]) -> bool {

@@ -657,6 +657,7 @@ impl SessionAddress {
         host_timeout: Duration,
         finish: impl FnOnce(&mut ParticipantConfig),
     ) -> Result<Participant, SessionError> {
+        crate::transport::refuse_forked_child()?;
         let deadline = crate::clock::deadline_after(host_timeout);
         let probe_after = tokio::time::Instant::now() + hosting::PROBE_AFTER;
         let mut probed = false;

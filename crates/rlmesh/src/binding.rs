@@ -25,6 +25,7 @@ pub use crate::editions::{
 pub use crate::editions::{
     described_driver_defaults, resolve_workflow_edition, validate_workflow_edition,
 };
+pub use crate::per_process::PerProcess;
 pub use rlmesh_session::wire::version::PROTOCOL_GENERATION;
 
 pub use crate::ready::{Announce, Ready, set_ready_hook};

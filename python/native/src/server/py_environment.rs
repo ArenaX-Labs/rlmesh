@@ -16,6 +16,7 @@ use rlmesh_spaces::spaces::{PolicyOutcome, SpaceSpec, ValidationPolicy};
 use rlmesh_spaces::{AutoresetMode, EnvContract, MetaMap, MetaValue, SpaceValue};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::conversion::{
@@ -623,7 +624,7 @@ fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
     })
 }
 
-static RESET_OPTIONS_WARNED: std::sync::Once = std::sync::Once::new();
+static RESET_OPTIONS_WARNED: AtomicBool = AtomicBool::new(false);
 
 fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> bool {
     let probe = || -> PyResult<bool> {
@@ -654,12 +655,12 @@ fn set_reset_options(
     if reset_accepts_options(py, env_ref) {
         return kwargs.set_item("options", meta_map_to_pydict(py, options)?);
     }
-    RESET_OPTIONS_WARNED.call_once(|| {
+    if !RESET_OPTIONS_WARNED.swap(true, Ordering::Relaxed) {
         tracing::warn!(
             "reset options were requested but this environment's reset() takes no \
              options parameter; resetting without them",
         );
-    });
+    }
     Ok(())
 }
 

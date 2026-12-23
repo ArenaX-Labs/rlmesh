@@ -4,19 +4,18 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::thread::JoinHandle;
+
+use crate::per_process::PerProcess;
 
 const ENCODER: &str = "libx264";
 
 const STDERR_LIMIT: usize = 64 * 1024;
 
 pub(super) fn require(program: &Path) -> io::Result<()> {
-    static CHECKED: OnceLock<Mutex<HashMap<PathBuf, Result<(), String>>>> = OnceLock::new();
-    let mut checked = CHECKED
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
+    static CHECKED: PerProcess<Mutex<HashMap<PathBuf, Result<(), String>>>> = PerProcess::new();
+    let mut checked = CHECKED.lock();
     checked
         .entry(program.to_path_buf())
         .or_insert_with(|| probe(program))

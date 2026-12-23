@@ -63,6 +63,13 @@ class Concurrency:
         self._thread: threading.Thread | None = None
         self._pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._local = threading.local()
+        self._parents: object = None
+
+    def renew_in_child(self) -> None:
+        # Kept, as an event loop that is dropped while it "runs" complains.
+        self._parents = self._loop, self._thread, self._pool
+        self._lock = threading.Lock()
+        self._loop = self._thread = self._pool = None
 
     def owns_current_thread(self) -> bool:
         return getattr(self._local, "owned", False)

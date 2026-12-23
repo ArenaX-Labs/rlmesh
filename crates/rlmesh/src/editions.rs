@@ -2,6 +2,8 @@
 //! edition never moves one that declares none. Nothing is negotiated.
 #![allow(missing_docs)]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{Error, Result};
 
 /// The newest: the one to declare in new source.
@@ -161,8 +163,10 @@ pub fn resolve_workflow_edition(declared: Option<&str>) -> Result<String> {
         Some(declared) => validate_workflow_edition(declared),
         None => {
             if let Some(notice) = Edition::undeclared_notice() {
-                static NOTICED: std::sync::Once = std::sync::Once::new();
-                NOTICED.call_once(|| tracing::warn!("{notice}"));
+                static NOTICED: AtomicBool = AtomicBool::new(false);
+                if !NOTICED.swap(true, Ordering::Relaxed) {
+                    tracing::warn!("{notice}");
+                }
             }
             Ok(Edition::undeclared().name().to_string())
         }

@@ -176,7 +176,7 @@ def test_a_container_publishing_only_its_one_port_serves(
     gate_images: GateImages,
 ) -> None:
     identity, key = launch_identity()
-    with sandbox_session._PORTS_LOCK:  # pyright: ignore[reportPrivateUsage]
+    with sandbox_session._ports_lock:  # pyright: ignore[reportPrivateUsage]
         base = sandbox_session_port()
         container = docker(
             "run",

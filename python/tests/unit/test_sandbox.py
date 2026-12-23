@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -104,6 +105,43 @@ def test_sandbox_cleanup_runs_on_remote_attach_exception(
     with pytest.raises(RuntimeError, match="attach failed"):
         rlmesh.SandboxEnv("CartPole-v1")
 
+    assert _stopped(fake_docker) == ["container-1"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("kind", ["env", "model"])
+def test_a_forked_child_leaves_its_parents_container_alone(
+    kind: str, monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
+) -> None:
+    from rlmesh._sandbox._model import SandboxModel
+
+    monkeypatch.setattr(native, "PyEnvClient", _OkClient)
+    made: Any
+    if kind == "env":
+        made, end, use = rlmesh.SandboxEnv("CartPole-v1"), "close", "_lend_to_run"
+    else:
+        made, end, use = SandboxModel("docker://image"), "shutdown", "serve"
+        made._container_id = "container-1"
+    read, write = os.pipe()
+    child = os.fork()
+    if child == 0:
+        said = ""
+        try:
+            with getattr(made, use)():
+                pass
+        except RuntimeError as refused:
+            said = str(refused)
+        getattr(made, end)()
+        made.__del__()
+        os.write(write, f"{_stopped(fake_docker)} {said}".encode())
+        os._exit(0)
+    os.waitpid(child, 0)
+    said = os.read(read, 1000).decode()
+    os.close(read)
+    os.close(write)
+    assert said.startswith("[] this Sandbox"), said
+    assert "belongs to the process it was made in" in said
+    getattr(made, end)()
     assert _stopped(fake_docker) == ["container-1"]
 
 

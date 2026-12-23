@@ -681,6 +681,326 @@ def test_a_forked_child_neither_uses_nor_ends_its_parents_connection() -> None:
         assert "spawn or forkserver" in refusal, refusal
 
 
+_FORKS_AFTER = """
+import os, signal, sys, rlmesh
+from rlmesh import spaces
+
+class Env:
+    observation_space = action_space = spaces.Discrete(2)
+    def reset(self, *, seed=None, options=None):
+        return 0, {}
+    def step(self, action):
+        return 1, 1.0, True, False, {}
+    def close(self):
+        pass
+
+def run():
+    assert rlmesh.Model(lambda _: 0).run(Env(), episodes=2).num_episodes == 2
+
+def bind():
+    with rlmesh.Model(lambda _: 0).bind(Env()) as binding:
+        binding.reset()
+        assert binding.step()[1] == 1.0
+
+def connect():
+    remote = rlmesh.RemoteEnv(sys.argv[3])
+    remote.reset()
+    remote.close()
+
+before, after = globals()[sys.argv[1]], globals()[sys.argv[2]]
+before()
+child = os.fork()
+if child == 0:
+    signal.alarm(20)  # one that waits for ever ends the child by this signal
+    after()
+    grandchild = os.fork()
+    if grandchild == 0:
+        run()
+        os._exit(0)
+    os._exit(os.waitpid(grandchild, 0)[1])
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+before()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("run", "run"),
+        ("run", "bind"),
+        ("run", "connect"),
+        ("bind", "run"),
+        ("connect", "run"),
+        ("connect", "bind"),
+    ],
+)
+def test_a_forked_child_runs_models_whatever_its_parent_ran(
+    before: str, after: str
+) -> None:
+    import subprocess
+    import sys
+
+    server = env_server(TinyEnv())
+    server.start()
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-c", _FORKS_AFTER, before, after, server.address],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+    assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
+
+
+_FORKS_WITH_ITS_MODEL = """
+import os, signal, sys, threading, time
+import gymnasium as gym, numpy as np, rlmesh, rlmesh.numpy
+
+class Env(gym.Env):
+    observation_space = gym.spaces.Box(-1, 1, (1,), np.float32)
+    action_space = gym.spaces.Discrete(2)
+    def reset(self, **_):
+        return np.zeros(1, np.float32), {}
+    def step(self, action):
+        return np.zeros(1, np.float32), 1.0, True, False, {}
+
+in_predict, go = threading.Event(), threading.Event()
+
+class Waits(rlmesh.numpy.Model):
+    def predict(self, observation):
+        if os.getpid() == parent:
+            in_predict.set()
+            go.wait(30)
+        return 0
+
+class Overlaps(rlmesh.numpy.Model):
+    concurrency = 2
+    def predict(self, observation):
+        return np.int64(0)
+
+class Asynchronous(rlmesh.numpy.Model):
+    async def predict(self, observation):
+        return np.int64(0)
+
+class Prepares(rlmesh.numpy.Model):
+    def preprocess(self, observation, *_):
+        if os.getpid() == parent:
+            in_predict.set()
+            go.wait(30)
+        return observation
+    def predict(self, observation, *_):
+        return 0
+
+def run(model):
+    lanes = gym.vector.SyncVectorEnv([Env, Env])
+    assert model.run(lanes, episodes=2).num_episodes == 2
+
+def run_one(model):
+    assert model.run(Env(), episodes=1).num_episodes == 1
+
+def bind(model):
+    with model.bind(Env()) as binding:
+        binding.reset()
+        assert binding.step()[1] == 1.0
+
+def close(model):
+    model.close()
+
+parent = os.getpid()
+kind, use = globals()[sys.argv[1]], globals()[sys.argv[2]]
+model = kind()
+if kind in (Waits, Prepares):
+    busy = threading.Thread(target=lambda: model.run(Env(), episodes=1))
+    busy.start()
+    assert in_predict.wait(20)
+else:
+    run(model)
+child = os.fork()
+if child == 0:
+    signal.alarm(20)  # one that waits for ever ends the child by this signal
+    use(model)
+    sys.exit(0)
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+go.set()
+if kind in (Waits, Prepares):
+    busy.join()
+model.run(Env(), episodes=1)
+print("parent goes on", flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("use", ["run", "bind", "close"])
+@pytest.mark.parametrize("model", ["Overlaps", "Asynchronous", "Waits", "Prepares"])
+def test_a_forked_child_uses_its_parents_model(model: str, use: str) -> None:
+    import subprocess
+    import sys
+
+    if use == "run" and model in {"Waits", "Prepares"}:
+        use = "run_one"
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_WITH_ITS_MODEL, model, use],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout.splitlines() == ["child ended with 0", "parent goes on"], ran
+
+
+_FORKS_IN_A_FIRST_RUN = """
+import importlib.abc, importlib.util, os, signal, sys, threading, time, rlmesh
+from rlmesh import spaces
+
+class Env:
+    observation_space = action_space = spaces.Discrete(2)
+    def reset(self, *, seed=None, options=None):
+        return 0, {}
+    def step(self, action):
+        return 1, 1.0, True, False, {}
+    def close(self):
+        pass
+
+started = threading.Event()
+
+class Slowly(importlib.abc.MetaPathFinder):
+    # The first import of ours that a model needs takes its time.
+    def find_spec(self, name, path, target=None):
+        if not name.startswith("rlmesh.") or started.is_set():
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        run_it = spec.loader.exec_module
+        def slowly(module):
+            started.set()
+            time.sleep(0.5)
+            run_it(module)
+        spec.loader.exec_module = slowly
+        return spec
+
+def run():
+    assert rlmesh.Model(lambda _: 0).run(Env(), episodes=2).num_episodes == 2
+
+sys.meta_path.insert(0, Slowly())
+first = threading.Thread(target=run)
+first.start()
+assert started.wait(20)
+child = os.fork()
+if child == 0:
+    signal.alarm(20)  # one that waits for ever ends the child by this signal
+    run()
+    os._exit(0)
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+first.join()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+def test_a_fork_during_the_first_run_waits_for_its_imports() -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_IN_A_FIRST_RUN],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
+
+
+_FORKS_WITH_A_LOCK = """
+import importlib, importlib.machinery, logging, os, signal, sys, threading, rlmesh
+from rlmesh import _exit
+
+_exit._IMPORTS_S = 0.3
+held = logging._lock if sys.argv[1] == "logging's lock" else threading.Lock()
+began = threading.Event()
+
+class Wants:
+    def find_spec(self, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, self) if name == "rlmesh.wants" else None
+    def create_module(self, spec):
+        return None
+    def exec_module(self, module):
+        began.set()
+        with held:
+            pass
+
+sys.meta_path.insert(0, Wants())
+signal.alarm(20)  # ends a fork that waits for ever
+with held:
+    wants = threading.Thread(target=importlib.import_module, args=("rlmesh.wants",))
+    wants.start()
+    assert began.wait(20)
+    child = os.fork()
+    if child == 0:
+        os._exit(0)
+wants.join()
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("lock", ["the program's lock", "logging's lock"])
+def test_a_fork_ends_though_an_import_wants_a_lock_of_the_forking_thread(
+    lock: str,
+) -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_WITH_A_LOCK, lock],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
+
+
+_FORKS_AFTER_A_RUN_ELSEWHERE = """
+import os, signal, sys, rlmesh
+
+def run():
+    rlmesh.Model(lambda _: 0).run(sys.argv[1], episodes=1, max_episode_steps=1)
+
+run()
+child = os.fork()
+if child == 0:
+    signal.alarm(20)
+    try:
+        run()
+    except RuntimeError as refused:
+        print(refused, flush=True)
+    os._exit(0)
+assert os.waitpid(child, 0)[1] == 0
+run()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+def test_a_forked_child_is_told_why_it_cannot_run_against_a_served_env() -> None:
+    import subprocess
+    import sys
+
+    server = env_server(TinyEnv())
+    server.start()
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-c", _FORKS_AFTER_A_RUN_ELSEWHERE, server.address],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+    assert ran.returncode == 0, ran
+    assert "cannot connect from a process forked" in ran.stdout, ran
+    assert "spawn or forkserver" in ran.stdout, ran
+
+
 _FORKS_WHILE_SERVING = """
 import os, signal, sys, rlmesh
 from rlmesh import spaces

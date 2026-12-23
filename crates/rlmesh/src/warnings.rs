@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::Result;
+use crate::per_process::PerProcess;
 
 /// A warning category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -136,12 +137,9 @@ fn deliver(warning: &Warning) -> Result<()> {
 
 #[allow(clippy::print_stderr)]
 fn default_handler(warning: &Warning) {
-    static SEEN: Mutex<Option<HashSet<(WarningCategory, String)>>> = Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|err| err.into_inner());
-    if seen
-        .get_or_insert_with(HashSet::new)
-        .insert((warning.category, warning.message.clone()))
-    {
+    static SEEN: PerProcess<Mutex<HashSet<(WarningCategory, String)>>> = PerProcess::new();
+    let mut seen = SEEN.lock();
+    if seen.insert((warning.category, warning.message.clone())) {
         eprintln!("rlmesh: {warning}");
     }
 }

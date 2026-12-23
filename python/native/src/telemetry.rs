@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 
+use rlmesh::binding::PerProcess;
 use rlmesh::binding::lock::Mutex;
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt, registry};
 
 pub fn init_tracing(process_role: &'static str) {
-    static INIT: OnceLock<()> = OnceLock::new();
+    static INIT: PerProcess<()> = PerProcess::new();
 
     INIT.get_or_init(|| {
         let filter = EnvFilter::try_from_default_env()

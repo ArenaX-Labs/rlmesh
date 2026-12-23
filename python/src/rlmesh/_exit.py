@@ -13,6 +13,7 @@ And so it may, on 3.14 too, when a Ctrl-C ends the exit's wait.
 
 from __future__ import annotations
 
+import _thread
 import atexit
 import contextlib
 import os
@@ -26,6 +27,10 @@ if TYPE_CHECKING:
     from ._models.base import ModelBase
     from ._server import EnvServer
 
+#: Every model of this process, by ``id``, held weakly: one may not be hashable.
+living_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
+    weakref.WeakValueDictionary()
+)
 #: Models serving in this process, by ``id``, held weakly.
 serving_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
     weakref.WeakValueDictionary()
@@ -39,6 +44,7 @@ _LIMIT_S = 5.0
 _TELL_S = 1.0
 #: At least, also when the bindings used up the limit: such a thread only needs Python's lock.
 _ARRIVE_S = 1.0
+_IMPORTS_S = 2.0
 _PYTHON_STOPS_THREADS = sys.version_info >= (3, 14)
 
 
@@ -122,12 +128,33 @@ def _what_runs(threads: list[int]) -> str:
 _ = atexit.register(_at_exit)
 
 
+def _finish_imports() -> None:
+    """Wait for the modules of ours that another thread is importing, as a first run does.
+
+    A forked child would wait for that thread for ever. The wait has an end, as that thread may need
+    a lock that this one holds.
+    """
+    locks = getattr(sys.modules.get("importlib._bootstrap"), "_module_locks", {})
+    ends, here = time.monotonic() + _IMPORTS_S, _thread.get_ident()
+    while time.monotonic() < ends:
+        held = [lock() for name, lock in list(locks.items()) if _is_ours(name)]
+        if all(lock is None or lock.owner in (None, here) for lock in held):
+            return
+        time.sleep(0.001)
+
+
+def _is_ours(name: object) -> bool:
+    return isinstance(name, str) and name.startswith("rlmesh.")
+
+
 def _forget() -> None:
     # They run on the parent's threads, which a forked child does not have.
     bindings.clear()
     serving_models.clear()
     env_servers.clear()
+    for model in list(living_models.values()):
+        model._renew_in_child()  # pyright: ignore[reportPrivateUsage]
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_forget)
+    os.register_at_fork(before=_finish_imports, after_in_child=_forget)

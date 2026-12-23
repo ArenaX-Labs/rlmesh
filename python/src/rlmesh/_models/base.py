@@ -5,7 +5,6 @@ import dataclasses
 import functools
 import inspect
 import os
-import threading
 import weakref
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import (
@@ -19,7 +18,7 @@ from typing import (
     overload,
 )
 
-from .._exit import serving_models
+from .._exit import living_models, serving_models
 from .._load_native import load_native
 from .._upgrade import (
     BIND_HAS_NO_CLOCK,
@@ -267,12 +266,11 @@ class ModelBase(Generic[ObsT, ActT]):
             return self._call_gate.gated(corner)
         preprocess = corner.preprocess
         calls = self._call_gate
-        lock = self._preprocess_lock
 
         def gated_preprocess(observation: object) -> object:
             if calls.closed:
                 raise RuntimeError(CLOSED_TEXT)
-            with lock:
+            with calls.preprocess:
                 return preprocess(observation)
 
         return SplitCorner(
@@ -424,7 +422,7 @@ class ModelBase(Generic[ObsT, ActT]):
         concurrency: int | None = None,
     ) -> None:
         self._call_gate = ModelCalls()
-        self._preprocess_lock = threading.Lock()
+        living_models[id(self)] = self
         self._bridge.ensure_available()
 
         def _overridden(method_name: str) -> Corner | None:
@@ -858,6 +856,15 @@ class ModelBase(Generic[ObsT, ActT]):
             concurrency,
             observe,
         )
+
+    def _renew_in_child(self) -> None:
+        self._call_gate.renew_in_child()
+        # Another thread may have been making this model.
+        concurrency: Concurrency | None = getattr(self, "_predict_concurrency", None)
+        if concurrency is not None:
+            concurrency.renew_in_child()
+        # The parent's may be in a run that ends in the parent only.
+        self._native_worker = None
 
     def _close_with(self, authored: Callable[[], object] | None) -> None:
         calls = self._call_gate

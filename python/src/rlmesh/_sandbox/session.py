@@ -32,7 +32,20 @@ SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS = 30.0
 
 _READY_ATTEMPT_SECONDS = 1.0
 #: Held from picking free ports until ``docker run`` binds them.
-_PORTS_LOCK = threading.Lock()
+_ports_lock = threading.Lock()
+OF_ANOTHER_PROCESS = (
+    "this {} belongs to the process it was made in: make one in this process, or start it with "
+    "spawn or forkserver"
+)
+
+
+def _renew_in_child() -> None:
+    global _ports_lock
+    _ports_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_renew_in_child)
 
 
 def normalize_gpus(gpus: str | int | None) -> str | None:
@@ -276,6 +289,8 @@ class SandboxLifecycle:
     sandbox: SandboxInfo
     _on_loan: bool = False
     _death: str | None = None
+    #: The one whose container it is: a forked child leaves it alone.
+    _process: int | None = None
     _client: Any
 
     if TYPE_CHECKING:
@@ -297,6 +312,8 @@ class SandboxLifecycle:
 
         A second loan is refused before anything is let go.
         """
+        if self._process not in (None, os.getpid()):
+            raise RuntimeError(OF_ANOTHER_PROCESS.format(type(self).__name__))
         if self._death is not None:
             raise RuntimeError(self._death)
         if self._on_loan:
@@ -343,6 +360,7 @@ class SandboxLifecycle:
     def _attach(self, connect_timeout_seconds: float) -> None:
         """Stops the container on a failure; ``_closed`` only once that worked, so a later close tries again."""
         sandbox = self.sandbox
+        self._process = os.getpid()
         self._connect_timeout = connect_timeout_seconds
         try:
             wait_serving(
@@ -366,7 +384,7 @@ class SandboxLifecycle:
         self._stop()
 
     def _stop(self) -> None:
-        if self._closed:
+        if self._closed or self._process not in (None, os.getpid()):
             return
         sandbox = getattr(self, "sandbox", None)
         remote_error: BaseException | None = None
@@ -496,7 +514,7 @@ def start_prebuilt_container(
             raise RuntimeError(f"could not pull prebuilt image {image!r}{detail}")
     # The secret reaches docker through its environment, never argv.
     identity, key = docker.host_identity()
-    with _PORTS_LOCK:
+    with _ports_lock:
         host_port = docker.session_port()
         env_vars = {
             "RLMESH_ADDRESS": f"0.0.0.0:{host_port}",
