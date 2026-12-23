@@ -26,7 +26,7 @@ mod staged;
 pub(crate) use corners::ShortChunkWarned;
 pub use corners::{chunk_length_text, short_chunk_text};
 use predict::{GroupLane, predict_grouped_fused, predict_route};
-use route::{HeldCells, RouteEntry, Routes, SpecLessHorizons, frame_history_limit};
+use route::{HeldCells, RouteEntry, Routes, SpecLessHorizons};
 use setup::AdaptedRouteSetup;
 
 pub struct AdaptedModelHandler {
@@ -37,7 +37,7 @@ pub struct AdaptedModelHandler {
     held: Arc<HeldCells>,
     adapter_ns: Arc<AtomicU64>,
     short_chunk_warned: Arc<ShortChunkWarned>,
-    history_limit: u64,
+    history_limit: Result<u64>,
 }
 
 impl AdaptedModelHandler {
@@ -50,7 +50,7 @@ impl AdaptedModelHandler {
             held: Arc::new(HeldCells::default()),
             adapter_ns: Arc::new(AtomicU64::new(0)),
             short_chunk_warned: Arc::new(ShortChunkWarned::default()),
-            history_limit: frame_history_limit(),
+            history_limit: crate::settings::frame_history_limit(),
         }
     }
 
@@ -227,7 +227,7 @@ impl ModelHandler for AdaptedModelHandler {
             predict: Arc::clone(&self.predict),
             spec_less_horizons: Arc::clone(&self.spec_less_horizons),
             held: Arc::clone(&self.held),
-            history_limit: self.history_limit,
+            history_limit: self.history_limit.clone(),
         }))
     }
 

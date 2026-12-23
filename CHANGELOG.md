@@ -58,6 +58,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
   - `RLMESH_LOCKSTEP_RECORD` is gone: setting it records nothing. Keep an evaluation's episodes with `rlmesh.recorder.Recorder`.
   - A stepped run or a `RemoteEnv` pointed at a robot's address raises `ValueError` at once and says to use the wall clock.
 
+- **A mistyped `RLMESH_VALIDATION_POLICY`, `RLMESH_EPISODE_CAPACITY` or `RLMESH_FRAME_HISTORY_LIMIT_BYTES` is refused by name.** Before: a policy such as `strikt` meant `warn`, and a limit that is not a whole number meant the default, without a word. After: serving or running raises `ValueError`, naming the variable, its value and what it takes: `warn`, `strict` or `off`, or a whole number. A blank value still counts as unset, and `rlmesh doctor` names a mistyped one as a finding.
+
 ### Added
 
 - **A `Box` may have the shape `()`, as in Gymnasium.** An env with `Box(0, 1, shape=())` can be served and run. The env and the model get a value of shape `()` with its dtype: a NumPy, torch or jax array, an `rlmesh.Tensor`, or a `Tensor` in the other languages. JavaScript gives a list of one number. `contains(0.5)` is true. A dimension of 0 is still refused.

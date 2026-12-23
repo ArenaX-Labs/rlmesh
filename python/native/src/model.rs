@@ -17,7 +17,8 @@ mod route;
 mod worker;
 
 pub(crate) use functions::{
-    episode_seed, model_answers, model_describe, predict_seed, resolve_execution_horizon,
+    episode_capacity, episode_seed, model_answers, model_describe, predict_seed,
+    resolve_execution_horizon,
 };
 
 /// Shared: the pump of answers outlives a client, and a runtime for each model would leak threads.
