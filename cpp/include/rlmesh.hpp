@@ -1204,24 +1204,6 @@ RLMeshSpace* make(Call call) {
 
 [[noreturn]] inline void type_error(const char* what) { throw rlmesh::TypeError(what); }
 
-[[noreturn]] inline void last(RLMeshStatus status) {
-  rlmesh::detail::check_status(status);
-  throw RLMeshException("missing C error");
-}
-
-inline std::string take_bytes(RLMeshBytes bytes) {
-  std::string out(reinterpret_cast<const char*>(bytes.data), bytes.len);
-  rlmesh_bytes_free(bytes);
-  return out;
-}
-
-inline RLMeshStr str(std::string_view text) {
-  RLMeshStr out{};
-  out.data = text.data();
-  out.len = text.size();
-  return out;
-}
-
 }  // namespace detail
 
 /// One Box bound, exact in its domain: built implicitly from any arithmetic
@@ -1299,11 +1281,7 @@ class SpaceSpec {
   /// A fresh space with its own sampler.
   inline Space to_space() const;
   /// Gymnasium-style text.
-  std::string to_string() const {
-    RLMeshBytes bytes = {nullptr, 0, 0};
-    rlmesh::detail::check_status(rlmesh_space_spec_repr(ptr_, &bytes));
-    return detail::take_bytes(bytes);
-  }
+  std::string to_string() const { return rlmesh::detail::text(rlmesh_space_spec_repr, ptr_); }
 
  private:
   explicit SpaceSpec(RLMeshSpaceSpec* ptr) : ptr_(ptr) {}
@@ -1320,10 +1298,7 @@ class Space {
  public:
   /// `Space(spec)`.
   static Space from_spec(const SpaceSpec& spec) {
-    RLMeshSpace* out = nullptr;
-    RLMeshStatus status = rlmesh_space_new(spec.raw(), &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Space(out);
+    return Space(rlmesh::detail::output<RLMeshSpace*>(rlmesh_space_new, spec.raw()));
   }
   /// Adopt an owned handle.
   static Space adopt(RLMeshSpace* ptr) { return Space(ptr); }
@@ -1360,18 +1335,11 @@ class Space {
     return used;
   }
   Value sample() const {
-    RLMeshValue* out = nullptr;
-    RLMeshStatus status = rlmesh_space_sample(ptr_, &out);
-    if (status != RLMESH_OK) detail::last(status);
-    return Value::adopt(out);
+    return Value::adopt(rlmesh::detail::output<RLMeshValue*>(rlmesh_space_sample, ptr_));
   }
   bool contains(const Value& value) const { return rlmesh_space_contains(ptr_, value.raw()); }
 
-  std::string to_string() const {
-    RLMeshBytes bytes = {nullptr, 0, 0};
-    rlmesh::detail::check_status(rlmesh_space_repr(ptr_, &bytes));
-    return detail::take_bytes(bytes);
-  }
+  std::string to_string() const { return rlmesh::detail::text(rlmesh_space_repr, ptr_); }
 
   inline std::optional<Box> as_box() const;
   inline std::optional<Discrete> as_discrete() const;
@@ -1389,10 +1357,7 @@ class Space {
 };
 
 inline Space SpaceSpec::to_space() const {
-  RLMeshSpace* out = nullptr;
-  RLMeshStatus status = rlmesh_space_spec_to_space(ptr_, &out);
-  if (status != RLMESH_OK) detail::last(status);
-  return Space::adopt(out);
+  return Space::adopt(rlmesh::detail::output<RLMeshSpace*>(rlmesh_space_spec_to_space, ptr_));
 }
 
 namespace detail {
@@ -1475,7 +1440,7 @@ class Dict : public Space {
           std::vector<RLMeshStr> keys;
           std::vector<const RLMeshSpaceSpec*> specs;
           for (const auto& [key, spec] : spaces) {
-            keys.push_back(detail::str(key));
+            keys.push_back(rlmesh::detail::str(key));
             specs.push_back(spec.raw());
           }
           return rlmesh_dict_new(keys.data(), specs.data(), spaces.size(), out);
@@ -1513,7 +1478,7 @@ class Dict : public Space {
   std::vector<std::pair<std::string, Space>> spaces() const { return items(); }
   std::optional<Space> get(std::string_view key) const {
     const RLMeshSpace* child = nullptr;
-    rlmesh::detail::check_status(rlmesh_dict_get(ptr_, detail::str(key), &child));
+    rlmesh::detail::check_status(rlmesh_dict_get(ptr_, rlmesh::detail::str(key), &child));
     if (child == nullptr) {
       return std::nullopt;
     }
@@ -1707,10 +1672,9 @@ inline spaces::Box box_elementwise(const std::vector<spaces::Bound>& low,
   for (const spaces::Bound& bound : low) raw_low.push_back(bound.raw());
   for (const spaces::Bound& bound : high) raw_high.push_back(bound.raw());
   RLMeshBoxOptions raw = spaces::detail::box_options(options);
-  RLMeshSpace* out = nullptr;
-  RLMeshStatus status = rlmesh_ext_box_elementwise_new(
-      raw_low.data(), raw_high.data(), raw_low.size(), shape.data(), shape.size(), &raw, &out);
-  if (status != RLMESH_OK) spaces::detail::last(status);
+  auto* out =
+      detail::output<RLMeshSpace*>(rlmesh_ext_box_elementwise_new, raw_low.data(), raw_high.data(),
+                                   raw_low.size(), shape.data(), shape.size(), &raw);
   return *spaces::Space::adopt(out).as_box();
 }
 
