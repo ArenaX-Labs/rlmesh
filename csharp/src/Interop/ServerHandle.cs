@@ -177,6 +177,8 @@ internal sealed unsafe class ServerHandle : SafeHandle
         // A server stops only after its environments' calls, and this may be one.
         bool own = Serves(Callbacks.Running);
         if (own) timeout = TimeSpan.Zero;
+        else if (timeout == null && Callbacks.Lent != null)
+            return Wait(TimeSpan.Zero) ? true : throw new InvalidOperationException("this would stop the main thread, and every environment on it, until the other server has stopped. Give Wait a timeout, or call Wait(TimeSpan.Zero) once a frame");
         bool stopped = false;
         try
         {

@@ -121,6 +121,43 @@ public sealed class MainThreadTests
     }
 
     [Fact]
+    public void AStepWaitsForAnotherServerOnlyWithATimeout()
+    {
+        var other = new EnvServer(new Elsewhere());
+        other.Start();
+        // Ends a wait that was not refused.
+        using var rescue = new Timer(_ => other.Shutdown(), null, 5000, Timeout.Infinite);
+        Exception refused = null;
+        bool? early = null, late = null;
+        var scene = new Scene();
+        scene.OnStep = () =>
+        {
+            if (early != null) return;
+            refused = Record.Exception(() => other.Wait());
+            early = other.Wait(TimeSpan.FromMilliseconds(1));
+            other.Shutdown();
+            other.Wait(Deadline);
+            late = other.Wait();
+        };
+        var server = Serve(scene);
+        var client = Client(server);
+        PumpUntil(() => !client.IsAlive);
+        MainThread.Stop(server);
+        other.Dispose();
+        Assert.Contains("timeout", Assert.IsType<InvalidOperationException>(refused).Message);
+        Assert.Equal((false, true), (early, late));
+    }
+
+    /// <summary>An environment whose calls stay on RLMesh's threads.</summary>
+    private sealed class Elsewhere : Env
+    {
+        public override EnvSpace ObservationSpace => new DiscreteSpace(1);
+        public override EnvSpace ActionSpace => new DiscreteSpace(1);
+        public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) => new(0);
+        public override StepResult Step(Value action) => new(0, 0);
+    }
+
+    [Fact]
     public void ShutdownAllRunsWhileTheMainThreadPumps()
     {
         var scene = new Scene();

@@ -121,10 +121,11 @@ public sealed class EnvServer : IDisposable
     public void Start() => handle.Start();
 
     /// <summary>Waits until a started server stops. Inside a call of an environment it serves it returns at once.</summary>
-    /// <remarks>In Unity, waiting for another server inside an environment's call blocks the main thread.</remarks>
+    /// <remarks>In Unity, an environment's call can wait for another server only with a timeout, since it holds the main thread.</remarks>
     /// <param name="timeout">How long to wait. Null waits until it stops, and zero only asks.</param>
     /// <returns>Whether the server has stopped.</returns>
     /// <exception cref="RLMeshException">Serving failed. Only one call reports it.</exception>
+    /// <exception cref="InvalidOperationException">In Unity, a wait without a timeout inside another environment's call.</exception>
     public bool Wait(TimeSpan? timeout = null)
     {
         bool stopped = handle.Wait(timeout);
