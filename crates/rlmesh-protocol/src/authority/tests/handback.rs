@@ -174,7 +174,7 @@ fn a_hand_back_is_still_told_once_the_giver_has_left() {
     f.grant("model", "cmd1", 1).expect("model");
     let cmd1 = f.grant("operator", "cmd1", 2).expect("operator preempts");
     hand_back(&mut f, &cmd1, "model").expect("handed back");
-    f.run("operator", Command::Detach, 21).expect("detach");
+    f.run("operator", detach(), 21).expect("detach");
     let ended = |f: &Fixture| f.auth.snapshot(Vec::new(), 22).ended;
     let told = |f: &Fixture| ended(f).iter().any(|e| e.to == Some(pid("model")));
     assert!(told(&f));
@@ -192,7 +192,7 @@ fn a_hand_back_is_still_told_once_the_giver_has_left() {
     }
     assert!(told(&f), "however many leases ended since");
     assert!(ended(&f).len() <= 16);
-    f.run("model", Command::Detach, 23).expect("detach");
+    f.run("model", detach(), 23).expect("detach");
     assert!(!told(&f));
 }
 
@@ -242,7 +242,7 @@ fn a_model_that_looks_late_still_knows_that_each_of_17_parts_was_taken_from_it()
     for lease in &taken {
         f.release("operator", lease, 3).expect("a plain release");
     }
-    f.run("operator", Command::Detach, 3).expect("detach");
+    f.run("operator", detach(), 3).expect("detach");
     for _ in 0..40 {
         let other = f.grant("script", "cmd2", 4).expect("a free part");
         f.release("script", &other, 4).expect("release");

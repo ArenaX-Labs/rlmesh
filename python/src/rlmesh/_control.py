@@ -493,10 +493,12 @@ class Control:
             # Before anything is asked for, which says that the parts are safe.
             with self._turn:
                 # A new block may have a way to the motor that does not hang.
-                for thread in self._still.hung.values():
-                    thread.join(_LIMIT_S)
+                until = time.monotonic() + _LIMIT_S
+                for thread in list(self._still.hung.values()):
+                    thread.join(max(until - time.monotonic(), 0))
                 self._still.hung.clear()
-                self._make_safe(self._still.errors, back=True)
+                native.reports_safe(True)
+                self._make_safe([*self._still.errors, *native.owed()], back=True)
             if self._unsafe:
                 raise self._error() from next(iter(self._unsafe.values()))
             # Not a daemon: Python waits for it, so a program that ends some other way is covered.
@@ -508,6 +510,7 @@ class Control:
             ).start()
             _signals.deliver()
         except BaseException:
+            native.reports_safe(False)
             self._over.set()
             self._out.set()
             _signals.give_back(self)
@@ -568,7 +571,14 @@ class Control:
             if self._stopped and (not again or sys.is_finalizing()):
                 return
             self._over.set()
-            self._make_safe([*self._native.standing(), *self._unsafe], back=True)
+            # Not while the loop is away, which may still write its last command, and not for a
+            # block that came after this one.
+            here = self._out.is_set() or threading.current_thread() is self._thread
+            last = here and self._robot._control is self  # pyright: ignore[reportPrivateUsage]
+            standing = self._native.owed() if last else self._native.standing()
+            self._make_safe([*standing, *self._unsafe], back=True)
+            if last:
+                self._native.reports_safe(False)
             self._stopped = True
 
     def _disown(self) -> None:
@@ -633,7 +643,9 @@ class Control:
                     self._make_safe([due.handover[1]])
                     handovers.append((members[0], due.handover))
                 elif due.safe is not None:
-                    self._make_safe(path for path in members if path in standing)
+                    # An e-stop is for every part, also one that no command moved.
+                    stop = {*standing, *native.standing()}
+                    self._make_safe(path for path in members if path in stop)
                 elif due.fields is not None:
                     commands[due.path] = self._read(due)
             self._expected = time.monotonic()
@@ -676,8 +688,10 @@ class Control:
                 if error := self._stop(path, patience_s):
                     errors[path] = error
             failed = list(errors)
-        for path in (paths & self._safe.keys()) - errors.keys():
-            self._still.errors.pop(path, None)
+        for path in paths & self._safe.keys():
+            self._native.made_safe(path, path not in errors)
+            if path not in errors:
+                self._still.errors.pop(path, None)
         if not errors:
             return
         self._unsafe.update(errors)

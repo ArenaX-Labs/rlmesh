@@ -499,7 +499,7 @@ fn a_hold_ends_when_the_robot_commands_nothing_or_leaves() {
     assert!(f.auth.held(&pid("robot")).is_none(), "re-declared");
     back(&mut f, declare(&robot_map("")), 4).expect("declare");
     assert!(f.auth.held(&pid("robot")).is_some());
-    f.run("robot", Command::Detach, 5).expect("detach");
+    f.run("robot", detach(), 5).expect("detach");
     assert!(f.auth.held(&pid("robot")).is_none(), "detached");
     assert!(f.auth.snapshot(Vec::new(), 5).held.is_empty());
 }

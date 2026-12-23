@@ -252,6 +252,41 @@ impl NativeRobot {
         }))
     }
 
+    /// What a control loop has to make safe: the parts whose last command still stands, and in an
+    /// e-stop, after `reportsSafe(true)`, each whose `safe` has not worked since.
+    #[napi]
+    pub fn standing(&self) -> Vec<String> {
+        self.robot()
+            .map_or_else(|_| self.parting.standing(), |robot| robot.standing())
+    }
+
+    /// A control loop begins or ends that says with `madeSafe` whether each part's `safe` worked,
+    /// which an e-stop then waits for.
+    #[napi]
+    pub fn reports_safe(&self, reports: bool) {
+        if let Some(robot) = &*sdk::current(&self.robot) {
+            robot.reports_safe(reports);
+        }
+    }
+
+    /// What a control loop has to make safe as it begins and as it ends: `standing`, also for an
+    /// e-stop that no `due` has seen yet, and what this robot left unsafe before it was back.
+    #[napi]
+    pub fn owed(&self) -> Vec<String> {
+        self.robot()
+            .map_or_else(|_| self.parting.standing(), |robot| robot.owed())
+    }
+
+    /// The `safe` of `path` returned: it `worked`, or the part may still move. Nothing on a closed
+    /// robot.
+    #[napi]
+    pub fn made_safe(&self, path: String, worked: bool) -> Result<()> {
+        let robot = sdk::current(&self.robot);
+        robot.as_ref().map_or(Ok(()), |robot| {
+            robot.made_safe(&path, worked).map_err(session_err)
+        })
+    }
+
     /// The robot switched control modes after a handover: the group may dispatch again. Nothing on
     /// a closed robot.
     #[napi]

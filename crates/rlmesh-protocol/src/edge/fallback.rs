@@ -306,9 +306,10 @@ impl Fallback {
             .collect()
     }
 
-    /// The robot finished a handover: the group may dispatch again.
-    pub fn handover_done(&mut self) {
-        self.handover = None;
+    /// The robot finished a handover: the group may dispatch again. Returns the member that gave
+    /// the group up, if one was going on.
+    pub fn handover_done(&mut self) -> Option<usize> {
+        self.handover.take().map(|(handover, ..)| handover.from)
     }
 
     /// The member that dispatched last, if any has: what a ladder that replaces this one is told

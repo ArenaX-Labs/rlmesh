@@ -16,7 +16,7 @@ use prost::Message as _;
 
 use crate::wire::authority::{
     AuthoritySnapshot, BindingRecord, ClockMapping, HeldRobot, LastStop, Lease, LeaseEnd,
-    ParticipantInfo, Reason, ReasonCode,
+    LeftRobot, ParticipantInfo, Reason, ReasonCode,
 };
 use crate::wire::contract::{ActionGrid, ContractMode, Demand, Plan, StreamContract};
 use crate::wire::error::WireError;
@@ -336,6 +336,15 @@ fn held_from_pb(h: pb::HeldRobot) -> Result<HeldRobot, WireError> {
     })
 }
 
+fn left_from_pb(l: pb::LeftRobot) -> Result<LeftRobot, WireError> {
+    Ok(LeftRobot {
+        robot: ParticipantId::new(l.robot)?,
+        device: l.device,
+        parts: l.parts,
+        at_ns: l.at_ns,
+    })
+}
+
 pub(super) fn state_to_pb(s: &AuthoritySnapshot) -> pb::AuthorityState {
     pb::AuthorityState {
         session: s.session.to_string(),
@@ -368,6 +377,16 @@ pub(super) fn state_to_pb(s: &AuthoritySnapshot) -> pb::AuthorityState {
             .map(|h| pb::HeldRobot {
                 robot: h.robot.to_string(),
                 reason: Some(reason_to_pb(&h.reason)),
+            })
+            .collect(),
+        left: s
+            .left
+            .iter()
+            .map(|l| pb::LeftRobot {
+                robot: l.robot.to_string(),
+                device: l.device.clone(),
+                parts: l.parts.clone(),
+                at_ns: l.at_ns,
             })
             .collect(),
     }
@@ -405,6 +424,7 @@ pub(super) fn state_from_pb(s: pb::AuthorityState) -> Result<AuthoritySnapshot, 
         ended: collect(s.ended, lease_end_from_pb)?,
         last_stop: last_stop_from_pb(s.last_stop),
         held: collect(s.held, held_from_pb)?,
+        left: collect(s.left, left_from_pb)?,
     })
 }
 

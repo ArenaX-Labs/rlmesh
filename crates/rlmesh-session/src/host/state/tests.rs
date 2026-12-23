@@ -69,6 +69,7 @@ impl Io for TestIo {
 
 fn settings(seed: u64) -> Settings {
     Settings {
+        kept: Kept::default(),
         tenant: TenantId::new("test").expect("tenant"),
         session: SessionId::named("host-state"),
         identity: Arc::new(HostIdentity::generate(&mut Counter(seed)).expect("identity")),

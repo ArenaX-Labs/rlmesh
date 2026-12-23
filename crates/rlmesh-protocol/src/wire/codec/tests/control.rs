@@ -183,7 +183,10 @@ fn control_messages_round_trip() {
         },
         Command::Arm,
         Command::Disarm,
-        Command::Detach,
+        Command::Detach {
+            moving: Vec::new(),
+            safe: Vec::new(),
+        },
         Command::Clear,
         Command::GrantLease {
             channels: vec![ChannelId(4), ChannelId(6)],
@@ -223,6 +226,10 @@ fn control_messages_round_trip() {
             token: LeaseToken(2),
             to: Some(pid("model")),
         },
+        Command::Detach {
+            moving: vec!["arm".into()],
+            safe: vec!["base/twist".into(), "gripper".into()],
+        },
     ];
     for command in requests {
         let request = Request {
@@ -249,6 +256,17 @@ fn control_messages_round_trip() {
     assert_eq!(
         decode_state(g.add("state", &encode_state(&handed))).expect("decode"),
         handed
+    );
+    let mut left = snapshot();
+    left.left = vec![LeftRobot {
+        robot: pid("ur5e"),
+        device: "bench".into(),
+        parts: vec!["arm".into(), "gripper".into()],
+        at_ns: 9,
+    }];
+    assert_eq!(
+        decode_state(g.add("state", &encode_state(&left))).expect("decode"),
+        left
     );
     for result in [
         Ok(()),

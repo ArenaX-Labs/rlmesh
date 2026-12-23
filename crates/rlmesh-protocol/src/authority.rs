@@ -46,20 +46,22 @@ use crate::wire::part::PartSpec;
 use crate::wire::version::PROTOCOL_MINOR;
 use crate::wire::{
     AuthoritySnapshot, BindingRecord, ChannelId, ClockMapping, ClockMode, Demand, Epoch,
-    FenceError, Fingerprint, HeldRobot, LastStop, Lease, LeaseEnd, LeaseToken, Mode, ParticipantId,
-    ParticipantInfo, Reason, SessionId,
+    FenceError, Fingerprint, HeldRobot, LastStop, Lease, LeaseEnd, LeaseToken, LeftRobot, Mode,
+    ParticipantId, ParticipantInfo, Reason, SessionId,
 };
 
 pub mod access;
 mod binding;
 mod event;
 mod leases;
+mod left;
 mod mode;
 mod parts;
 mod roster;
 mod verbs;
 pub use access::{Access, DeviceAccess, Verb};
 pub use event::{AuthorityEvent, DetachReason};
+pub use left::Kept;
 
 const ENDED: usize = 16;
 
@@ -152,7 +154,8 @@ pub struct Authority {
     revision: u64,
     mode: Mode,
     estop_latched: bool,
-    estop_by: Option<ParticipantId>,
+    /// Who set it, and on which device.
+    estop_by: Option<(ParticipantId, Option<String>)>,
     mode_reason: Reason,
     ended: VecDeque<LeaseEnd>,
     last_stop: LastStop,
@@ -173,6 +176,10 @@ pub struct Authority {
     minting: Option<LeaseToken>,
     sealed: BTreeSet<ChannelId>,
     held: BTreeMap<ParticipantId, Reason>,
+    /// Parts a lease was granted on since their robot attached.
+    commanded: BTreeSet<ChannelId>,
+    /// By robot and device; also of robots that are back and have not said that they are safe.
+    left: Vec<LeftRobot>,
 }
 
 impl Authority {
@@ -208,6 +215,8 @@ impl Authority {
             minting: None,
             sealed: BTreeSet::new(),
             held: BTreeMap::new(),
+            commanded: BTreeSet::new(),
+            left: Vec::new(),
         }
     }
 
@@ -332,6 +341,7 @@ impl Authority {
                     reason: reason.clone(),
                 })
                 .collect(),
+            left: self.left.clone(),
         }
     }
 

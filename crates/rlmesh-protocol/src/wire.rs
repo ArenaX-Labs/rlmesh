@@ -58,7 +58,8 @@ pub use action::{ActionChunk, InputRange};
 pub use authority::{
     AuthoritySnapshot, BindingRecord, ClockMapping, ClockMode, Command, CtlError, CtlReply,
     CtlStatus, EstopSignal, FenceError, HandshakeAccept, HandshakeRequest, HeldRobot, LastStop,
-    Lease, LeaseEnd, Mode, ParticipantInfo, PriorityClass, Reason, ReasonCode, Request, Role,
+    Lease, LeaseEnd, LeftRobot, Mode, ParticipantInfo, PriorityClass, Reason, ReasonCode, Request,
+    Role,
 };
 pub use channel::{
     Answer, ChannelAccept, ChannelBody, ChannelHandshake, ChannelHello, ChannelLimits, ChannelOp,

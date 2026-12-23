@@ -7,10 +7,11 @@ use rlmesh_session::auth::HostIdentity;
 use rlmesh_session::edge::{Due, EdgeMode, Robot};
 use rlmesh_session::transport::open_local_listener;
 use rlmesh_session::wire::{
-    ChannelId, Fingerprint, InputRange, Mode, PriorityClass, ReasonCode, Role,
+    AuthoritySnapshot, ChannelId, Fingerprint, InputRange, Mode, PriorityClass, ReasonCode, Role,
 };
 use rlmesh_session::{
-    ChunkDraft, HostConfig, Participant, SessionError, SessionHost, Transport, TransportConfig, sdk,
+    ChunkDraft, HostConfig, Participant, SessionError, SessionHost, SessionServer, Transport,
+    TransportConfig, sdk,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -522,6 +523,244 @@ async fn a_stop_names_a_robot_that_is_out_of_reach_and_none_that_closed() {
     assert!(!named.contains("van"), "{named}");
 }
 
+/// Asks every part of `robot` what is due, for as long as `until` runs.
+async fn ticking<T>(robot: &Robot, until: impl Future<Output = T>) -> T {
+    let mut tick = tokio::time::interval(Duration::from_millis(5));
+    let ticks = async {
+        loop {
+            tick.tick().await;
+            for part in ["lift", "wheel"] {
+                robot.due(part).expect("a commanded part");
+            }
+        }
+    };
+    tokio::select! {
+        done = until => done,
+        () = ticks => unreachable!("it ticks for ever"),
+    }
+}
+
+/// What a stop of `by` is told, without how long a robot has been gone.
+async fn told(by: &Participant) -> String {
+    let stopped = by.estop("x").await;
+    let told = stopped.map_or_else(|err| err.to_string(), |()| "stopped".into());
+    let words: Vec<&str> = told.split(' ').collect();
+    let seconds = |i: usize| words[i].parse::<u64>().is_ok();
+    let kept = (0..words.len()).map(|i| if seconds(i) { "n" } else { words[i] });
+    kept.collect::<Vec<_>>().join(" ")
+}
+
+const NOBODY: &str = "the e-stop is set; no robot is there to confirm it";
+const GONE: &str =
+    "the e-stop is set; not confirmed by cart (wheel; unreachable for n s): it may still move";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_names_a_robot_that_closed_while_it_moved_until_it_left_safe() {
+    let cart = Cart::driven().await;
+    let robot = cart.slot.lock().expect("slot").take().expect("a robot");
+    sdk::close_robot(robot).await.expect("close");
+    assert_eq!(told(&cart.controller).await, GONE);
+
+    let back = sdk::connect_robot(&cart.address, "cart", CART, WAIT).await;
+    let back = Arc::new(back.expect("declare"));
+    let here = |s: &AuthoritySnapshot| s.parts.len() == 2;
+    let seen = cart.controller.wait_for("it is back", WAIT, here).await;
+    seen.expect("its parts");
+    assert_eq!(ticking(&back, told(&cart.controller)).await, "stopped");
+    sdk::close_robot(back).await.expect("close");
+    assert_eq!(told(&cart.controller).await, NOBODY);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_robot_that_is_back_hides_no_part_that_it_does_not_answer_for() {
+    let cart = Cart::driven().await;
+    let hand = &cart.controller;
+    let van = sdk::connect_robot(&cart.address, "van", CART, WAIT).await;
+    let van = van.expect("declare");
+    let robot = cart.slot.lock().expect("slot").take().expect("a robot");
+    sdk::close_robot(robot).await.expect("close");
+    let parts = |s: &AuthoritySnapshot| s.parts.len() == 2;
+    let left = hand.wait_for("the van alone", WAIT, parts).await;
+    left.expect("its parts");
+
+    // The van confirms only once the cart is back, which nobody ticks.
+    let back = async {
+        let back = sdk::connect_robot(&cart.address, "cart", CART, WAIT).await;
+        let back = back.expect("declare");
+        let all = |s: &AuthoritySnapshot| s.parts.len() == 4;
+        hand.wait_for("both", WAIT, all).await.expect("parts");
+        ticking(
+            &van,
+            hand.wait_for("a while", Duration::from_millis(200), |_| false),
+        )
+        .await
+        .expect_err("it only ticks");
+        back
+    };
+    let (stopped, back) = tokio::join!(told(hand), back);
+    assert_eq!(stopped, GONE);
+    sdk::close_robot(Arc::new(back)).await.expect("close");
+
+    let lift = CART.replace("wheel", "winch");
+    let other = sdk::connect_robot(&cart.address, "cart", &lift, WAIT).await;
+    let other = other.expect("declare");
+    let all = |s: &AuthoritySnapshot| s.parts.len() == 4;
+    hand.wait_for("both", WAIT, all).await.expect("parts");
+    let ticks = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(5));
+        loop {
+            tick.tick().await;
+            for part in ["lift", "winch"] {
+                other.due(part).expect("a commanded part");
+            }
+        }
+    };
+    let stopped = tokio::select! {
+        stopped = ticking(&van, told(hand)) => stopped,
+        () = ticks => unreachable!("it ticks for ever"),
+    };
+    let dropped = "the e-stop is set; not confirmed by cart (wheel; no program answers for this any \
+                   more, and restarting the session's host clears it): it may still move";
+    assert_eq!(stopped, dropped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_waits_for_the_safe_functions_of_a_loop_that_reports_them() {
+    let cart = Cart::driven().await;
+    let robot = cart.robot();
+    robot.reports_safe(true);
+    let only = "the e-stop is set; not confirmed by cart (wheel): it may still move";
+    robot.made_safe("wheel", true).expect("a part");
+    let lift = async {
+        let applied = || robot.standing().len() == 2;
+        wait_until("the stop at both parts", applied).await;
+        robot.made_safe("lift", true).expect("a part");
+        robot.made_safe("wheel", false).expect("a part");
+    };
+    let stopped = async { tokio::join!(told(&cart.controller), lift).0 };
+    assert_eq!(ticking(&robot, stopped).await, only);
+    robot.made_safe("wheel", true).expect("a part");
+    assert_eq!(ticking(&robot, told(&cart.controller)).await, "stopped");
+}
+
+/// What a stop of `by` is told while `robot` is in a control loop whose safe functions fail.
+async fn told_while_it_fails(robot: &Robot, by: &Participant) -> String {
+    robot.reports_safe(true);
+    let mut tick = tokio::time::interval(Duration::from_millis(5));
+    let failing = async {
+        loop {
+            tick.tick().await;
+            for part in ["lift", "wheel"] {
+                robot.due(part).expect("a commanded part");
+                robot.made_safe(part, false).expect("a part");
+            }
+        }
+    };
+    tokio::select! {
+        told = told(by) => told,
+        () = failing => unreachable!("it fails for ever"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_is_not_confirmed_after_a_safe_function_failed_whatever_its_program_does_next() {
+    enum Next {
+        Nothing,
+        AnotherBlock,
+        Closes,
+        ClosesAndJoinsAgain,
+        Ends,
+    }
+    use Next::*;
+    let mut cases = tokio::task::JoinSet::new();
+    for (next, named) in [
+        (Nothing, "(lift, wheel)"),
+        (AnotherBlock, "(lift, wheel)"),
+        (Closes, "(wheel; unreachable for n s)"),
+        (ClosesAndJoinsAgain, "(lift, wheel)"),
+        (Ends, "(lift, wheel; unreachable for n s)"),
+    ] {
+        cases.spawn(async move {
+            let cart = Cart::driven().await;
+            let hand = &cart.controller;
+            told_while_it_fails(&cart.robot(), hand).await;
+            cart.robot().reports_safe(false);
+            let take = || cart.slot.lock().expect("slot").take().expect("a robot");
+            let told = match next {
+                Nothing => told(hand).await,
+                AnotherBlock => told_while_it_fails(&cart.robot(), hand).await,
+                Closes => {
+                    sdk::close_robot(take()).await.expect("close");
+                    told(hand).await
+                }
+                ClosesAndJoinsAgain => {
+                    sdk::close_robot(take()).await.expect("close");
+                    let again = sdk::connect_robot(&cart.address, "cart", CART, WAIT).await;
+                    let again = again.expect("declare");
+                    assert!(again.owed().contains(&"wheel".to_string()));
+                    told_while_it_fails(&again, hand).await
+                }
+                Ends => {
+                    drop(take());
+                    let gone = |s: &AuthoritySnapshot| s.roster.iter().any(|r| !r.present);
+                    let gone = hand.wait_for("the loss", WAIT, gone).await;
+                    gone.expect("the host misses it");
+                    told(hand).await
+                }
+            };
+            let end = format!("not confirmed by cart {named}: it may still move");
+            assert!(told.ends_with(&end), "{told}, not {end}");
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.expect("a case");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_in_a_later_session_names_the_robot_that_an_earlier_one_lost() {
+    let (transport, base) = open_local_listener("127.0.0.1".parse().expect("ip"))
+        .await
+        .expect("transport");
+    let mut address = SessionAddress::new(base, "cart").expect("address");
+    let config = HostConfig::new(address.tenant.clone(), address.session);
+    address.key = Some(AddressKey::of(&config.identity));
+    let server = SessionServer::start(transport, config).await;
+    let server = server.expect("server");
+    let operator = || async {
+        let priority = PriorityClass::Operator;
+        let joined = address.join_with("hand", vec![Role::Controller], priority, WAIT, |_| {});
+        joined.await.expect("operator")
+    };
+    let over = || async {
+        while !server.sessions().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    let robot = sdk::connect_robot(&address, "cart", CART, WAIT).await;
+    let robot = robot.expect("declare");
+    let hand = operator().await;
+    let wheel = robot.part("wheel").expect("a part").channel;
+    let binding = Fingerprint::from(1);
+    let bound = hand.declare_binding(binding, "{}", vec![wheel], 0.0).await;
+    bound.expect("bind");
+    hand.arm().await.expect("arm");
+    hand.rearm(robot.participant().id()).await.expect("rearm");
+    hand.grant_lease(wheel, None).await.expect("lease");
+    drop(robot);
+    hand.close().await;
+    over().await;
+
+    let hand = operator().await;
+    assert_eq!(told(&hand).await, GONE);
+    hand.detach().await.expect("detach");
+    over().await;
+    let hand = operator().await;
+    assert!(hand.authority().is_some_and(|s| s.estop_latched));
+    assert_eq!(told(&hand).await, GONE, "nothing has made it safe since");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_pressed_while_the_robot_joins_another_host_goes_with_it() {
     let cart = Cart::driven().await;
@@ -588,7 +827,8 @@ async fn a_stop_names_a_robot_that_leaves_before_it_confirmed() {
         sdk::close_robot(robot).await.expect("close");
     });
     let named = stopped.expect_err("nobody ticked it").to_string();
-    assert!(named.contains("by cart (lift, wheel)"), "{named}");
+    let gone = "by cart (lift, wheel; unreachable for ";
+    assert!(named.contains(gone), "{named}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

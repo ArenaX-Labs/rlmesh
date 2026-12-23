@@ -346,6 +346,7 @@ fn header(state: AuthoritySnapshot) -> AuthoritySnapshot {
         demands: Vec::new(),
         ended: Vec::new(),
         held: Vec::new(),
+        left: Vec::new(),
         ..state
     }
 }

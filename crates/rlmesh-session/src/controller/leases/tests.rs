@@ -60,6 +60,7 @@ fn snapshot(revision: u64, leases: Vec<Lease>, ended: Vec<LeaseEnd>) -> Authorit
         ended,
         last_stop: LastStop::default(),
         held: Vec::new(),
+        left: Vec::new(),
     }
 }
 

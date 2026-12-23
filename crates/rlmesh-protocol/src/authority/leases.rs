@@ -261,6 +261,7 @@ impl Authority {
                 key_id: 0,
             };
             let part = self.part_name(*channel);
+            self.commanded.insert(*channel);
             events.push(match self.leases.insert(*channel, lease.clone()) {
                 Some(previous) => {
                     self.taken.insert(

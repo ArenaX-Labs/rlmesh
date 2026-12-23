@@ -270,6 +270,10 @@ struct ClockView {
 
 #[derive(Debug)]
 struct Member {
+    /// Whether its own safe function has worked since its last command and since an e-stop
+    /// began. `None` while no control loop says so.
+    made_safe: Option<bool>,
+    rest: Rest,
     part: PartSpec,
     applied: ChannelId,
     check: CommandCheck,
@@ -281,6 +285,29 @@ struct Member {
 }
 
 impl Member {
+    fn moves(&mut self) {
+        self.rest = Rest::Moving;
+        self.asked();
+    }
+
+    /// Its safe function has to work, again.
+    fn asked(&mut self) {
+        self.made_safe = self.made_safe.map(|_| false);
+    }
+
+    /// The loop was told to make it safe. One that says when it has is waited for.
+    fn told(&mut self) {
+        if self.made_safe.is_none() && self.rest != Rest::Safe {
+            self.rest = Rest::Told;
+        }
+    }
+
+    fn came_back(&mut self) {
+        if self.made_safe.is_none() && self.rest == Rest::Told {
+            self.rest = Rest::Safe;
+        }
+    }
+
     fn took(&mut self, id: (Epoch, LeaseToken, u64), receive_ns: i64, late_ns: i64) {
         let timing = &mut self.timing;
         timing.accepted += 1;
@@ -299,6 +326,20 @@ impl Member {
         self.last = Some(id);
         self.last_at = Some(receive_ns);
     }
+}
+
+/// Whether a part may still move on a command of this process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rest {
+    /// It took none.
+    #[default]
+    Untouched,
+    /// Its last command stands, or its safe function failed.
+    Moving,
+    /// Its loop was told to make it safe, and has not come back.
+    Told,
+    /// It was made safe after the last one, or its loop came back from doing so.
+    Safe,
 }
 
 /// The edge of one command group.
@@ -380,6 +421,8 @@ impl EdgeCore {
             });
             queues.push(ActionQueue::new(delivery));
             members.push(Member {
+                made_safe: None,
+                rest: Rest::default(),
                 applied: part
                     .applied_channel
                     .ok_or(GroupError::NotCommandable(part.channel))?,
@@ -460,9 +503,65 @@ impl EdgeCore {
         self.clock_refused.as_ref()
     }
 
+    /// A control loop begins (`true`) that says of each part whether its safe function worked
+    /// ([`Self::made_safe`]), or ends.
+    pub fn reports_safe(&mut self, reports: bool) {
+        for member in &mut self.members {
+            member.made_safe = reports.then_some(false);
+        }
+    }
+
+    /// `part`'s own safe function has returned: it `worked`, or the part may still move. In an
+    /// e-stop that is an applied sample of its own, since the loop may not tick again.
+    pub fn made_safe(&mut self, part: ChannelId, worked: bool) -> Option<AppliedSample> {
+        let member = self.members.iter_mut().find(|m| m.part.channel == part)?;
+        member.rest = if worked { Rest::Safe } else { Rest::Moving };
+        member.made_safe = member.made_safe.map(|_| worked);
+        (member.made_safe == Some(true) && self.fallback.mode() == EdgeMode::Estop).then(|| {
+            AppliedSample {
+                stream: member.applied,
+                part,
+                applied: Applied {
+                    made_safe: member.made_safe,
+                    ..Applied::absent(EdgeMode::Estop)
+                },
+                value: Bytes::new(),
+            }
+        })
+    }
+
+    /// The mode of the last tick.
+    pub fn mode(&self) -> EdgeMode {
+        self.fallback.mode()
+    }
+
+    /// Whether each part may still move.
+    pub fn rests(&self) -> impl Iterator<Item = (ChannelId, Rest)> {
+        self.members.iter().map(|m| (m.part.channel, m.rest))
+    }
+
+    /// This edge replaces `before` on the same motors: it knows what that one knew of each part,
+    /// which `part_of` maps to its own.
+    pub fn carry(&mut self, before: &Self, part_of: impl Fn(ChannelId) -> Option<ChannelId>) {
+        for was in &before.members {
+            let part = part_of(was.part.channel);
+            if let Some(member) = self
+                .members
+                .iter_mut()
+                .find(|m| Some(m.part.channel) == part)
+            {
+                member.rest = was.rest;
+                member.made_safe = was.made_safe.map(|_| false);
+            }
+        }
+    }
+
     /// The robot finished a handover: the group may dispatch again.
     pub fn handover_done(&mut self) {
-        self.fallback.handover_done();
+        if let Some(from) = self.fallback.handover_done() {
+            self.members[from].told();
+            self.members[from].came_back();
+        }
     }
 
     /// The part that applied a command last, if any has: what an edge that replaces this one is
@@ -508,11 +607,17 @@ impl EdgeCore {
         self.fallback.owes_safe()
     }
 
-    /// The part whose last command still stands: no safe behaviour has followed it.
-    pub fn standing(&self) -> Option<ChannelId> {
-        self.fallback
-            .standing()
-            .map(|i| self.members[i].part.channel)
+    /// What a control loop has to make safe: the part whose last command still stands, no safe
+    /// behaviour having followed it, and in an e-stop every part whose safe function has not
+    /// worked since it began.
+    pub fn standing(&self) -> impl Iterator<Item = ChannelId> {
+        let driven = self.fallback.standing();
+        let stopped = self.fallback.mode() == EdgeMode::Estop;
+        self.members
+            .iter()
+            .enumerate()
+            .filter(move |(i, m)| driven == Some(*i) || (stopped && m.made_safe == Some(false)))
+            .map(|(_, m)| m.part.channel)
     }
 
     /// Another edge replaces this one, or the robot is closing: it dispatches nothing more, and
@@ -525,6 +630,11 @@ impl EdgeCore {
     /// The group's declared safe behaviour.
     pub fn safe_behavior(&self) -> &Arc<str> {
         &self.safe_behavior
+    }
+
+    /// The code of the robot process's local e-stop, while it is latched.
+    pub fn local_estop(&self) -> Option<ReasonCode> {
+        self.fallback.latch()
     }
 
     /// Latches (`Some`, with its code) or clears the robot process's local e-stop: while
@@ -781,7 +891,23 @@ impl EdgeCore {
             lease: self.lease_view(v, observed_local_ns),
             reason: v.mode_reason(),
         });
+        for member in &mut self.members {
+            member.came_back();
+        }
+        let stopped = self.fallback.mode() == EdgeMode::Estop;
         let decision = self.fallback.tick(now_ns, tick_view, &mut self.queues);
+        for (i, member) in self.members.iter_mut().enumerate() {
+            if decision.mode == EdgeMode::Estop && !stopped {
+                member.asked();
+            }
+            if decision.member.is_none_or(|m| m == i) {
+                if decision.action.is_some() {
+                    member.moves();
+                } else if decision.run_safe {
+                    member.told();
+                }
+            }
+        }
         let report = self.judge_fall(now_ns, &decision, tick_view, view);
         if report.is_some() {
             self.safe_reports += 1;
@@ -819,6 +945,7 @@ impl EdgeCore {
                             chunk_seq: action.chunk.seq,
                             action_index: action.index,
                             reason,
+                            made_safe: m.made_safe,
                         },
                         value: action.value.clone(),
                     },
@@ -827,6 +954,7 @@ impl EdgeCore {
                         part: m.part.channel,
                         applied: Applied {
                             reason,
+                            made_safe: m.made_safe,
                             ..Applied::absent(mode)
                         },
                         value: Bytes::new(),

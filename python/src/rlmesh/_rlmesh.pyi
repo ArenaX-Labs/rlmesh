@@ -1180,8 +1180,25 @@ class V2Robot:
         """
     def standing(self) -> builtins.list[builtins.str]:
         r"""
-        The parts whose last command still stands: no safe behaviour has
-        followed it, on a closed robot too.
+        What a control loop has to make safe: the parts whose last command
+        still stands, on a closed robot too, and in an e-stop, after
+        `reports_safe(True)`, each whose safe function has not worked since.
+        """
+    def reports_safe(self, reports: builtins.bool) -> None:
+        r"""
+        A control loop begins or ends that says with `made_safe` whether each
+        part's safe function worked, which an e-stop then waits for.
+        """
+    def owed(self) -> builtins.list[builtins.str]:
+        r"""
+        What a control loop has to make safe as it begins and as it ends:
+        `standing`, also for an e-stop that no `due` has seen yet, and what
+        this robot left unsafe before it was back.
+        """
+    def made_safe(self, path: builtins.str, worked: builtins.bool) -> None:
+        r"""
+        The safe function of `path` returned: it `worked`, or the part may
+        still move. Nothing on a closed robot.
         """
     def handover_done(self, path: builtins.str) -> None:
         r"""

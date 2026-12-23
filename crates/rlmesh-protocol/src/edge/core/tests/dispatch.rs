@@ -337,6 +337,7 @@ fn the_applied_stream_shows_what_was_dispatched_each_tick() {
             chunk_seq: 7,
             action_index: 1,
             reason: ReasonCode::Unspecified,
+            made_safe: None,
         }
     );
     assert_eq!(&sample.value[..4], &0.5_f32.to_le_bytes());

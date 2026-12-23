@@ -171,6 +171,7 @@ pub fn sample_bound(stream: &StreamSpec) -> usize {
             chunk_seq: u64::MAX,
             action_index: u32::MAX,
             reason: ReasonCode::VoidedByEstop,
+            made_safe: Some(true),
         }),
     };
     let envelope = codec::encode_sample(&widest).to_vec().len();
@@ -513,6 +514,7 @@ mod tests {
                 chunk_seq: u64::MAX,
                 action_index: u32::MAX,
                 reason: ReasonCode::VoidedByEstop,
+                made_safe: None,
             }),
             ..real.clone()
         };

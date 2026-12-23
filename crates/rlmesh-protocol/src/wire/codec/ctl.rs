@@ -311,7 +311,10 @@ fn request_to_pb(r: &Request) -> pb::CtlRequest {
             requires: requires.clone(),
             workflow_edition: workflow_edition.clone(),
         }),
-        Command::Detach => Verb::Detach(pb::Detach {}),
+        Command::Detach { moving, safe } => Verb::Detach(pb::Detach {
+            moving: moving.clone(),
+            safe: safe.clone(),
+        }),
         Command::Arm => Verb::Arm(pb::Arm {
             robot: String::new(),
         }),
@@ -423,7 +426,10 @@ fn request_from_pb(r: pb::CtlRequest) -> Result<Request, WireError> {
                 .filter(|e| e.latched)
                 .map(|e| e.reason.map(reason_from_pb).unwrap_or_default()),
         },
-        Verb::Detach(_) => Command::Detach,
+        Verb::Detach(d) => Command::Detach {
+            moving: d.moving,
+            safe: d.safe,
+        },
         Verb::Arm(a) if a.robot.is_empty() => Command::Arm,
         Verb::Arm(a) => Command::Rearm {
             robot: ParticipantId::new(a.robot)?,

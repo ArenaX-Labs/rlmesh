@@ -101,6 +101,7 @@ impl Authority {
             reason: DetachReason::Lost,
         });
         if robot {
+            self.vanishes(id);
             let why = self.reason(ReasonCode::RobotLost, id, "");
             let commanded: Vec<ChannelId> = self
                 .parts
@@ -227,6 +228,7 @@ impl Authority {
             .collect();
         let mut events = Vec::new();
         for id in &members {
+            self.vanishes(id);
             self.detach(id, ReasonCode::Revoked, DetachReason::Revoked, &mut events);
         }
         if !events.is_empty() {
@@ -241,6 +243,7 @@ impl Authority {
         events: &mut Vec<AuthorityEvent>,
     ) {
         if self.parts.values().any(|p| &p.owner == id) {
+            self.vanishes(id);
             let why = self.reason(ReasonCode::VoidedByEpoch, id, "the robot restarted");
             self.stop_robot(id, ReasonCode::VoidedByEpoch, &why, events);
             if matches!(self.mode, Mode::Armed | Mode::Active) {

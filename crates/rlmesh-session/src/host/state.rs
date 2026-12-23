@@ -29,7 +29,7 @@ use rlmesh_protocol::crypto::{Rng, SignedSender};
 use tracing::{debug, info, warn};
 
 use crate::authority::{
-    Access, Authority, AuthorityConfig, AuthorityEvent, DetachReason, SealPolicy,
+    Access, Authority, AuthorityConfig, AuthorityEvent, DetachReason, Kept, SealPolicy,
 };
 use crate::clock::{OffsetEstimator, OffsetEstimatorConfig, elapsed, nanos};
 use crate::edge::core::Rejection;
@@ -68,6 +68,7 @@ pub(in crate::host) struct Settings {
     /// What the handshake offers of the datagram path, when the host has one.
     pub(in crate::host) datagram: Option<DatagramOffer>,
     pub(in crate::host) datagram_strict: bool,
+    pub(in crate::host) kept: Kept,
 }
 
 /// A query the IO half holds until the decision half answers or drops it.
@@ -332,7 +333,7 @@ impl HostState {
         for device in config.devices.iter().filter(|d| d.id != LOCAL_DEVICE) {
             access.set(device.id.clone(), device.access.clone());
         }
-        let authority = Authority::new(
+        let mut authority = Authority::new(
             config.session,
             AuthorityConfig {
                 lease_grace_ns: u64::try_from(config.lease_grace.as_nanos()).unwrap_or(u64::MAX),
@@ -344,6 +345,7 @@ impl HostState {
                 rearm_robots: config.rearm_robots,
             },
         );
+        authority.resume(config.kept.clone());
         let mut instance = [0u8; 8];
         rng.fill_bytes(&mut instance)
             .map_err(|err| SessionError::Config(err.to_string()))?;
@@ -396,6 +398,11 @@ impl HostState {
 
     pub(in crate::host) fn access(&self) -> Access {
         self.authority.config().access.clone()
+    }
+
+    /// What outlives the session, which ends at `now_ns`.
+    pub(in crate::host) fn end(&self, now_ns: i64) -> Kept {
+        self.authority.clone().close(now_ns)
     }
 
     pub(in crate::host) fn epoch(&self) -> Epoch {

@@ -66,6 +66,10 @@ pub struct Applied {
     /// Why the edge is in its mode (Safe, Estop): its own cause
     /// (`ESTOP_LOCAL`, `QUEUE_DRY`, ...) or the host's `mode_reason`.
     pub reason: ReasonCode,
+    /// Whether the part's own safe function has worked since its last command and since the
+    /// e-stop began. `None` when the robot's loop does not say: then a second sample in ESTOP
+    /// says only that the loop was told, and came back.
+    pub made_safe: Option<bool>,
 }
 
 impl Applied {
@@ -78,6 +82,7 @@ impl Applied {
             chunk_seq: 0,
             action_index: 0,
             reason: ReasonCode::Unspecified,
+            made_safe: None,
         }
     }
 }

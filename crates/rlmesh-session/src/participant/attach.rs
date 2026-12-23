@@ -593,9 +593,21 @@ impl Participant {
     }
 
     /// Detaches through `ctl` (releasing leases and removing owned
-    /// channels), then closes.
+    /// channels), then closes. The host takes a robot that leaves this way for
+    /// safe: [`Robot::detach`](crate::edge::Robot::detach) also says which of
+    /// its parts may still move.
     pub async fn detach(self) -> Result<(), SessionError> {
-        let result = self.shared.ctl(Command::Detach).await.map(|_| ());
+        self.leave(Vec::new(), Vec::new()).await
+    }
+
+    /// [`Self::detach`] of a robot, with its parts that may still move and those it made safe.
+    pub(crate) async fn leave(
+        self,
+        moving: Vec<String>,
+        safe: Vec<String>,
+    ) -> Result<(), SessionError> {
+        let leave = Command::Detach { moving, safe };
+        let result = self.shared.ctl(leave).await.map(|_| ());
         // A host that did not answer that is not asked again for as long.
         let wait = match result {
             Ok(()) | Err(SessionError::Rejected(_)) => self.shared.ctl_timeout,

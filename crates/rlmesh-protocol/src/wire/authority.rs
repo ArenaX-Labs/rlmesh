@@ -485,6 +485,23 @@ pub struct AuthoritySnapshot {
     pub last_stop: LastStop,
     /// Every robot that stopped on its own and waits to be re-armed by name.
     pub held: Vec<HeldRobot>,
+    /// Every robot that left with parts that nobody knows to be safe, in this session or one of
+    /// its name before it, also when it is back ([`Self::gone`]).
+    pub left: Vec<LeftRobot>,
+}
+
+/// A robot that left with parts that nobody knows to be safe: a command reached them, and no
+/// safe behaviour is known to have followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftRobot {
+    /// The robot.
+    pub robot: ParticipantId,
+    /// The device it ran on.
+    pub device: String,
+    /// Its parts that may still move, by path.
+    pub parts: Vec<String>,
+    /// When it left, session time.
+    pub at_ns: i64,
 }
 
 /// A robot held until it is re-armed by name.
@@ -506,6 +523,24 @@ pub fn held_refusal(robot: &ParticipantId, why: &Reason) -> String {
 }
 
 impl AuthoritySnapshot {
+    /// [`Self::left`] without the parts that answer for themselves: those that the same robot, on
+    /// the same device, declares now and takes commands for.
+    pub fn gone(&self) -> impl Iterator<Item = LeftRobot> {
+        self.left.iter().filter_map(|left| {
+            let back = self
+                .participant(&left.robot)
+                .is_some_and(|here| here.device == left.device);
+            let answers = |path: &String| {
+                back && self.parts.iter().any(|p| {
+                    p.owner == left.robot && p.command.is_some() && p.path.as_str() == path
+                })
+            };
+            let mut gone = left.clone();
+            gone.parts.retain(|path| !answers(path));
+            (!gone.parts.is_empty()).then_some(gone)
+        })
+    }
+
     /// Why `robot` takes no lease, when it is held: what the host would
     /// refuse a lease on it with.
     pub fn held_refusal(&self, robot: &ParticipantId) -> Option<String> {
@@ -692,7 +727,13 @@ pub enum Command {
         estop: Option<Reason>,
     },
     /// Leave, releasing leases and removing owned parts.
-    Detach,
+    Detach {
+        /// A robot's parts, by path, that may still move on their last command.
+        moving: Vec<String>,
+        /// Those that are safe since their last command. One in neither took no command from
+        /// this process.
+        safe: Vec<String>,
+    },
     /// DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already
     /// armed. It clears no robot's hold.
     Arm,

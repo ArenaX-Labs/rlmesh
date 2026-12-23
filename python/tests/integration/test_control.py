@@ -570,7 +570,13 @@ def test_a_lost_host_stops_the_parts(
     cart = program("say('here'); turns = -10**9")
     cart.until("here")
     host.close()
-    wait_until("the stop", lambda: cart.after_the_last_turn()[:2] == STOPPED)
+
+    # One may play a last command after the other has stopped: each loses its own lease.
+    def stopped() -> bool:
+        last = {line.split()[0]: line for line in cart.lines}
+        return {*STOPPED} <= {*last.values()}
+
+    wait_until("the stop", stopped)
     assert not cart.over()
 
 
@@ -1605,6 +1611,78 @@ def test_a_part_that_loses_its_group_to_another_stops_first(
                 if "pose" in told:
                     break
     assert list(dict.fromkeys(told)) == ["speed", "speed stop", "pose", "pose stop"]
+
+
+def test_an_e_stop_stops_a_part_that_no_command_moved_too(host: rlmesh.Host) -> None:
+    robot, _ = connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)
+    told: list[str] = []
+    with (
+        robot,
+        robot.control(
+            {
+                "right": lambda: told.append("right"),
+                "left": lambda: told.append("left"),
+            }
+        ) as ticks,
+    ):
+        for expected in ([], ["right", "left"], ["right", "left"] * 2):
+            for _ in range(5):
+                next(ticks)
+            assert told == expected
+            if expected:
+                robot.clear_estop()
+                robot.disarm()
+                next(ticks)
+            robot.estop()
+        # Or the next robot of the name in this process begins stopped.
+        robot.clear_estop()
+
+
+def test_a_loop_that_is_away_confirms_no_e_stop_while_it_may_still_command(
+    host: rlmesh.Host,
+) -> None:
+    robot, wheels = connect("cart", {"left": WHEEL}, session=host)
+    told: list[str] = []
+
+    def stops() -> int:
+        return wheels["left"].edge_stats()["modes"]["estop"][0]
+
+    with robot, robot.control({"left": lambda: told.append("left")}) as ticks:
+        next(ticks)
+        robot.estop()
+        ending = threading.Thread(target=ticks._leave)  # pyright: ignore[reportPrivateUsage]
+        ending.start()
+        ending.join()
+        assert (stops(), told) == (0, [])
+        ticks.__exit__(None, None, None)
+        assert (stops(), told) == (1, ["left"])
+        robot.clear_estop()
+
+
+def test_a_block_first_makes_safe_what_a_killed_program_left_moving(
+    host: rlmesh.Host, program: Callable[..., Program]
+) -> None:
+    killed = program("say('here'); turns = -10**9")
+    killed.until("here")
+    killed.process.kill()
+    killed.process.wait()
+    told: list[str] = []
+
+    def block() -> list[str]:
+        told.clear()
+        with contextlib.closing(back()) as robot:
+            safe = {p: lambda p=p: told.append(p) for p in ("right", "left")}
+            with robot.control(safe) as ticks:
+                next(ticks)
+                at_first = list(told)
+        assert told == at_first
+        return at_first
+
+    def back() -> rlmesh.numpy.Robot:
+        return connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)[0]
+
+    assert block() == ["right", "left"]
+    assert block() == []
 
 
 def test_control_refuses_what_it_could_not_keep_safe(host: rlmesh.Host) -> None:

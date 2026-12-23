@@ -21,9 +21,18 @@ type Due =
 interface Script {
   dues: Record<string, Due[]>;
   log: string[];
+  /** What an e-stop still has to make safe, and what `control` said of each `safe`. */
+  standing: string[];
+  said: [path: string, worked: boolean][];
   done(path: string): void;
 }
-const script: Script = ((globalThis as any).script = { dues: {}, log: [], done: () => {} });
+const script: Script = ((globalThis as any).script = {
+  dues: {},
+  log: [],
+  standing: [],
+  said: [],
+  done: () => {},
+});
 // The scripted loop has no pace, so a test that never ends would spin for ever.
 setTimeout(() => process.exit(1), 60_000).unref();
 const dir = mkdtempSync(join(tmpdir(), "rlmesh-control-"));
@@ -49,6 +58,13 @@ module.exports = {
     clearEstop: async () => { throw new Error('FORBIDDEN\\ncart-2 latched this e-stop'); },
     reportSafe: (reason) => script.log.push('refuses commands: ' + reason),
     handoverDone: () => script.log.push('handover done'),
+    reportsSafe: () => {},
+    owed: () => script.standing,
+    standing: () => script.standing,
+    madeSafe: (path, worked) => {
+      script.said.push([path, worked]);
+      if (worked) script.standing = script.standing.filter((p) => p !== path);
+    },
     close: async () => script.log.push('left'),
   }),
 };`,
@@ -83,7 +99,7 @@ const boom = () => {
 };
 
 function play(dues: Record<string, Due[]>, done: (path: string) => void = () => {}) {
-  Object.assign(script, { dues, done });
+  Object.assign(script, { dues, done, standing: [], said: [] });
   script.log.length = 0;
 }
 /** Plays `dues` on a cart, and `then` once they are done. How `control` ended, and what happened. */
@@ -145,6 +161,26 @@ test("an e-stop, which names no part, brakes at once and control goes on", async
     abort,
   );
   assert.deepEqual(seen.log, ["go 3", "brake", "go 1", "brake"]);
+});
+
+test("an e-stop brakes a part that no command moved, once, and says when that worked", async () => {
+  const stopped = { path: "", safe: "brake" };
+  const dues = () => [null, stopped, stopped, stopped];
+  const estop = (stop: AbortController) => {
+    if (script.standing.length > 0 || script.said.length > 0) return stop.abort();
+    script.standing = ["wheel"];
+    script.dues.wheel = dues();
+  };
+  assert.deepEqual((await drive([], estop)).log, ["brake"]);
+  assert.deepEqual(script.said, [["wheel", true]]);
+
+  let failures = 1;
+  const safe = () => (failures-- > 0 ? boom() : undefined);
+  assert.deepEqual(await drive([], estop, { safe }), { ended: "bus", log: ["brake", "brake"] });
+  assert.deepEqual(script.said, [
+    ["wheel", false],
+    ["wheel", true],
+  ]);
 });
 
 test("what is due is asked for again only once the part is safe, which confirms an e-stop", async () => {
@@ -229,7 +265,7 @@ test("close brakes at once, waits for a command in flight, and brakes after it",
   await new Promise((r) => setImmediate(r));
   written();
   await closed;
-  assert.deepEqual(script.log, ["brake", "left", "written", "brake", "closed"]);
+  assert.deepEqual(script.log, ["brake", "written", "brake", "left", "closed"]);
 });
 
 test("a slow part holds up no other, and one that never settles holds up no brake", async (t) => {
@@ -429,6 +465,7 @@ test("a call that never returns ends control, and nobody can take the robot afte
       ended,
       log: [...calls, ...(call === "command" ? ["brake"] : []), `refuses commands: ${ended}`],
     });
+    assert.deepEqual(script.said, [["wheel", false]], "a command that is still out may move it");
   }
 });
 

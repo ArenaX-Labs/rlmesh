@@ -722,7 +722,7 @@ impl Drop for BrowserLink {
 fn verb_name(command: &Command) -> &'static str {
     match command {
         Command::Attach { .. } => "attach",
-        Command::Detach => "detach",
+        Command::Detach { .. } => "detach",
         Command::DeclareParts { .. } => "declare_parts",
         Command::DeclareBinding { .. } => "declare_binding",
         Command::DemandAck { .. } => "demand_ack",

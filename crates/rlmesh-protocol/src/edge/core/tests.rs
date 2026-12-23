@@ -1,6 +1,7 @@
 mod dispatch;
 mod fence;
 mod group;
+mod rest;
 
 use crate::wire::version::{PROTOCOL_MINOR, SPEC_VERSION};
 use crate::wire::{

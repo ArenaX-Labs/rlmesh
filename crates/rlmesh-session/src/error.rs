@@ -14,12 +14,25 @@ pub struct Unconfirmed {
     pub parts: Vec<String>,
     /// How long the host has not heard it; `None` while it does.
     pub unreachable: Option<Duration>,
+    /// The device it ran on, when a robot on another one has its name now.
+    pub device: Option<String>,
+    /// The robot is back without these parts, so nothing answers for them until the session's
+    /// host restarts.
+    pub dropped: bool,
 }
 
 impl std::fmt::Display for Unconfirmed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} ({}", self.robot, self.parts.join(", "))?;
-        if let Some(gone) = self.unreachable {
+        write!(f, "{}", self.robot)?;
+        if let Some(device) = &self.device {
+            write!(f, " on device {device}, before the one that is there now")?;
+        }
+        write!(f, " ({}", self.parts.join(", "))?;
+        if self.dropped {
+            f.write_str(
+                "; no program answers for this any more, and restarting the session's host clears it",
+            )?;
+        } else if let Some(gone) = self.unreachable {
             write!(f, "; unreachable for {} s", gone.as_secs().max(1))?;
         }
         f.write_str(")")
@@ -32,6 +45,9 @@ fn not_stopped(set: bool, robots: &[Unconfirmed]) -> String {
     } else {
         "the e-stop was sent, and the session's host has not answered"
     };
+    if robots.is_empty() {
+        return format!("{stop}; no robot is there to confirm it");
+    }
     let names: Vec<String> = robots.iter().map(ToString::to_string).collect();
     let they = if names.len() == 1 { "it" } else { "they" };
     let names = names.join(" and ");

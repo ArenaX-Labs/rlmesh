@@ -25,7 +25,8 @@ impl Authority {
         };
         self.revoke_all(ReasonCode::VoidedByEstop, &why, events);
         self.estop_latched = true;
-        self.estop_by = Some(by.clone());
+        let device = self.roster.get(by).map(|p| p.device.clone());
+        self.estop_by = Some((by.clone(), device));
         events.push(AuthorityEvent::EstopLatched {
             by: by.clone(),
             reason,

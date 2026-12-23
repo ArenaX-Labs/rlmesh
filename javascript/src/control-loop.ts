@@ -34,6 +34,8 @@ class Motor {
     private readonly part: CommandedPart,
     private readonly handler: CommandHandler,
     private readonly onError: (error: unknown) => void,
+    /** Told each time `safe` has returned: whether the part is safe. */
+    private readonly onSafe: (path: string, worked: boolean) => void,
   ) {}
 
   /** Plays a command, unless a call is still out. The robot gives the next one a moment later. */
@@ -71,7 +73,18 @@ class Motor {
     );
     const { stopping } = this;
     const calling = this.call("safe", () => this.handler.safe(this.part.safe));
-    begin(calling.then(() => void (this.moving = this.commanding)));
+    begin(
+      calling.then(
+        () => {
+          this.moving = this.commanding;
+          if (!this.moving) this.onSafe(this.path, !this.stuck);
+        },
+        (error) => {
+          this.onSafe(this.path, false);
+          throw error;
+        },
+      ),
+    );
     return stopping;
   }
 
@@ -140,7 +153,13 @@ export class ControlLoop {
       const { command, safe } = handlers[path] ?? {};
       if (typeof command !== "function" || typeof safe !== "function")
         throw new TypeError(`control needs a command and a safe handler for ${path}`);
-      const motor = new Motor(path, part, handlers[path] as CommandHandler, this.fail);
+      const motor = new Motor(
+        path,
+        part,
+        handlers[path] as CommandHandler,
+        this.fail,
+        (path, worked) => callNative(() => this.native.madeSafe(path, worked)),
+      );
       motor.moving = stillMoving.get(robot.name)?.includes(path) ?? false;
       this.motors.set(path, motor);
     }
@@ -172,13 +191,17 @@ export class ControlLoop {
   }
 
   async run(): Promise<void> {
+    callNative(() => this.native.reportsSafe(true));
+    this.take(callNative(() => this.native.owed()));
     // Before anything is asked for, which says that the parts are safe.
     const moving = [...this.motors.values()].filter((motor) => motor.moving);
     if (moving.length > 0) await Promise.all(moving.map((motor) => this.settle(motor)));
     if (!this.ended) this.start();
     await this.end;
+    this.take(callNative(() => this.native.owed()));
     // A read that never settles is left behind. A command is waited for, since it may still move something.
     await Promise.all([...this.motors.values()].map((motor) => this.settle(motor)));
+    callNative(() => this.native.reportsSafe(false));
 
     const unsafe = this.remember();
     if (unsafe.length > 0) this.refuseCommands(unsafe);
@@ -234,10 +257,18 @@ export class ControlLoop {
         .rest()
         .then(() => callNative(() => this.native.handoverDone(paths[0]!)))
         .catch(this.fail);
-    // An e-stop names no part: it is the whole group's.
-    if (due.safe) for (const path of paths) this.motors.get(path)!.stop().catch(this.fail);
+    if (due.safe) {
+      // An e-stop is for the whole group, also for a part that no command moved.
+      this.take(callNative(() => this.native.standing()));
+      for (const path of paths) this.motors.get(path)!.stop().catch(this.fail);
+    }
     if (due.value)
       this.motors.get(due.path)!.play(due.value.map((f) => [f.name, fromBytes(f.dtype, f.data)]));
+  }
+
+  /** Takes over parts that the robot knows to be unsafe. */
+  private take(paths: string[]): void {
+    for (const path of paths) this.motors.get(path)!.moving = true;
   }
 
   /** Brings a part to rest. A `safe` that throws is called again. */

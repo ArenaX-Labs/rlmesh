@@ -17,7 +17,7 @@ pub mod fallback;
 pub mod queue;
 
 pub use self::core::{
-    AppliedSample, EdgeConfig, EdgeCore, EdgeStats, EdgeTick, GroupHandover, Rejection,
+    AppliedSample, EdgeConfig, EdgeCore, EdgeStats, EdgeTick, GroupHandover, Rejection, Rest,
 };
 pub use crate::wire::EdgeMode;
 pub use command::ActionError;

@@ -52,8 +52,9 @@ impl Authority {
                 now_ns,
                 &mut applied,
             )?,
-            Command::Detach => {
+            Command::Detach { moving, safe } => {
                 self.require_attached(&from)?;
+                self.leaves(&from, moving, &safe);
                 self.detach(
                     &from,
                     ReasonCode::HolderDetached,
@@ -369,11 +370,15 @@ impl Authority {
                 "no latched e-stop to clear",
             ));
         }
-        if sender.device != crate::auth::LOCAL_DEVICE && self.estop_by.as_ref() != Some(&from) {
+        let own = self
+            .estop_by
+            .as_ref()
+            .is_some_and(|(by, device)| by == &from && device.as_ref() == Some(&sender.device));
+        if sender.device != crate::auth::LOCAL_DEVICE && !own {
             let by = self
                 .estop_by
                 .as_ref()
-                .map_or_else(|| "someone else".into(), ToString::to_string);
+                .map_or_else(|| "someone else".into(), |(by, _)| by.to_string());
             return Err(CtlError::new(
                 CtlStatus::Forbidden,
                 format!(
