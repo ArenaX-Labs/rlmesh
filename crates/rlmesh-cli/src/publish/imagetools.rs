@@ -56,8 +56,7 @@ impl Imagetools for DockerImagetools {
     }
 }
 
-/// False when the registry failed to say.
-pub(crate) fn absent(tag: &str, error: &str) -> bool {
+pub(crate) fn confirmed_absent(tag: &str, error: &str) -> bool {
     let error = error.trim();
     if not_found_line(tag, error) {
         return true;
@@ -150,7 +149,7 @@ pub(super) fn existing_manifest(tools: &impl Imagetools, tag: &str) -> Existing 
         Ok(digest) => digest,
         Err(error) => {
             let error = format!("{error:#}");
-            return if absent(tag, &error) {
+            return if confirmed_absent(tag, &error) {
                 Existing::Absent
             } else {
                 Existing::Unreadable(error)
@@ -238,9 +237,9 @@ mod tests {
             "unexpected status from HEAD request to http://localhost:5055/v2/ns/pi0/manifests/v1: \
              404 Not Found",
         ] {
-            assert!(absent(tag, &inspect_error(message)), "{message}");
+            assert!(confirmed_absent(tag, &inspect_error(message)), "{message}");
         }
-        assert!(absent(
+        assert!(confirmed_absent(
             "ns/pi0:v1",
             &inspect_error("docker.io/ns/pi0:v1: not found")
         ));
@@ -260,9 +259,9 @@ mod tests {
              message: insufficient_scope: authorization failed",
             "localhost:5055/ns/other:v1: not found",
         ] {
-            assert!(!absent(tag, &inspect_error(message)), "{message}");
+            assert!(!confirmed_absent(tag, &inspect_error(message)), "{message}");
         }
-        assert!(!absent(
+        assert!(!confirmed_absent(
             tag,
             "running docker buildx imagetools (is docker with buildx installed?): No such file \
              or directory (os error 2)"
@@ -303,14 +302,14 @@ mod tests {
             "docker.io/library/ubuntu:rl-none",
         ] {
             assert!(
-                absent(
+                confirmed_absent(
                     tag,
                     &inspect_error("docker.io/library/ubuntu:rl-none: not found")
                 ),
                 "{tag}"
             );
         }
-        assert!(absent(
+        assert!(confirmed_absent(
             "ubuntu",
             &inspect_error("docker.io/library/ubuntu:latest: not found")
         ));
@@ -323,7 +322,7 @@ mod tests {
             ("localhost:5055/ns/pi0:v1", "localhost:5056/ns/pi0:v1"),
         ] {
             assert!(
-                !absent(tag, &inspect_error(&format!("{reported}: not found"))),
+                !confirmed_absent(tag, &inspect_error(&format!("{reported}: not found"))),
                 "{tag} vs {reported}"
             );
         }
