@@ -39,7 +39,7 @@ The execution horizon `h` (2026.06, Predict) is no longer only the runtime's dec
 3. the spec's timing;
 4. `1`.
 
-The bounds are unchanged: `1 ≤ h ≤ 1024`, and `h` never exceeds a declared native chunk.
+The bounds of `h` are unchanged: `1 ≤ h ≤ 1024`. A declared native chunk must hold `h` actions and the run's `latency` together, because a chunk that comes late starts with the action meant for the tick it starts on.
 
 On a lockstep vector env (more than one lane, no `subset_step`), each lane replays its own chunk, where 2026.06 re-planned every lane when any lane's episode rolled. A lane predicts only when its own buffer drains or its episode ends, and each step sends one action from every lane's buffer, so a lane acts as it would alone. A lane whose episode ends is predicted on its final observation, and the rest of that chunk is dropped when its next episode starts. The same holds under a simulated `latency`.
 
@@ -64,6 +64,10 @@ A `base_seed` derives each episode's reset seed from three inputs alone: the bas
 ## Gymnasium Results
 
 A `RemoteEnv` or `RemoteVectorEnv` connected to a served Gymnasium env is a Gymnasium env with the served env's own spaces, and `reset`, `step` and `render` return what the env itself returns on the same seeds and actions: types, dtypes, shapes and values. Arrays stay arrays (NumPy, or the torch and JAX clients' tensors), including in `info` and reset `options`. The accepted differences are that a reward is a Python `float` (`float64` per lane for a vector env), a `Discrete` observation is the space's NumPy integer, tuples in `info` arrive as lists, and an env's exception arrives as an `EnvironmentException` that is also its builtin class. Values the wire cannot carry are refused by name, naming their key path, instead of being converted. `python/tests/conformance/test_gym_conformance.py` is the reference for this section.
+
+## Box Shapes
+
+A `Box` has positive dimensions, or none: one of shape `()` holds a single number, as in Gymnasium. A bare number is a member of a `Box` of shape `()` only, and any other member has exactly the space's shape.
 
 ## Model Errors
 
