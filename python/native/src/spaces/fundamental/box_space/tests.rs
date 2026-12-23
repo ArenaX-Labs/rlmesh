@@ -1,6 +1,5 @@
 use super::{make_box, parse_box};
 use crate::spaces::utils::import_gym;
-use pyo3::Python;
 use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
 use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{BoxBounds, BoxSpec, DType};
@@ -19,7 +18,7 @@ fn gym_box<'py>(
 
 #[test]
 fn parse_box_preserves_rank2_elementwise_bounds() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = gym_box(
             py,
             pyo3::ffi::c_str!(
@@ -41,7 +40,7 @@ fn parse_box_preserves_rank2_elementwise_bounds() {
 
 #[test]
 fn make_box_keeps_unbounded_float32_bounds_at_float32() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let spaces = import_gym(py).unwrap();
         let spaces = spaces.getattr("spaces").unwrap();
         let spec = SpaceSpec {
@@ -79,7 +78,7 @@ fn make_box_keeps_unbounded_float32_bounds_at_float32() {
 
 #[test]
 fn parse_box_int64_high_roundtrips_max_exactly() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = gym_box(
             py,
             pyo3::ffi::c_str!(
@@ -101,7 +100,7 @@ fn parse_box_int64_high_roundtrips_max_exactly() {
 
 #[test]
 fn parse_box_int64_elementwise_roundtrips_exactly() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = gym_box(
             py,
             pyo3::ffi::c_str!(
@@ -126,7 +125,7 @@ fn parse_box_int64_elementwise_roundtrips_exactly() {
 
 #[test]
 fn parse_box_shape_2_1_is_elementwise_not_misclassified() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = gym_box(
             py,
             pyo3::ffi::c_str!("spaces.Box(low=np.array([[0.],[1.]]), high=np.array([[1.],[2.]]))"),
@@ -148,7 +147,7 @@ fn parse_box_shape_2_1_is_elementwise_not_misclassified() {
 
 #[test]
 fn parse_box_per_axis_input_broadcasts_like_gymnasium() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = gym_box(
             py,
             pyo3::ffi::c_str!(
@@ -169,7 +168,7 @@ fn parse_box_per_axis_input_broadcasts_like_gymnasium() {
 
 #[test]
 fn make_box_reconstructs_typed_int64_bounds() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         use rlmesh_spaces::TypedUniformBounds;
         let spaces = import_gym(py).unwrap().getattr("spaces").unwrap();
         let spec = SpaceSpec {

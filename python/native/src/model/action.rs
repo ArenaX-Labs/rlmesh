@@ -79,7 +79,7 @@ impl PyPredict {
     pub(super) fn told<T>(&self, py: Python<'_>, encoded: T) -> rlmesh::Result<T> {
         for note in self.edge.take_notes() {
             let text = format!("{}: {note}", self.label());
-            py.detach(|| {
+            crate::gate::detach(py, || {
                 rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text)
             })?;
         }
@@ -123,7 +123,7 @@ impl PyPredict {
                 .insert(warn_key.to_string());
             if first {
                 let message = rlmesh::binding::model::short_chunk_text(frames.len(), horizon);
-                py.detach(|| {
+                crate::gate::detach(py, || {
                     rlmesh::binding::emit_warning(rlmesh::WarningCategory::RuntimeWarning, message)
                 })?;
             }

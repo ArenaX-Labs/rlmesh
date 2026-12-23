@@ -33,8 +33,10 @@ impl PyModel {
                 *timeout,
             ));
         }
-        let nested = Python::attach(|py| {
-            let inners = self.inners.lock().expect("inner models lock poisoned");
+        let nested = crate::gate::attach(|py| {
+            let held = self.inners.lock().expect("inner models lock poisoned");
+            let inners: Vec<_> = held.iter().map(|(k, m)| (*k, m.clone_ref(py))).collect();
+            drop(held);
             (!inners.is_empty()).then(|| {
                 crate::nested::Nested::new(
                     inners
@@ -50,7 +52,7 @@ impl PyModel {
             })
         });
         let envs = RouteEnvs::default();
-        let predict = Python::attach(|py| PyPredict {
+        let predict = crate::gate::attach(|py| PyPredict {
             predict_fn: self.predict_fn.clone_ref(py),
             predict_chunk_fn: self.predict_chunk_fn.as_ref().map(|cb| cb.clone_ref(py)),
             predict_batch_fn: self.predict_batch_fn.as_ref().map(|cb| cb.clone_ref(py)),
@@ -75,11 +77,13 @@ impl PyModel {
         });
         let resolver: Option<Arc<dyn RouteResolver>> =
             self.configure_fn.as_ref().map(|configure| {
-                let configure_fn = Python::attach(|py| configure.clone_ref(py));
+                let configure_fn = crate::gate::attach(|py| configure.clone_ref(py));
                 Arc::new(PyRouteResolver {
                     configure_fn,
                     envs,
-                    spec_fn: Python::attach(|py| self.spec_fn.as_ref().map(|f| f.clone_ref(py))),
+                    spec_fn: crate::gate::attach(|py| {
+                        self.spec_fn.as_ref().map(|f| f.clone_ref(py))
+                    }),
                 }) as Arc<dyn RouteResolver>
             });
         let handler = Box::new(AdaptedModelHandler::new(Arc::new(predict), resolver));
@@ -248,7 +252,7 @@ impl PyModel {
         let serving = Arc::clone(&self.serving);
         let shutdown = rlmesh::binding::lifecycle::ShutdownTrigger::new();
         let _sigterm = rlmesh::binding::foreground_sigterm_scope(shutdown.clone());
-        py.detach(|| {
+        crate::gate::detach(py, || {
             model_runtime().block_on(async move {
                 let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, &serve)
                     .await

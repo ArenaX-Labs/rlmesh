@@ -122,8 +122,7 @@ pub(crate) fn load_run_result(
     paths: Vec<std::path::PathBuf>,
 ) -> PyResult<Bound<'_, PyDict>> {
     use rlmesh::binding::report;
-    let result = py
-        .detach(|| report::merge(&report::read_bundles(&paths)?))
+    let result = crate::gate::detach(py, || report::merge(&report::read_bundles(&paths)?))
         .map_err(to_py_err)?;
     result_to_py(py, &result)
 }
@@ -189,8 +188,7 @@ pub(crate) fn eval_report(
     py: Python<'_>,
     paths: Vec<std::path::PathBuf>,
 ) -> PyResult<(String, String)> {
-    let report = py
-        .detach(|| rlmesh::binding::report::EvalReport::load(&paths))
+    let report = crate::gate::detach(py, || rlmesh::binding::report::EvalReport::load(&paths))
         .map_err(to_py_err)?;
     Ok((report.to_json().to_string(), report.format_table()))
 }
@@ -253,7 +251,7 @@ impl PyFacadeHooks {
         &self,
         call: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyAny>) -> PyResult<()>,
     ) -> rlmesh::Result<()> {
-        Python::attach(|py| call(py, self.relay.bind(py))).map_err(|err| {
+        crate::gate::attach(|py| call(py, self.relay.bind(py))).map_err(|err| {
             let native = rlmesh::Error::Internal(err.to_string());
             self.error.keep_first(err);
             native
@@ -316,7 +314,7 @@ impl PyFacadeHooks {
 
 impl RunHooks for PyFacadeHooks {
     fn observes(&self) -> bool {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             self.relay
                 .bind(py)
                 .call_method0("observes")
@@ -326,7 +324,7 @@ impl RunHooks for PyFacadeHooks {
     }
 
     fn transforms_actions(&self) -> Option<String> {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             self.relay
                 .bind(py)
                 .call_method0("transforms_actions")
@@ -446,7 +444,7 @@ impl rlmesh::binding::model::Presentation for PyFacadeHooks {
         })
     }
     fn interrupted(&self) -> bool {
-        Python::attach(|py| self.error.interrupt(py).is_some())
+        crate::gate::attach(|py| self.error.interrupt(py).is_some())
     }
     fn views(&self) -> bool {
         let mut views = false;
@@ -499,7 +497,7 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
         self.owned
     }
     fn address(&self) -> Option<String> {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let address = self.target.bind(py).getattr("robot_address").ok()?;
             address.extract::<Option<String>>().ok()?
         })
@@ -509,7 +507,7 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
         caller: rlmesh::binding::model::CallerJobs,
     ) -> rlmesh::Result<rlmesh::binding::model::AdaptedEnv> {
         crate::server::py_environment::with_facade_caller(caller, self.error.clone(), || {
-            Python::attach(|py| {
+            crate::gate::attach(|py| {
                 let out = self.target.bind(py).call_method0("open")?;
                 let (address, close_over_wire, local) = out.extract()?;
                 Ok(rlmesh::binding::model::AdaptedEnv {
@@ -522,7 +520,7 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
         .map_err(|err| self.failed(err))
     }
     fn release(&mut self, close_env: bool) -> rlmesh::Result<()> {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             self.target
                 .call_method1(py, "release", (close_env,))
                 .map(drop)

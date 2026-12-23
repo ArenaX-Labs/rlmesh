@@ -59,7 +59,7 @@ def model_answers(address: str, timeout_s: float) -> None: ...
 pub fn model_answers(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<()> {
     let timeout = crate::session::timeout(timeout_s)?;
     let id = format!("probe-{}", uuid::Uuid::new_v4().simple());
-    py.detach(|| {
+    crate::gate::detach(py, || {
         model_runtime().block_on(async {
             let connection = rlmesh::lockstep::ModelConnection::connect(address, &id, timeout)
                 .await
@@ -91,7 +91,7 @@ def model_describe(address: str, timeout_s: float) -> str: ...
 #[pyfunction]
 pub fn model_describe(py: Python<'_>, address: &str, timeout_s: f64) -> PyResult<String> {
     let timeout = crate::session::timeout(timeout_s)?;
-    py.detach(|| {
+    crate::gate::detach(py, || {
         model_runtime().block_on(async {
             let mut served = rlmesh::lockstep::ServedModel::new(address, timeout);
             let described = served.describe().await;

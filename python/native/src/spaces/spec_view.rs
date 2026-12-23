@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use rlmesh::binding::lock::Mutex;
 
 use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
@@ -697,14 +697,13 @@ fn required_space_spec_to_py<'py>(
 mod tests {
     use super::{PySpace, env_contract_to_py, register_classes};
     use pyo3::IntoPyObject;
-    use pyo3::Python;
     use pyo3::types::{PyAnyMethods, PyDictMethods};
     use rlmesh_spaces::EnvContract;
     use rlmesh_spaces::spaces::{DiscreteBuilder, TextBuilder};
 
     #[test]
     fn converts_env_contract_to_native_python_object() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let module = pyo3::types::PyModule::new(py, "_rlmesh_test").unwrap();
             register_classes(&module).unwrap();
 
@@ -741,7 +740,7 @@ mod tests {
 
     #[test]
     fn env_contract_view_rejects_missing_required_spaces() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let module = pyo3::types::PyModule::new(py, "_rlmesh_test").unwrap();
             register_classes(&module).unwrap();
 
@@ -759,7 +758,7 @@ mod tests {
 
     #[test]
     fn space_samples_rust_backed_values() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spec = DiscreteBuilder::new(3).build().unwrap();
             let space = PySpace::new(spec);
             let sample = space.sample(py).unwrap();
@@ -769,7 +768,7 @@ mod tests {
 
     #[test]
     fn unrestricted_text_space_samples_contained_values() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spec = TextBuilder::new(16).build().unwrap();
             let space = PySpace::new(spec);
             let sample = space.sample(py).unwrap();
@@ -782,7 +781,7 @@ mod tests {
     fn box_sample_returns_native_tensor() {
         use rlmesh_spaces::spaces::BoxSpaceBuilder;
 
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spec = BoxSpaceBuilder::scalar(-1.0, 1.0, vec![2, 3])
                 .dtype(rlmesh_spaces::DType::Float32)
                 .build()
@@ -807,7 +806,7 @@ mod tests {
         use rlmesh_spaces::DiscreteSpec;
         use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spec = SpaceSpec {
                 shape: vec![],
                 dtype: DType::Int64,
@@ -823,7 +822,7 @@ mod tests {
 
     #[test]
     fn box_space_spec_takes_python_ints_exactly_and_refuses_what_the_core_refuses() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let bounds = pyo3::types::PyModule::from_code(
                 py,
                 c"MIN, TOP, BEYOND, FRACTION, NAN = -(2**63), 2**63 - 1, -(2**63) - 1, 0.5, float('nan')",
@@ -855,7 +854,7 @@ mod tests {
 
     #[test]
     fn space_contains_native_python_values() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let space = PySpace::new(DiscreteBuilder::new(3).build().unwrap());
             let valid = 2_i64.into_pyobject(py).unwrap();
             let invalid = 9_i64.into_pyobject(py).unwrap();

@@ -1,5 +1,5 @@
+use rlmesh::binding::lock::{Mutex, MutexGuard};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -196,7 +196,7 @@ impl PyVideoWriter {
         channels: u32,
     ) -> PyResult<()> {
         let owned = buf.to_vec(py)?;
-        py.detach(|| {
+        crate::gate::detach(py, || {
             let mut guard = self.lock();
             let writer = guard
                 .as_mut()
@@ -209,7 +209,7 @@ impl PyVideoWriter {
 
     /// Finish the file; returns ``(frame_count, width, height)``.
     fn finish(&self, py: Python<'_>) -> PyResult<(u32, u32, u32)> {
-        py.detach(|| {
+        crate::gate::detach(py, || {
             let mut writer = self
                 .lock()
                 .take()
@@ -304,8 +304,10 @@ impl PyEpisodeArtifacts {
     /// This machine's hardware as JSON (runs nvidia-smi).
     #[staticmethod]
     fn stamp(py: Python<'_>) -> PyResult<String> {
-        py.detach(|| serde_json::to_string(&rlmesh::binding::artifacts::collect_stamp()))
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        crate::gate::detach(py, || {
+            serde_json::to_string(&rlmesh::binding::artifacts::collect_stamp())
+        })
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 }
 

@@ -29,7 +29,7 @@ fn box_spec(shape: Vec<i64>) -> rlmesh_spaces::spaces::SpaceSpec {
 
 #[test]
 fn f16_pack_single_rounds_not_double_rounds() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let dr = 1.0_f64 + 1.0 / 2048.0 + 1.0 / 33_554_432.0;
         let value = pyo3::types::PyFloat::new(py, dr);
         let mut out = Vec::new();
@@ -50,7 +50,7 @@ fn f16_pack_single_rounds_not_double_rounds() {
 
 #[test]
 fn encode_without_numpy_rejects_dtype_mismatched_tensor() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = BoxSpaceBuilder::scalar(-10.0, 10.0, vec![3])
             .dtype(rlmesh_spaces::DType::Int32)
             .build()
@@ -81,7 +81,7 @@ fn encode_without_numpy_rejects_dtype_mismatched_tensor() {
 
 #[test]
 fn encode_rejects_dtype_mismatched_tensor_on_numpy_backend() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         numpy(py);
         let space = BoxSpaceBuilder::scalar(-10.0, 10.0, vec![3])
             .dtype(rlmesh_spaces::DType::Int32)
@@ -112,7 +112,7 @@ fn encode_rejects_dtype_mismatched_tensor_on_numpy_backend() {
 
 #[test]
 fn encode_rejects_non_integral_float_for_integer_dtype() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let numpy = numpy(py);
         let space = BoxSpaceBuilder::scalar(-10.0, 10.0, vec![2])
             .dtype(rlmesh_spaces::DType::Int32)
@@ -175,7 +175,7 @@ fn encode_rejects_non_integral_float_for_integer_dtype() {
 
 #[test]
 fn encode_rejects_out_of_range_integer_array() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let numpy = numpy(py);
         let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
             .dtype(rlmesh_spaces::DType::Uint8)
@@ -220,7 +220,7 @@ fn encode_rejects_out_of_range_integer_array() {
 
 #[test]
 fn encode_rejects_float_at_int64_max_boundary() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let numpy = numpy(py);
         let space = BoxSpaceBuilder::scalar(-1e19, 1e19, vec![1])
             .dtype(rlmesh_spaces::DType::Int64)
@@ -265,7 +265,7 @@ fn encode_rejects_float_at_int64_max_boundary() {
 
 #[test]
 fn encode_without_numpy_accepts_matching_tensor() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = BoxSpaceBuilder::scalar(-10.0, 10.0, vec![3])
             .dtype(rlmesh_spaces::DType::Int32)
             .build()
@@ -292,7 +292,7 @@ fn encode_without_numpy_accepts_matching_tensor() {
 
 #[test]
 fn decode_with_numpy_keeps_the_shape_and_dtype_of_a_box_of_shape_unit() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         numpy(py);
         let space = box_spec(Vec::<i64>::new());
         let bytes = 0.5f32.to_le_bytes();
@@ -308,7 +308,7 @@ fn decode_with_numpy_keeps_the_shape_and_dtype_of_a_box_of_shape_unit() {
 
 #[test]
 fn decode_with_numpy_zero_size_box_keeps_rank_one() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         numpy(py);
         let space = box_spec(vec![0]);
 
@@ -337,7 +337,7 @@ fn missing_dict_keys_use_conformance_errors_on_encode_and_protocol_errors_on_dec
     use rlmesh_spaces::{Conformance, SpaceValue, conform};
     use std::collections::BTreeMap;
 
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let child = DictSpaceBuilder::new()
             .insert("choice", DiscreteBuilder::new(3).build().unwrap())
             .build()
@@ -407,7 +407,7 @@ fn received_structural_deviations_use_root_conformance_text() {
     use rlmesh_spaces::{Conformance, SpaceValue, conform};
     use std::collections::BTreeMap;
 
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let child = DictSpaceBuilder::new()
             .insert("choice", DiscreteBuilder::new(3).build().unwrap())
             .build()
@@ -464,7 +464,7 @@ fn received_structural_deviations_use_root_conformance_text() {
 
 #[test]
 fn metadata_roundtrips_without_protobuf() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let metadata = py
             .eval(
                 pyo3::ffi::c_str!("{'seed': 7, 'nested': {'ok': True}, 'values': [1, 2, 3]}"),
@@ -490,7 +490,7 @@ fn metadata_roundtrips_without_protobuf() {
 
 #[test]
 fn metadata_accepts_enum_like_values() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let locals = pyo3::types::PyDict::new(py);
         py.run(
             pyo3::ffi::c_str!(
@@ -522,7 +522,7 @@ class AutoresetMode:
 
 #[test]
 fn discrete_rejects_non_integer_float() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = DiscreteBuilder::new(3).build().unwrap();
         let value = py.eval(pyo3::ffi::c_str!("1.9"), None, None).unwrap();
 
@@ -537,7 +537,7 @@ fn discrete_rejects_non_integer_float() {
 
 #[test]
 fn discrete_accepts_a_rank_zero_native_tensor() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = DiscreteBuilder::new(3).build().unwrap();
         let tensor = Tensor::from_slice(&2i64.to_le_bytes(), &[], DType::Int64).unwrap();
         let value = wrap_native_tensor(py, tensor).unwrap();
@@ -550,7 +550,7 @@ fn discrete_accepts_a_rank_zero_native_tensor() {
 
 #[test]
 fn discrete_accepts_integer_valued_float() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = DiscreteBuilder::new(3).build().unwrap();
         let value = py.eval(pyo3::ffi::c_str!("1.0"), None, None).unwrap();
 
@@ -562,7 +562,7 @@ fn discrete_accepts_integer_valued_float() {
 
 #[test]
 fn dict_space_roundtrips_without_protobuf() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = DictSpaceBuilder::new()
             .insert("choice", DiscreteBuilder::new(3).build().unwrap())
             .build()
@@ -589,7 +589,7 @@ fn dict_space_roundtrips_without_protobuf() {
 
 #[test]
 fn nested_space_validation_reports_full_path() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = DictSpaceBuilder::new()
             .insert(
                 "instruction",
@@ -615,7 +615,7 @@ fn nested_space_validation_reports_full_path() {
 
 #[test]
 fn batched_dict_space_roundtrips_without_protobuf() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let space = DictSpaceBuilder::new()
             .insert("choice", DiscreteBuilder::new(3).build().unwrap())
             .build()

@@ -96,6 +96,7 @@ __all__ = [
     "ask_thread",
     "box_space_spec",
     "build_info",
+    "close_gate",
     "current_workflow_edition",
     "describe_envelope_normalize",
     "described_driver_defaults",
@@ -142,6 +143,7 @@ __all__ = [
     "take_signal",
     "taken_signal",
     "text_space_spec",
+    "threads_inside",
     "tuple_space_spec",
     "validate_workflow_edition",
     "waits_for_poll",
@@ -1150,6 +1152,12 @@ def build_info() -> BuildInfo:
     This build's versions.
     """
 
+def close_gate(sealed: builtins.bool = ...) -> None:
+    r"""
+    Lets no thread of ours but this one into Python any more, nor back to it. A thread inside may
+    still use rlmesh to finish, until the gate is `sealed` too.
+    """
+
 def current_workflow_edition() -> builtins.str:
     r"""
     The newest `YYYY.MM` workflow edition this build knows, to paste into a declaration. A
@@ -1293,6 +1301,11 @@ def taken_signal() -> typing.Optional[builtins.int]:
     """
 
 def text_space_spec(max_length: int, min_length: int = 1, charset: str | None = None) -> SpaceSpec: ...
+
+def threads_inside() -> builtins.list[builtins.int]:
+    r"""
+    The other threads that run Python code called from this extension, by `threading.get_ident()`.
+    """
 
 def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...
 

@@ -456,13 +456,12 @@ mod tests {
     };
     use crate::spaces::ValueBackend;
     use crate::spaces::tensor::{extract_tensor, wrap_native_tensor};
-    use pyo3::Python;
     use rlmesh_spaces::spaces::BoxSpaceBuilder;
     use rlmesh_spaces::{DType, SpaceValue, Tensor};
 
     #[test]
     fn native_tensor_action_splits_into_lanes() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
                 .dtype(DType::Uint8)
                 .build()
@@ -504,7 +503,7 @@ mod tests {
 
     #[test]
     fn received_box_lanes_stack_into_one_tensor() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
                 .dtype(DType::Uint8)
                 .build()
@@ -534,7 +533,7 @@ mod tests {
 
     #[test]
     fn batched_box_decode_propagates_inhomogeneous_shape_error() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             if py.import("numpy").is_err() {
                 return;
             }

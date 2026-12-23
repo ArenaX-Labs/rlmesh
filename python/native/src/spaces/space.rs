@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn parse_space_accepts_spec_carrying_objects() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let module = PyModule::new(py, "_rlmesh_space_test").unwrap();
             register_classes(&module).unwrap();
             let spec_of = |n: i64| {
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn parse_space_still_accepts_gym_spaces() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let discrete = discrete_space(py, 6);
 
             let parsed = parse_space(&discrete).unwrap();
@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn parse_space_accepts_gym_space_subclasses() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spaces = import_gym(py).unwrap().getattr("spaces").unwrap();
             let globals = PyDict::new(py);
             globals.set_item("spaces", &spaces).unwrap();
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn parse_space_treats_default_gym_text_charset_as_unrestricted() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spaces = import_gym(py).unwrap().getattr("spaces").unwrap();
             let text = spaces.getattr("Text").unwrap().call1((32,)).unwrap();
 
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn parse_space_preserves_gym_text_charset() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spaces = import_gym(py).unwrap().getattr("spaces").unwrap();
             let kwargs = PyDict::new(py);
             kwargs.set_item("charset", "ab ").unwrap();
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn make_space_unrestricted_text_uses_printable_gym_charset() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let spec = TextBuilder::new(32).build().unwrap();
             let text = make_space(py, &spec).unwrap();
 

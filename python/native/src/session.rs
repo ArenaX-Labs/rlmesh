@@ -1,6 +1,9 @@
 //! Python's lock is released around every wait and network call. Edge ticks and transport
 //! callbacks never take it.
 
+// A gate at Python's exit may hold up no robot's stop, so this module keeps PyO3's own calls.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+
 use std::time::Duration;
 
 use pyo3::exceptions::PyValueError;

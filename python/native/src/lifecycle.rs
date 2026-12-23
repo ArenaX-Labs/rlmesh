@@ -253,7 +253,7 @@ pub fn waits_for_poll() -> bool {
 #[allow(unsafe_code)]
 pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
     extern "C" fn call(ask: *mut std::ffi::c_void) -> std::ffi::c_int {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             // SAFETY: the reference `ask_thread` gave away, taken back once.
             let ask = unsafe { Bound::<PyAny>::from_owned_ptr(py, ask.cast()) };
             match ask.call0() {
@@ -280,7 +280,7 @@ pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
 pub fn set_ready_hook(hook: Option<Py<PyAny>>) {
     let hook = hook.map(|hook| {
         std::sync::Arc::new(move |ready: &rlmesh::binding::Ready| {
-            Python::attach(|py| {
+            crate::gate::attach(|py| {
                 let call = || -> PyResult<()> {
                     let info = pyo3::types::PyDict::new(py);
                     info.set_item("kind", ready.kind)?;

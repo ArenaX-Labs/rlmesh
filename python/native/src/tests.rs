@@ -1,10 +1,11 @@
 //! The capture must be the process's first global subscriber, so it runs in a child process.
 
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pyo3::prelude::*;
+use rlmesh::binding::lock::Mutex;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, SubscriberExt};
@@ -152,7 +153,7 @@ fn child() {
         .try_init()
         .expect("the first subscriber");
 
-    let (server, address) = Python::attach(|py| -> PyResult<_> {
+    let (server, address) = crate::gate::attach(|py| -> PyResult<_> {
         let env = py
             .import("gymnasium")?
             .call_method1("make", ("CartPole-v1",))?;
@@ -167,7 +168,7 @@ fn child() {
     assert!(address.contains('#'), "a keyed address");
     wait_for(&capture, "EnvService serving");
 
-    Python::attach(|py| -> PyResult<()> {
+    crate::gate::attach(|py| -> PyResult<()> {
         let client = py
             .get_type::<crate::client::PyEnvClient>()
             .call1((address.as_str(),))?;
@@ -199,7 +200,7 @@ fn child() {
     cancel.cancel();
     let _ = serving.join().expect("the facade's serve");
 
-    Python::attach(|py| -> PyResult<()> {
+    crate::gate::attach(|py| -> PyResult<()> {
         let predict = py.eval(c"lambda observation: 0", None, None)?;
         let model = py.get_type::<crate::model::PyModel>().call1((predict,))?;
         model.call_method0("stop_serving")?;
@@ -208,7 +209,7 @@ fn child() {
     })
     .expect("serve the extension's model");
 
-    Python::attach(|py| server.bind(py).call_method0("shutdown").map(drop)).expect("shutdown");
+    crate::gate::attach(|py| server.bind(py).call_method0("shutdown").map(drop)).expect("shutdown");
 
     let lines = capture.lines();
     for (start, needle) in [

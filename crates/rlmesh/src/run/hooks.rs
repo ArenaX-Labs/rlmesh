@@ -1,7 +1,8 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::{EpisodeResult, RunResult, StepEvent};
 use super::{FrameSources, ReadItem, RenderFn};
+use crate::lock::Mutex;
 use crate::{EnvContract, Error, Result, Value};
 
 /// The observer may draw it; episode accounting stays in the driver.

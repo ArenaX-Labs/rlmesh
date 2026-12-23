@@ -18,7 +18,7 @@ fn category<'py>(py: Python<'py>, category: WarningCategory) -> Bound<'py, PyTyp
 }
 
 fn warn(warning: &Warning) -> rlmesh::Result<()> {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let message = CString::new(warning.message.replace('\0', " "))
             .unwrap_or_else(|_| CString::from(c"rlmesh warning"));
         let mut stacklevel = 1;

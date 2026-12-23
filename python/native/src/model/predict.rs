@@ -41,7 +41,7 @@ impl PyPredict {
         let Some(callback) = callback else {
             return Ok(());
         };
-        Python::attach(|py| callback.call0(py))
+        crate::gate::attach(|py| callback.call0(py))
             .map(|_| ())
             .map_err(|err| RLMeshError::Internal(err.to_string()))
     }
@@ -50,7 +50,7 @@ impl PyPredict {
 impl PredictFn for PyPredict {
     fn predict(&self, model_input: Value, episode: Option<&EpisodeInfo>) -> rlmesh::Result<Value> {
         rlmesh::binding::check_model_call()?;
-        Python::attach(|py| -> PyResult<Value> {
+        crate::gate::attach(|py| -> PyResult<Value> {
             let input = encode_value(py, &model_input)?;
             let context = episode_context_dict(py, episode, &self.envs)?;
             let action = self.predict_fn.call1(py, (input, context))?;
@@ -69,7 +69,7 @@ impl PredictFn for PyPredict {
         let Some(predict_chunk_fn) = self.predict_chunk_fn.as_ref() else {
             return Ok(None);
         };
-        Python::attach(|py| -> PyResult<Value> {
+        crate::gate::attach(|py| -> PyResult<Value> {
             let input = encode_value(py, &model_input)?;
             let context = episode_context_dict(py, episode, &self.envs)?;
             let chunk = predict_chunk_fn.call1(py, (input, horizon, context))?;
@@ -150,7 +150,7 @@ impl PredictFn for PyPredict {
         } else {
             Vec::new()
         };
-        Python::attach(|py| -> PyResult<rlmesh::Result<Vec<SpaceValue>>> {
+        crate::gate::attach(|py| -> PyResult<rlmesh::Result<Vec<SpaceValue>>> {
             self.envs.remember(
                 py,
                 &observation.route.env_id,
@@ -305,7 +305,7 @@ impl PredictFn for PyPredict {
         let lanes = observation
             .decoded_lanes()
             .map_err(|err| RLMeshError::Internal(err.to_string()))?;
-        Python::attach(|py| -> PyResult<rlmesh::Result<PredictFrames>> {
+        crate::gate::attach(|py| -> PyResult<rlmesh::Result<PredictFrames>> {
             self.envs.remember(
                 py,
                 &observation.route.env_id,
@@ -366,7 +366,7 @@ impl PredictFn for PyPredict {
         let Some(callback) = self.on_episode_end.as_ref() else {
             return Ok(());
         };
-        Python::attach(|py| callback.call1(py, (episode_id,)))
+        crate::gate::attach(|py| callback.call1(py, (episode_id,)))
             .map(|_| ())
             .map_err(|err| self.internal(err))
     }
@@ -379,7 +379,7 @@ impl PredictFn for PyPredict {
         let Some(callback) = self.on_route_drop.as_ref() else {
             return Ok(());
         };
-        Python::attach(|py| callback.call1(py, (env_id,)))
+        crate::gate::attach(|py| callback.call1(py, (env_id,)))
             .map(|_| ())
             .map_err(|err| self.internal(err))
     }
@@ -428,7 +428,7 @@ impl PredictFn for PyPredict {
         let Some(reset_options) = self.reset_options_fn.as_ref() else {
             return Ok(None);
         };
-        Python::attach(|py| -> PyResult<Option<rlmesh_spaces::MetaMap>> {
+        crate::gate::attach(|py| -> PyResult<Option<rlmesh_spaces::MetaMap>> {
             let start = pyo3::types::PyDict::new(py);
             start.set_item("episode_id", &episode.episode_id)?;
             start.set_item("seed", episode.seed)?;
@@ -492,7 +492,7 @@ fn call_batched(
     episodes: &[EpisodeInfo],
     envs: &RouteEnvs,
 ) -> PyResult<Vec<Value>> {
-    Python::attach(|py| -> PyResult<Vec<Value>> {
+    crate::gate::attach(|py| -> PyResult<Vec<Value>> {
         let list = pyo3::types::PyList::empty(py);
         for model_input in &inputs {
             list.append(encode_value(py, model_input)?)?;
@@ -528,7 +528,7 @@ mod tests {
     use rlmesh::binding::model::PredictFn;
 
     fn batch_corner_error_regression(chunked: bool) {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let exception = crate::types::ModelException::new_err("batch refused");
             exception.value(py).setattr("is_recoverable", true).unwrap();
             let globals = pyo3::types::PyDict::new(py);

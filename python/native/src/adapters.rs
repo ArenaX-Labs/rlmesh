@@ -5,8 +5,8 @@
 //! as the canonical Python value tree; framework conversion stays in Python. Custom inputs are
 //! never evaluated here: the plan keeps them as holes for the Python wrapper to fill.
 
+use rlmesh::binding::lock::Mutex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Mutex;
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -320,7 +320,7 @@ impl CustomTransform for PyCustomTransform {
                 "no custom transform registered for '{model_key}'"
             )));
         };
-        Python::attach(|py| -> PyResult<Value> {
+        crate::gate::attach(|py| -> PyResult<Value> {
             let obs = value_map_to_py(py, raw_obs)?;
             let result = callable.call1(py, (obs,))?;
             decode_value(result.bind(py))
@@ -346,7 +346,7 @@ impl EncodingTransform for PyEncodings {
         let Some(callable) = &self.obs else {
             return Ok(());
         };
-        Python::attach(|py| -> PyResult<()> {
+        crate::gate::attach(|py| -> PyResult<()> {
             let input = encode_value(py, payload)?;
             let result = callable.call1(py, (input,))?;
             *payload = decode_value(result.bind(py))?;
@@ -359,7 +359,7 @@ impl EncodingTransform for PyEncodings {
         let Some(callable) = &self.action else {
             return Ok(());
         };
-        Python::attach(|py| -> PyResult<()> {
+        crate::gate::attach(|py| -> PyResult<()> {
             let input = encode_value(py, action)?;
             let result = callable.call1(py, (input,))?;
             *action = decode_value(result.bind(py))?;
