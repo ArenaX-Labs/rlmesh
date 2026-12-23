@@ -215,10 +215,14 @@ def summary(episode: rlmesh.EpisodeResult) -> tuple[Any, ...]:
 
 
 def agrees(
-    episodes: Sequence[rlmesh.EpisodeResult], watch: Watch, wanted: list[Episode]
+    episodes: Sequence[rlmesh.EpisodeResult],
+    watch: Watch | None,
+    wanted: list[Episode],
 ) -> None:
     assert [episode.index for episode in episodes] == list(range(len(wanted)))
     assert list(map(summary, episodes)) == [episode.summary for episode in wanted]
+    if watch is None:
+        return
     for index, episode in enumerate(wanted):
         assert watch.steps[index] == episode.steps, f"episode {index}"
     assert sorted(watch.ends, key=lambda end: end.index) == list(episodes)
@@ -236,12 +240,19 @@ def played_only(envs: Sequence[DigestEnv], wanted: list[Episode]) -> None:
     assert taken(played) == taken(wanted)
 
 
+def short_clock(r: random.Random, length: int) -> tuple[int, int]:
+    """A clock that asks for more actions than the chunk has, so the run replans early."""
+    replan_every = r.randint(length, length + 2)
+    return replan_every, min(r.choice([0, 1, 2]), length - 1)
+
+
 def random_clock(r: random.Random, length: int) -> tuple[int, int]:
     replan_every = r.randint(1, length)
     spare = length - replan_every if length > 1 else 1
     return replan_every, min(r.choice([0, 0, 1, 2]), replan_every, spare)
 
 
+@pytest.mark.filterwarnings("ignore:the model returned:RuntimeWarning")
 @cases(130)
 def test_run(r: random.Random, case: int, opened: ExitStack) -> None:
     observations = random_space(r, action=False)
@@ -253,7 +264,8 @@ def test_run(r: random.Random, case: int, opened: ExitStack) -> None:
     if length > 1:
         corners = ["predict_chunk", "predict_chunk_batch"]
     model = random_model(r, observations, actions, length, corners)
-    replan_every, latency = random_clock(r, length)
+    pick_clock = short_clock if length > 1 and r.random() < 0.2 else random_clock
+    replan_every, latency = pick_clock(r, length)
     cap = r.choice([None, None, 1, 3, 6])
     seeds = r.sample(range(1000), r.randint(1, 8))
     options: dict[str, Any] = {
@@ -273,7 +285,8 @@ def test_run(r: random.Random, case: int, opened: ExitStack) -> None:
     runner = model
     if model_served:
         runner = rlmesh.numpy.Model(opened.enter_context(served_model(model)))
-    watch = Watch(observations, actions)
+    # Without a hook the env sends only the observations that the model reads.
+    watch = Watch(observations, actions) if r.random() < 0.5 else None
     result = runner.run(
         target,
         seeds=seeds,
@@ -411,9 +424,22 @@ def test_chunks_on_a_vector_env(r: random.Random, case: int) -> None:
             taken = [fingerprint(actions, action) for action in chunks]
             assert step.action in taken, f"episode {index}, tick {tick}, ages {ages}"
             ages.append(taken.index(step.action))
-        assert ages[0] == 0 and max(ages) < replan_every + latency
-        for before, age in pairwise(ages):
-            assert age == before + 1 or age <= latency, ages
+        right_ages(ages, replan_every, latency)
+
+
+def right_ages(ages: list[int], replan_every: int, latency: int) -> None:
+    """How many ticks before each action its chunk's observation was, on a vector env.
+
+    A chunk starts ``latency`` ticks late, except where an episode is too young for that.
+    """
+    assert ages[0] == 0 and max(ages) < replan_every + latency
+    for tick, (before, age) in enumerate(pairwise(ages), 1):
+        if age != before + 1:
+            young = tick < latency + replan_every
+            assert age <= latency if young else age == latency, ages
+
+
+END = -1  # the tick of a plan's StopRun from on_episode_end
 
 
 class Ends(Watch):
@@ -437,6 +463,10 @@ class Ends(Watch):
         super().on_step(event)
         self.signal(event.seed, event.step + 1)
 
+    def on_episode_end(self, result: rlmesh.EpisodeResult) -> None:
+        super().on_episode_end(result)
+        self.signal(result.seed, END)
+
 
 @cases(60)
 def test_hooks_that_end_episodes_and_runs(
@@ -454,14 +484,22 @@ def test_hooks_that_end_episodes_and_runs(
         }
         for _ in range(3)
     ]
-    print(f"{lanes=} {seeds=} {plans=}")
+    if r.random() < 0.3:
+        r.choice(plans)[r.choice(seeds), END] = rlmesh.StopRun
+    length = r.choice([1, 1, 4, 6])
+    replan_every, latency = random_clock(r, length) if length > 1 else (1, 0)
+    print(f"{lanes=} {seeds=} {plans=} {length=} {replan_every=} {latency=}")
     hooks = [
         Ends(f"hook {n}", plan, observations, actions) for n, plan in enumerate(plans)
     ]
-    model = random_model(r, observations, actions, 1, ["predict"])
+    corner = "predict_chunk" if length > 1 else "predict"
+    model = random_model(r, observations, actions, length, [corner])
     envs = [DigestEnv(observations, actions, salt=case) for _ in range(lanes)]
-    target = served(opened, envs) if lanes > 1 else envs[0]
-    result = model.run(target, seeds=seeds, hooks=hooks)
+    target = envs[0]
+    if lanes > 1 or r.random() < 0.5:
+        target = served(opened, envs if lanes > 1 else envs[0])
+    clock = rlmesh.Clock.stepped(replan_every=replan_every, latency=latency)
+    result = model.run(target, seeds=seeds, clock=clock, hooks=hooks)
 
     for hook in hooks[1:]:
         assert hook.heard == hooks[0].heard
@@ -474,20 +512,33 @@ def test_hooks_that_end_episodes_and_runs(
         return next(iter([*stops, *(name for signal, name in asked if signal)]), None)
 
     def stops(episode: Episode) -> bool:
-        last = (episode.seed, len(episode.steps))
-        return any(plan.get(last) is rlmesh.StopRun for plan in plans)
+        last = (episode.seed, len(episode.steps)), (episode.seed, END)
+        return any(plan.get(at) is rlmesh.StopRun for plan in plans for at in last)
 
     plain = DigestEnv(observations, actions, salt=case)
-    policy = policy_of(observations, actions, 1)
-    wanted: list[Episode] = []
-    for seed in seeds:
-        wanted.append(plain_episode(plain, seed, policy, ends=ends))
-        if stops(wanted[-1]):
-            break
-    stopped = stops(wanted[-1])
-    assert (result.stop_reason is not None) == stopped
-    if lanes == 1 or not stopped:
+    policy = policy_of(observations, actions, length)
+    whole = [
+        plain_episode(
+            plain, seed, policy, replan_every=replan_every, latency=latency, ends=ends
+        )
+        for seed in seeds
+    ]
+    stopping = [index for index, episode in enumerate(whole) if stops(episode)]
+    if lanes == 1 or not stopping:
+        wanted = whole[: stopping[0] + 1] if stopping else whole
+        assert (result.stop_reason is not None) == bool(stopping)
         agrees(result.episodes, hooks[0], wanted)
+        return
+    # Which lane stops the run depends on timing: each episode is played as far as the run went.
+    for episode in result.episodes:
+        steps, full = hooks[0].steps[episode.index], whole[episode.index]
+        if (episode.steps, episode.end_reason) == (len(full.steps), full.reason):
+            assert summary(episode) == full.summary and steps == full.steps
+        else:
+            assert episode.truncated and episode.end_reason == result.stop_reason
+            assert [s.action for s in steps] == [
+                s.action for s in full.steps[: len(steps)]
+            ]
 
 
 @cases(25)
@@ -509,6 +560,9 @@ def test_run_routes(r: random.Random, case: int, opened: ExitStack) -> None:
     plain = DigestEnv(observations, actions, salt=case)
     policy = policy_of(observations, actions, 1)
     wanted = [plain_episode(plain, seed, policy, cap=cap) for seed in seeds]
+    for result in results:
+        if isinstance(result, Exception):
+            raise result
     episodes = [episode for result in results for episode in result.episodes]
     assert [episode.trial for episode in episodes] == list(range(len(seeds)))
     assert list(map(summary, episodes)) == [episode.summary for episode in wanted]
@@ -531,6 +585,20 @@ TAGS = EnvTags(
 )
 
 
+class Seen(rlmesh.RunHooks):
+    """The observations and the actions of each episode, as they are."""
+
+    def __init__(self) -> None:
+        self.steps: dict[int, tuple[list[Any], list[Any]]] = defaultdict(
+            lambda: ([], [])
+        )
+
+    def on_step(self, event: rlmesh.StepEvent) -> None:
+        observations, actions = self.steps[event.episode]
+        observations.append(copy.deepcopy(event.observation))
+        actions.append(np.array(event.action))
+
+
 @cases(60)
 def test_a_model_that_reads_history(
     r: random.Random, case: int, opened: ExitStack
@@ -544,7 +612,7 @@ def test_a_model_that_reads_history(
     batched = where == "vector env" or r.random() < 0.5
     seeds = r.sample(range(1000), r.randint(1, 6))
     if where == "vector env":
-        length, replan_every, latency = 1, 1, 0
+        latency = min(latency, 2)
     if where == "bind":
         latency = 0
     print(f"{where=} {depth=} {stride=} {length=} {replan_every=} {latency=} {seeds=}")
@@ -583,6 +651,11 @@ def test_a_model_that_reads_history(
         joined = np.concatenate([before[-1]["joints"], last])
         return offered(np.stack(images) if depth > 1 else images[0], joined)
 
+    def is_action(before: list[Any], taken: list[Any], tick: int, age: int) -> bool:
+        start = tick - age
+        chunk = policy(before[: start + 1], taken[:start])
+        return np.array_equal(chunk[age], taken[tick])
+
     def make(salt: object) -> DigestEnv:
         return DigestEnv(CAMERA_AND_ARM, actions, salt=salt, longest=20)
 
@@ -596,11 +669,27 @@ def test_a_model_that_reads_history(
         vector = tag(
             vector_of([make((case, lane)) for lane in range(3)]), TAGS, validate=False
         )
-        result = model.run(vector, episodes=len(seeds))
+        seen = Seen()
+        result = model.run(vector, episodes=len(seeds), clock=clock, hooks=seen)
+        episodes = result.episodes
+        assert [episode.index for episode in episodes] == list(range(len(seeds)))
+        if length > 1:
+            for episode in episodes:
+                before, taken = seen.steps[episode.index]
+                assert len(taken) == episode.steps
+                ages = [
+                    next(
+                        age
+                        for age in range(min(tick + 1, length))
+                        if is_action(before, taken, tick, age)
+                    )
+                    for tick in range(len(taken))
+                ]
+                right_ages(ages, replan_every, latency)
+            return
         wanted = plain_vector(
             [make((case, lane)) for lane in range(3)], policy, len(seeds)
         )
-        episodes = result.episodes
     elif where == "bind":
         watch = Watch(CAMERA_AND_ARM, actions)
         env = tag(make(case), TAGS)
@@ -677,4 +766,9 @@ def test_the_recorders_files(
     loaded = rlmesh.RunResult.load(result.save(tmp_path / "saved"))
     assert list(map(summary, loaded.episodes)) == list(map(summary, result.episodes))
     overall = rlmesh.EvalReport.load(root).to_dict()["models"]
-    assert [one["overall"]["episodes"] for one in overall] == [len(seeds)] * 2
+    won = sum(episode.success is True for episode in finished)
+    for one in overall:
+        assert (one["overall"]["episodes"], one["overall"]["successes"]) == (
+            len(seeds),
+            won,
+        )

@@ -70,7 +70,9 @@ def random_space(r: random.Random, *, action: bool, depth: int = 0) -> Any:
         spaces.Box(-np.inf, np.inf, shape, np.float64),
         spaces.Box(-7, 9, shape, np.int32),
         spaces.Box(0, 255, (4, 5, 3), np.uint8),
+        spaces.Box(-(2**62), 2**62, shape, np.int64),
         spaces.Discrete(r.randint(2, 9), start=r.choice([0, -3, 5])),
+        spaces.Discrete(2**60),
         spaces.MultiDiscrete([3, 5, 2]),
         spaces.MultiBinary(3),
     ]
@@ -99,11 +101,14 @@ class Episode:
     @property
     def summary(self) -> tuple[Any, ...]:
         last = self.steps[-1] if self.steps else None
+        total = 0.0
+        for step in self.steps:  # sum() rounds in another way from Python 3.12 on
+            total += step.reward
         success = last.info.get("is_success") if last else None
         return (
             self.seed,
             len(self.steps),
-            sum(step.reward for step in self.steps),
+            total,
             last is not None and last.terminated,
             self.reason is not None or (last is not None and last.truncated),
             None if success is None else bool(success),
@@ -154,7 +159,7 @@ class DigestEnv(gymnasium.Env[Any, Any]):
         terminated = done and self.state % 3 != 0
         truncated = done and self.state % 3 != 1
         number = [float, np.float32, np.float64, int][tick % 4]
-        reward = number((self.state % 2001 - 1000) / 8)
+        reward = number((self.state % 2001 - 1000) / 7)
         info: dict[str, Any] = {
             "tick": tick,
             "near": np.bool_(self.state % 2),
@@ -163,6 +168,8 @@ class DigestEnv(gymnasium.Env[Any, Any]):
         if done and self.state % 5:
             said = [bool, np.bool_, int, float][self.state % 4]
             info["is_success"] = said(self.state // 4 % 2)
+        elif not done and self.state % 4 == 0:
+            info["is_success"] = True  # only the last step's counts
         if self.videos is not None and tick == 1:
             video = self.videos / f"{episode.seed}.mp4"
             video.write_text(str(episode.seed))
