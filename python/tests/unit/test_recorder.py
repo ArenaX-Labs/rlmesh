@@ -862,6 +862,37 @@ def test_each_run_of_one_capture_records_its_own_env() -> None:
     assert [[m.camera for m in each] for each in media] == [["render"], [], ["render"]]
 
 
+def test_a_capture_listed_after_a_hook_that_stops_the_start_still_records() -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(gym.Env[Any, Any]):
+        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+        action_space = gym.spaces.Discrete(2)
+        render_mode = "rgb_array"
+
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action: object) -> Any:
+            return np.zeros(1, np.float32), 1.0, True, False, {}
+
+        def render(self) -> Any:
+            return np.zeros((32, 32, 3), np.uint8)
+
+    class _Stops(rlmesh.RunHooks):
+        def on_run_start(self, context: object) -> None:
+            raise rlmesh.StopRun("before the first")
+
+    rec = Recorder()
+    hooks = [_Stops(), rec.capture(model="m", env="e")]
+    with Model(lambda _: 0).bind(_Env(), hooks=hooks) as binding:
+        binding.reset(seed=1)
+        binding.step()
+    workload = rec.workloads[0]
+    assert workload.stop_reason == "before the first"
+    assert [[m.camera for m in e.media] for e in workload.episodes] == [["render"]]
+
+
 def test_capture_defers_camera_discovery_to_first_step() -> None:
     rec = Recorder()
 
