@@ -360,11 +360,6 @@ impl Error {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn invalid_address(message: impl fmt::Display) -> Self {
-        Self::invalid_argument(format!("invalid address: {message}"))
-    }
-
     pub(crate) fn server(message: impl fmt::Display) -> Self {
         Self::Internal(format!("server error: {message}"))
     }
@@ -562,7 +557,6 @@ mod tests {
             (Error::Os("exists".into()), "exists"),
             (Error::Connection("reset".into()), "reset"),
             (Error::invalid_argument("bad seed"), "bad seed"),
-            (Error::invalid_address("nope"), "invalid address: nope"),
             (
                 Error::Timeout(Duration::from_secs(5), None),
                 "operation timed out after 5s",
@@ -622,7 +616,7 @@ mod tests {
                 C::ProtocolException,
             ),
             (Error::server("x"), false, false, C::RLMeshException),
-            (Error::invalid_address("x"), false, false, C::ValueError),
+            (Error::invalid_argument("x"), false, false, C::ValueError),
             (Error::Cancelled, false, false, C::KeyboardInterrupt),
         ] {
             assert_eq!(
