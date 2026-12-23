@@ -1,7 +1,5 @@
-//! The device runtime a networked board links: a static library with a C
-//! header (`include/rlmesh_device.h`), built without std for the board
-//! (`xtensa-esp32-none-elf`) and linked into its firmware (the Arduino
-//! library in `integrations/esp32`).
+//! What a board links as a static library, built without std. `include/rlmesh_device.h` is its
+//! text.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 

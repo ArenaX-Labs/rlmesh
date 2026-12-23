@@ -18,10 +18,6 @@ use super::{
 };
 
 impl Robot {
-    /// The next moment, on this board's clock, the robot has something to do without new
-    /// input: actions or a `ctl` request waiting, a retry, a heartbeat, the host's silence
-    /// running out, a query's deadline, or a part's next control tick (from when it was last
-    /// ticked, by its control period).
     pub fn next_due(&self) -> Option<u64> {
         if !self.out.is_empty() || !self.started {
             return Some(0);
@@ -59,14 +55,13 @@ impl Robot {
         due
     }
 
-    /// Runs the timers and returns what the transport should do next, in order.
     pub fn poll(&mut self, now_us: u64) -> Vec<Action> {
         self.run(now_us);
         core::mem::take(&mut self.out)
     }
 
-    /// [`Self::poll`] into `out`, appended: neither list allocates once it has held as many
-    /// actions before, and without room to take them all they wait for the next call.
+    /// Allocates nothing once both lists have held as many actions before. Without room in `out`
+    /// for all of them they wait for the next call.
     pub fn poll_into(&mut self, now_us: u64, out: &mut VecDeque<Action>) {
         self.run(now_us);
         if out.try_reserve(self.out.len()).is_ok() {

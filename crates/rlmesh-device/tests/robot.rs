@@ -794,8 +794,6 @@ async fn a_running_board_is_next_due_by_its_heartbeat_and_its_control_tick() {
     );
 }
 
-/// `rlmesh host --no-seal` and `rlmesh host` beyond loopback: what they encrypt of a part is the
-/// host's choice, and a board's view is sealed under both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_board_takes_its_sealed_view_from_a_host_run_with_or_without_no_seal() {
     for seal in [SealPolicy::None, SealPolicy::All] {
@@ -1029,8 +1027,6 @@ async fn a_controller_drives_the_board_and_reads_its_samples() {
     );
 }
 
-/// Values whose fields end before the wire's 8-byte padding: a gripper, three joints, and floats
-/// beside a flag. A sketch holds the fields alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_board_takes_and_gives_values_of_any_size_without_the_wires_padding() {
     let floats =

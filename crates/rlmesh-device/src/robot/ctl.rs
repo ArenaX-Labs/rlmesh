@@ -45,7 +45,6 @@ fn is_stop(command: &Command) -> bool {
 }
 
 impl Robot {
-    /// A reply to query `id`.
     pub fn reply(&mut self, id: u32, payload: &[u8], now_us: u64, rng: &mut dyn Rng) {
         if payload.len() > MAX_RECEIVED {
             return self.drop(Received::Reply, Dropped::TooLarge);
@@ -72,7 +71,6 @@ impl Robot {
         }
     }
 
-    /// Query `id` is over: every reply has arrived, or it timed out.
     pub fn query_done(&mut self, id: u32, now_us: u64) {
         if self.pending.as_ref().is_some_and(|p| p.query.id == id) {
             return self.ctl_unanswered(now_us);
@@ -86,8 +84,7 @@ impl Robot {
         }
     }
 
-    /// Query `id` left for the network at `now_us`, later than [`Self::poll`] handed it out:
-    /// its timeout runs from here.
+    /// Its timeout runs from here: it may leave later than [`Self::poll`] handed it out.
     pub fn query_sent(&mut self, id: u32, now_us: u64) {
         let asked = self
             .waiting

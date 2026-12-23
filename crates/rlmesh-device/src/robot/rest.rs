@@ -10,7 +10,7 @@ use crate::map::Authored;
 /// What a part answers while it has no edge, which a robot out of its session never has.
 pub(super) struct Rest {
     safe: Option<Arc<str>>,
-    /// The member of its command group that edges before this one drove last.
+    /// The member of its group that an earlier edge drove last.
     driven: Option<usize>,
     /// A local e-stop the session has not been disarmed and armed past.
     pub(super) stopped: Option<ReasonCode>,
@@ -34,16 +34,13 @@ pub(super) fn of(parts: &[Authored]) -> Vec<Rest> {
 }
 
 impl Robot {
-    /// Leaves its session at the caller's request, as after losing its host: a part it drove
-    /// answers [`Self::tick`] with its safe behaviour from now on. [`Self::poll`] joins again.
+    /// A part it drove answers its safe behaviour from now on. [`Self::poll`] joins again.
     pub fn leave(&mut self) {
         self.restart();
     }
 
-    /// Takes over from `before`, the robot this one replaces on the same motors: what that one
-    /// drove runs its safe behaviour here before anything else, and its e-stop stays latched.
-    /// Call it after `before` left ([`Self::leave`]) and before this robot's first
-    /// [`Self::poll`].
+    /// Takes over the motors of `before`: what that one drove stops here first, and its e-stop
+    /// stays latched. Call it after `before` left and before this robot's first [`Self::poll`].
     pub fn follow(&mut self, before: &Robot) {
         for (path, rest) in self.paths.iter().zip(&mut self.rest) {
             let Some(was) = before.part(path) else {
@@ -58,13 +55,11 @@ impl Robot {
         }
     }
 
-    /// The longest safe behaviour's name, in bytes.
     pub(crate) fn longest_safe(&self) -> usize {
         let names = self.rest.iter().filter_map(|r| r.safe.as_ref());
         names.map(|s| s.len()).max().unwrap_or(0)
     }
 
-    /// The member of `part`'s command group that applied a command last, over every attach.
     pub(super) fn driven(&self, part: usize) -> Option<usize> {
         let edge = self.edge_of.get(part).copied().flatten();
         edge.and_then(|index| self.edges.get(index)?.core.driven())
@@ -87,8 +82,7 @@ impl Robot {
         }
     }
 
-    /// `part`'s answer without an edge: the e-stop's, or its safe behaviour once anything drove
-    /// it. `None` for a part that takes no commands or has applied none.
+    /// `None` for a part that takes no commands or has applied none.
     pub(super) fn at_rest(&self, part: usize) -> Option<Tick> {
         let safe = self.rest.get(part)?.safe.clone()?;
         let driven = self.driven(part);

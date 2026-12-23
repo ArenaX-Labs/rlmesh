@@ -27,7 +27,6 @@ const T0: u64 = 1_000_000;
 const PERIOD_US: u64 = 20_000;
 const LOST_US: u64 = HOST_LOST_MS as u64 * 1000;
 
-/// A robot in a session with a controller that holds a lease on each part it drives.
 struct Bench {
     robot: Box<Robot>,
     state: AuthoritySnapshot,
@@ -118,14 +117,12 @@ impl Bench {
         bench
     }
 
-    /// The host's view and the robot's edges, as an attach leaves them.
     fn declare(&mut self, now_us: u64) {
         let view = DeviceView::of(&self.state, &self.robot.config.name);
         assert!(self.robot.observe(view, ns(now_us)));
         assert!(self.robot.build_edges(&self.state.parts.clone()));
     }
 
-    /// The session joined again, with its leases still held.
     fn rejoin(&mut self, now_us: u64) {
         let (fresh, _) = attached_with(&self.robot.config.robot_json);
         self.robot.link = fresh.link;
@@ -137,7 +134,6 @@ impl Bench {
         self.declare(now_us);
     }
 
-    /// A command for `path`, one action per control period from `now_us` for 100 ms.
     fn command(&mut self, path: &str, now_us: u64) {
         self.seq += 1;
         let (now, part) = (ns(now_us), self.robot.part(path).expect("part"));
@@ -233,7 +229,6 @@ fn a_restart_stops_what_the_robot_drove() {
     assert_eq!(bench.tick("left", T0 + 4), Answer::safe("stop"));
 }
 
-/// Polls and ticks at the control rate from `T0` until the host is lost and a second past it.
 fn answers_until_lost(mut bench: Bench, path: &str) -> Vec<(u64, Answer)> {
     bench.drive(path, T0);
     let steps = (LOST_US + 1_000_000) / PERIOD_US;

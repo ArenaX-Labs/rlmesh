@@ -6,12 +6,10 @@ use rlmesh_protocol::wire::{ChannelId, DatagramRoutes, DatagramStats};
 
 use super::{Action, Dropped, Phase, Received, Robot, SUB_COMMANDS, class_of, copied, ns};
 
-/// How often a robot on the host's datagram path probes it once a chunk datagram arrived: the
-/// host follows a new address within this.
+/// The host follows a board to a new address within this.
 pub const PROBE_MS: u32 = 1000;
-/// How often it probes until one has.
 pub const PROBE_FIRST_MS: u32 = 100;
-/// The datagram lane its probes take: a newer probe replaces one not sent.
+/// A newer probe replaces one not sent yet.
 pub const PROBE_LANE: &str = "probe";
 
 #[derive(Debug, Clone, Copy)]
@@ -94,41 +92,29 @@ impl DatagramLink {
     }
 }
 
-/// Where a robot's realtime parts rode while it ran, over every attach: time on the host's
-/// datagram path and on the session's links, and the moves between them the host made.
+/// Over every attach.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PathTime {
-    /// Microseconds running with its parts on the datagram path.
     pub datagram_us: u64,
-    /// Microseconds running with them on the session's links.
     pub session_us: u64,
-    /// Times they went back to the session's links from the datagram path.
     pub fallbacks: u32,
-    /// Times they came back to the datagram path in the same attach.
     pub returns: u32,
     pub(super) at: Option<u64>,
 }
 
 impl Robot {
-    /// Whether it takes the host's datagram path when the host offers it (the default):
-    /// `false` keeps every part on the session's links.
     pub fn use_datagram(&mut self, on: bool) {
         self.datagram_wanted = on;
     }
 
-    /// Its end of the host's datagram path this attach: `None` when the host offered none, or
-    /// it does not take it.
     pub fn datagram_stats(&self) -> Option<DatagramStats> {
         self.datagram.as_ref().map(DatagramLink::stats)
     }
 
-    /// Its realtime parts' time on each path, over every attach.
     pub fn path_time(&self) -> PathTime {
         self.path_time
     }
 
-    /// A datagram from the host on the socket of [`Action::DatagramOpen`]: a chunk for one of
-    /// its parts.
     pub fn datagram(&mut self, datagram: &[u8], now_us: u64) {
         let Some(link) = self.datagram.as_mut().filter(|d| d.active) else {
             return;
@@ -160,8 +146,6 @@ impl Robot {
         link.heard = true;
     }
 
-    /// A datagram it asked to send failed (the socket refused it, or could not open): the
-    /// socket is opened again, at most every [`PROBE_MS`].
     pub fn datagram_failed(&mut self, now_us: u64) {
         let Some(link) = self.datagram.as_mut().filter(|d| d.open) else {
             return;

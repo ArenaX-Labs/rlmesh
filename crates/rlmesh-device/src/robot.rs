@@ -29,62 +29,41 @@ pub use self::edge::Tick;
 pub use self::publish::{PublishError, Publishing, Streamed, UNDEMANDED_HZ};
 pub use self::receive::{Dropped, Received};
 
-/// How long a query waits for its reply before the transport gives up.
 pub const QUERY_MS: u32 = 2000;
-/// The pause before starting over after a failure.
 pub const RETRY_MS: u32 = 1000;
-/// With no heartbeat echo and no valid signed state for this long, the host counts as lost.
+/// Without a heartbeat echo or a valid view.
 pub const HOST_LOST_MS: u32 = 5000;
-/// How long past its timeout a query may go unreported before the robot counts it over: a
-/// transport whose read task is stuck never reports it.
+/// A transport whose read task is stuck never reports that a query is over.
 pub const QUERY_MARGIN_MS: u32 = 500;
-/// With no reply from the host for this long, a failure also has the transport drop and
-/// reopen its links: nothing else revives a link whose peer is gone.
+/// Nothing else revives a link whose peer is gone.
 pub const LINK_LOST_MS: u32 = HOST_LOST_MS;
 const MAX_BACKOFF_MS: u32 = 30_000;
 const CTL_TRIES: u8 = 3;
 const GET_KEYS_MS: u64 = 250;
 const CTL_QUEUE_MAX: usize = 16;
-/// The longest message a robot takes: what zenoh-pico reassembles at most (`Z_FRAG_MAX_SIZE`,
-/// as boards are built).
+/// What zenoh-pico reassembles at most as boards are built (`Z_FRAG_MAX_SIZE`).
 pub const MAX_RECEIVED: usize = 4096;
 
-/// The control class: the first of a robot's class sessions.
 pub const CLASS_CONTROL: u8 = 0;
 
-/// Subscription ids, for [`Robot::sample`]: `p/{id}/view`, this robot's device view sealed
-/// under its `k_down`. A host that lacks it
-/// ([`VIEW_DEVICE_SEALED`](rlmesh_protocol::wire::version::VIEW_DEVICE_SEALED)) refuses the
-/// attach.
 pub const SUB_VIEW: u8 = 0;
-/// `p/{id}/hb/echo`.
 pub const SUB_ECHO: u8 = 2;
-/// `p/{id}/keys`.
 pub const SUB_KEYS: u8 = 3;
-/// `estop/*`: every member's e-stop signal.
+/// Every member's e-stop signal, not only this robot's.
 pub const SUB_ESTOP: u8 = 4;
-/// The commands of part `i` (in the map's order) are `SUB_COMMANDS + i`.
+/// Plus the part's index in the map.
 pub const SUB_COMMANDS: u8 = 5;
-/// What a robot needs to join.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The session's tenant (`local` for an embedded host).
     pub tenant: TenantId,
-    /// The session.
     pub session: SessionId,
-    /// This robot's participant id and display name.
     pub name: ParticipantId,
-    /// Its device key and the host's static key.
     pub credential: Credential,
-    /// The robot's map, as authored JSON.
     pub robot_json: String,
-    /// The heartbeat period.
     pub heartbeat_ms: u32,
-    /// The host's address: its IP or name, and its port.
     pub host: (String, u16),
 }
 
-/// Why a [`Config`] can't make a robot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
     Map(String),
@@ -100,8 +79,7 @@ impl core::fmt::Display for ConfigError {
     }
 }
 
-/// What the transport is asked to do, on traffic class `class` (0 control, 1 realtime, 2
-/// data, 3 bulk: a session each, to the address's port).
+/// `class` is 0 control, 1 realtime, 2 data, 3 bulk: a session each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Subscribe {
@@ -140,7 +118,6 @@ pub enum Action {
     DatagramClose,
 }
 
-/// Where the robot is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Host,
@@ -151,7 +128,6 @@ pub enum Phase {
     Retry,
 }
 
-/// Why the robot last started over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
     NoReply,
@@ -198,7 +174,6 @@ impl Routes {
     }
 }
 
-/// The robot.
 pub struct Robot {
     config: Config,
     keys: SessionKeys,
@@ -243,7 +218,7 @@ pub struct Robot {
     last_get_keys: Option<u64>,
     ticked: Vec<Option<u64>>,
     tick_periods: Vec<u64>,
-    /// Where each part's command ends, without the wire's padding.
+    /// Without the wire's padding.
     command_len: Vec<Option<usize>>,
     accepted: u64,
     last_accepted: u64,
@@ -283,11 +258,7 @@ fn class_of(priority: ChannelPriority) -> u8 {
 }
 
 impl Robot {
-    /// A robot that starts joining on the first [`Self::poll`], built in its allocation: it
-    /// is too large for a board's stack.
-    ///
-    /// # Errors
-    /// [`ConfigError`]: a map the host would refuse, checked here first.
+    /// Built in its allocation: it is too large for a board's stack.
     pub fn new(config: Config) -> Result<Box<Self>, ConfigError> {
         if config.heartbeat_ms == 0 {
             return Err(ConfigError::Heartbeat);
@@ -385,42 +356,34 @@ impl Robot {
         ))
     }
 
-    /// Where it is.
     pub fn phase(&self) -> Phase {
         self.phase
     }
 
-    /// Why it last started over, if it has.
     pub fn fault(&self) -> Option<&Fault> {
         self.fault.as_ref()
     }
 
-    /// Where it connects: a host and its port (every class dials it).
     pub fn host(&self) -> (&str, u16) {
         (&self.config.host.0, self.config.host.1)
     }
 
-    /// This attach's generation (0 before the first).
     pub fn generation(&self) -> u32 {
         self.generation
     }
 
-    /// The map's part paths, in its order: the indices every call takes.
     pub fn paths(&self) -> &[String] {
         &self.paths
     }
 
-    /// The index of `path` in the map.
     pub fn part(&self, path: &str) -> Option<usize> {
         self.paths.iter().position(|p| p == path)
     }
 
-    /// The index in the map of the part with `channel`, once running.
     pub fn part_of(&self, channel: ChannelId) -> Option<usize> {
         self.parts.iter().position(|p| p.channel == channel)
     }
 
-    /// Attaches the host accepted, in any session: one more each time the robot joined again.
     pub fn attaches(&self) -> u32 {
         self.attaches
     }

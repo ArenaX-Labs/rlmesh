@@ -12,7 +12,6 @@ use rlmesh_protocol::wire::{
 use super::datagram::DatagramLink;
 use super::{Action, CLASS_CONTROL, Robot, class_of, ns};
 
-/// Why [`Robot::publish`] sent nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublishError {
     NotReady,
@@ -21,8 +20,7 @@ pub enum PublishError {
     NoMemory,
 }
 
-/// Whole microseconds: a classic ESP32 has no double-precision unit, and this
-/// runs on every sample.
+/// Whole microseconds: a classic ESP32 has no double-precision unit, and this runs on every sample.
 #[derive(Debug)]
 struct Gate {
     period_us: u64,
@@ -56,8 +54,7 @@ impl Gate {
     }
 }
 
-/// What a stream nobody demands (no delivery plan, no `send` ceiling) is published at, in
-/// hertz.
+/// For a stream with no delivery plan and no `send` ceiling.
 pub const UNDEMANDED_HZ: f64 = 10.0;
 
 #[derive(Debug, Default)]
@@ -110,21 +107,17 @@ impl Published {
     }
 }
 
-/// One stream's samples over every attach.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Streamed {
-    /// Offered: published by the sketch, or applied by an edge.
     pub offered: u64,
-    /// Sent: the rest its delivery plan coalesced, or the heap had no room for.
+    /// The plan coalesced the rest, or the heap had no room for them.
     pub sent: u64,
 }
 
-/// One part's streams as they are published: what each offered and sent, and the rate its
-/// delivery plan allows now.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Publishing {
     pub state: Streamed,
-    /// The rate the state's plan allows, in hertz: `None` for every sample.
+    /// `None`: every sample.
     pub state_hz: Option<f64>,
     pub applied: Streamed,
     pub applied_hz: Option<f64>,
@@ -164,14 +157,10 @@ pub(super) fn send(
 }
 
 impl Robot {
-    /// Heartbeats and samples it skipped sending because the heap had no room for them
-    /// ([`crate::heap`]), over every attach.
     pub fn unsent(&self) -> u64 {
         self.unsent
     }
 
-    /// Part `part`'s streams as they are published: counted over every attach, with the rates
-    /// the plans allow now (`None` for a part this map doesn't have).
     pub fn publishing(&self, part: usize) -> Option<Publishing> {
         let [state, applied] = *self.streamed.get(part)?;
         let rate = |channel: Option<ChannelId>| {
@@ -187,11 +176,7 @@ impl Robot {
         })
     }
 
-    /// Publishes a sample of part `part`: `value` in its packed layout, with or without the
-    /// padding after its last field, captured at `capture_us` (this board's clock).
-    ///
-    /// # Errors
-    /// [`PublishError`]: nothing was sent.
+    /// `value` may leave out the wire's padding after its last field.
     pub fn publish(
         &mut self,
         part: usize,

@@ -5,9 +5,7 @@ use rlmesh_protocol::crypto::{
     Key, Kind, KindSet, Rng, SealReceiver, SealSender, Security, StaticKeypair,
 };
 
-/// A chunk's body: a few parts over a few actions.
 pub const CHUNK_LEN: usize = 256;
-/// A sample's body: one part's state or `_applied` entry.
 pub const SAMPLE_LEN: usize = 64;
 
 const HANDSHAKES: u32 = 4;
@@ -16,32 +14,21 @@ const MESSAGES: u32 = 100;
 const CHUNK_KEY: &str = "rlmesh/v2/default/eyes/robot/eye1/chunk";
 const SAMPLE_KEY: &str = "rlmesh/v2/default/eyes/robot/eye1/sample/eye";
 
-/// Mean microseconds per operation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Timing {
-    /// The robot's handshake msg 1: an ephemeral key and two key exchanges.
     pub handshake_start_us: u32,
-    /// Reading msg 2 and splitting the keys: two key exchanges.
     pub handshake_finish_us: u32,
-    /// Opening a signed chunk ([`CHUNK_LEN`]), as a host run with `--no-seal` sends.
     pub chunk_open_sign_us: u32,
-    /// Opening an encrypted chunk.
     pub chunk_open_seal_us: u32,
-    /// Signing a sample ([`SAMPLE_LEN`]), as for a host run with `--no-seal`.
     pub sample_seal_sign_us: u32,
 }
 
-/// Why a run failed: the RNG, or the crypto disagreeing with itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingError {
     Rng,
     Crypto,
 }
 
-/// Runs every measurement once; `now_us` is the board's microsecond clock.
-///
-/// # Errors
-/// [`TimingError`].
 pub fn run(now_us: &mut dyn FnMut() -> u64, rng: &mut dyn Rng) -> Result<Timing, TimingError> {
     let mut out = Timing::default();
     handshakes(now_us, rng, &mut out)?;
