@@ -35,6 +35,46 @@ class ValueBridge(Protocol):
     def to_host(self, value: object) -> object: ...
 
 
+def cannot_split(value: object, n: int) -> ValueError:
+    return ValueError(
+        f"cannot split a batched action leaf of type {type(value).__name__} into "
+        f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
+        f"per-lane list of {n} actions"
+    )
+
+
+def check_lanes(kind: str, shape: Sequence[int], n: int) -> None:
+    if tuple(shape[:1]) != (n,):
+        raise ValueError(
+            f"a batched predict corner must return leaves with leading batch axis "
+            f"{n}; got a {kind} of shape {tuple(shape)}"
+        )
+
+
+def stack_rows(
+    rows: list[object],
+    stack: Callable[[list[object]], object],
+    ragged: tuple[type[Exception], ...] = (TypeError, ValueError),
+) -> object:
+    """``stack(rows)``; text stays a list, and rows that do not fit together raise ``ragged``."""
+    # numpy would silently make an object array of it.
+    if any(row is None for row in rows):
+        raise ValueError(
+            f"cannot fuse a None observation leaf across {len(rows)} lanes; a "
+            "batched predict needs every lane to return a value for every leaf"
+        )
+    if isinstance(rows[0], (str, bytes)):
+        return list(rows)
+    try:
+        return stack(rows)
+    except ragged as exc:
+        raise ValueError(
+            f"cannot fuse a ragged observation leaf across {len(rows)} lanes "
+            "(per-lane shapes differ); a batched predict needs every non-text leaf "
+            "to stack into [N, ...]"
+        ) from exc
+
+
 def _unstack_tensor(value: object, n: int) -> list[object]:
     if isinstance(value, Tensor) and value.shape[:1] == [n]:
         data, size = memoryview(value.copy()).cast("B"), value.nbytes // n
@@ -42,11 +82,7 @@ def _unstack_tensor(value: object, n: int) -> list[object]:
             Tensor(data[i * size : (i + 1) * size], value.shape[1:], value.dtype)
             for i in range(n)
         ]
-    raise ValueError(
-        f"cannot split a batched action leaf of type {type(value).__name__} into "
-        f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
-        f"per-lane list of {n} actions"
-    )
+    raise cannot_split(value, n)
 
 
 class IdentityBridge:
