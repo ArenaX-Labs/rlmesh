@@ -4606,31 +4606,6 @@ struct BindOptions {
   OptionalList<std::string> suites{};
   bool post_quantum_integrity = false;
 };
-namespace detail {
-template <class C, class O>
-void budgets(C& c, const O& o, int64_t& empty) {
-  c.has_episodes = o.episodes.has_value();
-  if (o.episodes) c.episodes = *o.episodes;
-  if (o.seeds) {
-    c.seeds = o.seeds->empty() ? &empty : o.seeds->data();
-    c.seeds_len = o.seeds->size();
-  }
-  c.has_max_episode_steps = o.max_episode_steps.has_value();
-  if (o.max_episode_steps) c.max_episode_steps = *o.max_episode_steps;
-  c.has_max_episode_seconds = o.max_episode.has_value();
-  if (o.max_episode) c.max_episode_seconds = o.max_episode->count();
-  c.trial_index_base = o.trial_index_base;
-  if (o.cancel) c.cancel = o.cancel->raw();
-}
-template <class C, class O>
-void run_options(C& c, const O& o) {
-  c.instruction = ptr(o.instruction);
-  c.close_env = o.close_env;
-  c.has_trust_entrypoints = o.trust_entrypoints.has_value();
-  if (o.trust_entrypoints) c.trust_entrypoints = *o.trust_entrypoints;
-  if (o.cancel) c.cancel = o.cancel->raw();
-}
-}  // namespace detail
 /// A model bound to one env and stepped by hand.
 class Binding {
   detail::Owned<RLMeshBinding, rlmesh_binding_free> handle_;
@@ -4672,8 +4647,23 @@ class Binding {
 inline RunResult run(ModelTarget model, EnvTarget env, const RunOptions& options = {}) {
   RLMeshRunOptions c = RLMESH_RUN_OPTIONS_INIT;
   int64_t empty = 0;
-  detail::budgets(c, options, empty);
-  detail::run_options(c, options);
+  c.has_episodes = options.episodes.has_value();
+  c.episodes = options.episodes.value_or(0);
+  if (options.seeds) {
+    // An empty list is not "no seeds", which is NULL.
+    c.seeds = options.seeds->empty() ? &empty : options.seeds->data();
+    c.seeds_len = options.seeds->size();
+  }
+  c.has_max_episode_steps = options.max_episode_steps.has_value();
+  c.max_episode_steps = options.max_episode_steps.value_or(0);
+  c.has_max_episode_seconds = options.max_episode.has_value();
+  if (options.max_episode) c.max_episode_seconds = options.max_episode->count();
+  c.trial_index_base = options.trial_index_base;
+  if (options.cancel) c.cancel = options.cancel->raw();
+  c.instruction = detail::ptr(options.instruction);
+  c.close_env = options.close_env;
+  c.has_trust_entrypoints = options.trust_entrypoints.has_value();
+  c.trust_entrypoints = options.trust_entrypoints.value_or(false);
   auto hooks = detail::hooks(options.hooks);
   c.hooks = hooks.get();
   std::vector<const char*> suites;
