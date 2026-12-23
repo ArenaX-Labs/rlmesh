@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import threading
 import time
@@ -502,7 +503,10 @@ def test_recoverable_env_error_keeps_the_session() -> None:
             remote.step(0)
         assert recoverable.value.is_recoverable is True
         assert recoverable.value.code == "INTERNAL"
-        assert str(recoverable.value) == "[INTERNAL] step failed: solver hiccup"
+        assert re.fullmatch(
+            r"\[INTERNAL\] step failed: solver hiccup \(test_lifecycle\.py:\d+ in step\)",
+            str(recoverable.value),
+        )
         remote.step(0)
 
         env.fail_with = RuntimeError("solver diverged")
