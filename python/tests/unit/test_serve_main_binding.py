@@ -68,10 +68,11 @@ def test_env_reads_binding_from_environment(
 
 def test_explicit_flag_wins_over_environment() -> None:
     plan = serve._parse(
-        ["--env", "pkg:Env", "--kwargs-json", '{"suite": "flag"}'],
-        {"RLMESH_MAKE_KWARGS": '{"suite": "env"}'},
+        ["--env", "pkg:Env", "--kwargs-json", '{"suite": "flag"}', *_LOCAL],
+        {"RLMESH_MAKE_KWARGS": '{"suite": "env"}', "RLMESH_ADDRESS": "0.0.0.0:2"},
     )
     assert plan.binding == {"suite": "flag"}
+    assert plan.address == "127.0.0.1:1/env"
 
 
 def test_non_object_kwargs_json_is_rejected(
