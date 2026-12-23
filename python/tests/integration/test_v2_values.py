@@ -150,7 +150,7 @@ NO_ARRAY_LIBRARY = textwrap.dedent(
 )
 
 
-def test_a_robot_is_driven_without_an_wantedlibrary() -> None:
+def test_a_robot_is_driven_without_an_array_library() -> None:
     result = subprocess.run(
         [sys.executable, "-c", NO_ARRAY_LIBRARY],
         capture_output=True,
@@ -171,7 +171,7 @@ def test_a_robot_is_driven_without_an_wantedlibrary() -> None:
 @dataclass(frozen=True)
 class Backend:
     robot: type[rlmesh.Robot[Any]]
-    wantedtype: type
+    array_type: type
     make: Callable[[Any, str], Any]
     listed: Callable[[Any], list[Any]]
 
@@ -239,7 +239,7 @@ def test_a_backend_hands_out_and_takes_its_own_arrays(name: str) -> None:
     assert np.asarray(observed["arm"]).tolist() == [0.5, -0.25]
     assert np.asarray(observed["count"]).tolist() == 7
     command, tick = ticks[-1]
-    assert isinstance(command, backend.wantedtype)
+    assert isinstance(command, backend.array_type)
     assert backend.listed(command) == [0.125, 0.75]
     assert tick.value is command
     if name == "numpy":
@@ -440,7 +440,7 @@ SIX = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
         "bools",
     ],
 )
-def test_publish_takes_any_wantedof_numbers(
+def test_publish_takes_any_array_of_numbers(
     loopback: Loopback, value: object, expected: list[float]
 ) -> None:
     got = _observe(loopback, "values", {"v": value, "n": 7})
@@ -526,7 +526,7 @@ def test_publish_takes_a_scalar_of_numbers(
         "requires-grad",
     ],
 )
-def test_publish_refuses_what_is_not_an_wantedof_the_field(
+def test_publish_refuses_what_is_not_an_array_of_the_field(
     loopback: Loopback,
     fields: Mapping[str, object],
     error: type[Exception] | tuple[type[Exception], ...],
