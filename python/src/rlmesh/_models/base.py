@@ -1271,6 +1271,7 @@ class ModelBase(Generic[ObsT, ActT]):
             failed = False
             return result_from_native(report)
         except KeyboardInterrupt as exc:
+            _signals.wake_the_main_thread()
             if isinstance(exc, Interrupted):
                 raise
             raise Interrupted(relay.result) from exc

@@ -544,6 +544,16 @@ class _Signals:
                 control._leave()  # pyright: ignore[reportPrivateUsage]
         wait_for_the_robots(0.0, ago)
 
+    def wake_the_main_thread(self) -> None:
+        """For a Ctrl-C that a run in this thread had first and sent on.
+
+        The system may give it to any thread, and Python's handler runs only in
+        the main one, which may sleep.
+        """
+        main = threading.main_thread()
+        if threading.current_thread() is not main and main.is_alive():
+            ask_thread(main.ident or 0)
+
     def came_since(self, began: float) -> bool:
         """Whether such a Ctrl-C came after that time."""
         with self._noting:

@@ -2634,6 +2634,29 @@ except KeyboardInterrupt:
     assert sorted(lines) == sorted(["caught", "first ended", *said])
 
 
+def test_a_ctrl_c_that_a_run_had_first_wakes_the_main_thread_from_one_long_call(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+class Drives(rlmesh.RunHooks):
+    def on_step(self, event): driving.set()
+def run():
+    try: Turn().run(f"{sys.argv[1]}/cart", clock=clock, mode="shadow", hooks=Drives())
+    except KeyboardInterrupt: say("ended")
+driving = threading.Event()
+cart.connect().arm(); threading.Thread(target=run).start(); driving.wait()
+# So that the system gives it to another thread, as it now and then does anyway.
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT]); say("here")
+try: time.sleep(3600)
+except KeyboardInterrupt: say("caught")
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    assert sorted(cart.lines) == ["caught", "ended", "here"]
+
+
 @pytest.mark.parametrize("what", ["run", "loop"])
 def test_what_begins_after_a_caught_ctrl_c_goes_on_when_the_main_thread_returns(
     program: Callable[..., Program], what: str
