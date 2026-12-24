@@ -604,9 +604,12 @@ class _Signals:
             raise unheeded
 
     def _heed_the_note(self, *, for_a_run: bool = False) -> None:
-        """Have every Ctrl-C noted, and act on one that the main thread may never tell of."""
+        """Have every Ctrl-C noted, and act on one that the main thread may never tell of.
+
+        It may be over by now, if the program caught the Ctrl-C and returned.
+        """
         others = for_a_run or any(control not in self._open for control in self._loops)
-        if not (others and threading.main_thread().is_alive()):
+        if not others:
             return
         handler = signal.getsignal(signal.SIGINT)
         if handler == self._on_signal:

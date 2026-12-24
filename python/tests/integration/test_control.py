@@ -2564,6 +2564,76 @@ def beside():
 """
 
 
+@pytest.mark.parametrize("what", ["loop", "run"])
+@pytest.mark.parametrize("begins", ["before", "after"])
+@pytest.mark.parametrize(
+    "waits",
+    ["asyncio.run(sleeps_long())", "waiting.set(); time.sleep(5)", "waits()"],
+    ids=["asyncio.run", "one sleep", "short sleeps"],
+)
+@pytest.mark.parametrize("then", ["returns", "goes on", "starts anew"])
+def test_a_caught_ctrl_c_ends_what_began_before_it_and_nothing_else(
+    program: Callable[..., Program], waits: str, what: str, begins: str, then: str
+) -> None:
+    start = "threading.Thread(target=drives, args=('first',)).start()"
+    begin = {
+        "before": f"{start}; driving.wait()",
+        "after": f"threading.Timer(0.3, lambda: {start}).start()",
+    }[begins]
+    does = {
+        "returns": "pass",
+        "goes on": "over.wait(20); say('main goes on')",
+        "starts anew": "threading.Thread(target=drives, args=('new',)).start(); anew.wait(20)",
+    }[then]
+    run = f"""
+van = rlmesh.numpy.Robot("van", session=sys.argv[1])
+van.add("wheel", WHEEL)
+driving, over, anew = [threading.Event() for _ in range(3)]
+main = threading.main_thread()
+async def sleeps_long(): waiting.set(); await asyncio.sleep(60)
+looks, told = rlmesh._control._Signals._heed_the_note, []
+def look(*args, **how):
+    # `asyncio.run` puts a handler over what notes a Ctrl-C, until the next look.
+    first = driving.is_set() and waiting.is_set() and not told
+    looks(*args, **how)
+    if first: told.append(1); say("here")
+rlmesh._control._Signals._heed_the_note = look
+def goes_on(name, steps=[]):
+    {{"first": driving, "new": anew}}[name].set()
+    if name == "new" and not main.is_alive(): steps.append(1)
+    return len(steps) > 10
+def loop(name):
+    robot = {{"first": van, "new": cart}}[name]
+    with robot.control({{part: lambda: None for part in robots[name]}}) as ticks:
+        for _ in ticks:
+            if goes_on(name): break
+robots = {{"first": ["wheel"], "new": ["left", "right"]}}
+class Steps(rlmesh.RunHooks):
+    def __init__(self, name): self.name = name
+    def on_step(self, event):
+        if goes_on(self.name): raise rlmesh.StopRun
+def run(name):
+    Turn().run(f"{{sys.argv[1]}}/cart", clock=clock, mode="shadow", hooks=Steps(name))
+def drives(name):
+    try: {what}(name); say(name, "went on")
+    except KeyboardInterrupt: say(name, "ended")
+    over.set()
+van.connect(); cart.connect().arm()
+{begin}
+try: {waits}
+except KeyboardInterrupt:
+    say("caught"); {does}
+"""
+    setup = RUNS_AGAIN.replace("LASTS", "60") + SWALLOWS
+    cart = program("pass", setup=setup, run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    said = {"goes on": ["main goes on"], "starts anew": ["new went on"]}.get(then, [])
+    lines = [line for line in cart.lines if line != "here"]
+    assert sorted(lines) == sorted(["caught", "first ended", *said])
+
+
 @pytest.mark.parametrize("what", ["run", "loop"])
 def test_what_begins_after_a_caught_ctrl_c_goes_on_when_the_main_thread_returns(
     program: Callable[..., Program], what: str
