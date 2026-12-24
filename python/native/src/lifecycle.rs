@@ -220,6 +220,34 @@ pub fn end_at_next_signal() {
     rlmesh::binding::end_at_next_signal();
 }
 
+/// Wait until every run on a robot that a signal stopped has given it back, `limit_s` at most.
+/// Stop first every such run that began before a time `stops` seconds ago.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (limit_s, stops=None))]
+pub fn wait_for_the_robots(py: Python<'_>, limit_s: f64, stops: Option<f64>) {
+    let limit = std::time::Duration::from_secs_f64(limit_s);
+    let stops = stops.map(std::time::Duration::from_secs_f64);
+    crate::gate::detach(py, || rlmesh::binding::wait_for_the_robots(limit, stops));
+}
+
+/// Note every SIGINT while the signals are held, beside the handler that gets it. The seconds since
+/// the last one, if one came since the last call.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn note_interrupts() -> Option<f64> {
+    rlmesh::binding::note_interrupts().map(|ago| ago.as_secs_f64())
+}
+
+/// Give `signum` its default action, whatever handles it. Python still runs its handler for one
+/// that came before.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+#[pyo3(signature = (signum))]
+pub fn default_signal(signum: i32) {
+    rlmesh::binding::default_signal(signum);
+}
+
 /// End the process by the default action of `signum`.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
@@ -269,6 +297,39 @@ pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
         unsafe { pyo3::ffi::Py_AddPendingCall(Some(call), ask.into_ptr().cast()) };
     }
     rlmesh::binding::wake_thread(ident);
+    // The system gives a signal that comes together with this one to another thread. Python notes
+    // it there, and the main thread, which may wait again by then, hears of it when next woken.
+    rlmesh::binding::wake_thread_later(ident);
+}
+
+/// Closes what Python drops. It also does that while it raises an error, which `close` would clear.
+/// What `close` returns ends the program: the main thread raises it when it next runs Python code,
+/// and another thread's goes no further.
+#[allow(unsafe_code)]
+pub(crate) fn close_dropped(py: Python<'_>, close: impl FnOnce() -> Option<PyErr>) {
+    extern "C" fn raise(err: *mut std::ffi::c_void) -> std::ffi::c_int {
+        crate::gate::attach(|py| {
+            // SAFETY: the reference given away below, taken back once.
+            let err = unsafe { Bound::<PyAny>::from_owned_ptr(py, err.cast()) };
+            PyErr::from_value(err).restore(py);
+        });
+        -1
+    }
+    let raised = PyErr::take(py);
+    let in_main = || -> PyResult<bool> {
+        let threading = py.import("threading")?;
+        let this = threading.call_method0("current_thread")?;
+        Ok(this.is(&threading.call_method0("main_thread")?))
+    };
+    if let Some(err) = close()
+        && in_main().unwrap_or(false)
+    {
+        // SAFETY: as in `ask_thread`.
+        unsafe { pyo3::ffi::Py_AddPendingCall(Some(raise), err.into_value(py).into_ptr().cast()) };
+    }
+    if let Some(raised) = raised {
+        raised.restore(py);
+    }
 }
 
 /// Call `hook` with `{kind, participant, address, port, pid}` as each env or model of this

@@ -1225,6 +1225,7 @@ class ModelBase(Generic[ObsT, ActT]):
         input of a model with a spec. ``view`` shows the run live, the first lane of a vector env.
         ``trust_entrypoints`` holds for this run only.
         """
+        from .._control import _signals  # pyright: ignore[reportPrivateUsage]
         from ._eval import Interrupted, NativeRunContext, as_hooks
         from ._facade import EnvTarget, FacadeHookRelay, result_from_native
         from ._view import ViewerDriver, resolve_view
@@ -1266,6 +1267,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     mode=mode,
                     priority=priority,
                     resume=resume,
+                    refuse=_signals.look_of_a_run(),
                 ),
             )
             failed = False

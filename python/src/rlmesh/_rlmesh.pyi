@@ -99,6 +99,7 @@ __all__ = [
     "check_execution_horizon",
     "close_gate",
     "current_workflow_edition",
+    "default_signal",
     "describe_envelope_normalize",
     "described_driver_defaults",
     "dict_space_spec",
@@ -123,6 +124,7 @@ __all__ = [
     "names_revision_mismatch",
     "nested_predict",
     "normalize_connect_address",
+    "note_interrupts",
     "pair_suites",
     "parse_address",
     "predict_seed",
@@ -145,6 +147,7 @@ __all__ = [
     "threads_inside",
     "tuple_space_spec",
     "validate_workflow_edition",
+    "wait_for_the_robots",
     "waits_for_poll",
 ]
 
@@ -1138,6 +1141,12 @@ def current_workflow_edition() -> builtins.str:
     participant that declares none runs at the oldest one instead.
     """
 
+def default_signal(signum: builtins.int) -> None:
+    r"""
+    Give `signum` its default action, whatever handles it. Python still runs its handler for one
+    that came before.
+    """
+
 def describe_envelope_normalize(kind: builtins.str, pieces_json: builtins.str, generated_at: typing.Optional[builtins.str] = None) -> builtins.str:
     r"""
     The canonical describe envelope for ``"env"`` or ``"model"``, the same bytes from every
@@ -1236,6 +1245,12 @@ def normalize_connect_address(address: typing.Optional[builtins.str] = None) -> 
     The participant address ``address`` stands for.
     """
 
+def note_interrupts() -> typing.Optional[builtins.float]:
+    r"""
+    Note every SIGINT while the signals are held, beside the handler that gets it. The seconds since
+    the last one, if one came since the last call.
+    """
+
 def pair_suites(names: typing.Optional[typing.Sequence[builtins.str]] = None) -> builtins.list[builtins.str]:
     r"""
     The crypto suites `names` lists, or without it those a server in this process allows
@@ -1326,6 +1341,12 @@ def tuple_space_spec(spaces: list[object]) -> SpaceSpec: ...
 def validate_workflow_edition(edition: builtins.str) -> builtins.str:
     r"""
     The edition, trimmed; raises for one this build does not know.
+    """
+
+def wait_for_the_robots(limit_s: builtins.float, stops: typing.Optional[builtins.float] = None) -> None:
+    r"""
+    Wait until every run on a robot that a signal stopped has given it back, `limit_s` at most.
+    Stop first every such run that began before a time `stops` seconds ago.
     """
 
 def waits_for_poll() -> builtins.bool:

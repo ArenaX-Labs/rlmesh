@@ -168,6 +168,33 @@ pub fn end_at_next_signal() {
     crate::env::signals::end_at_next();
 }
 
+/// Waits until every run on a robot that something stopped has given it back, for `limit` at most.
+/// It stops first those that began before a time as long ago as `stops`.
+pub fn wait_for_the_robots(limit: std::time::Duration, stops: Option<std::time::Duration>) {
+    crate::env::signals::wait_for_the_robots(limit, stops);
+}
+
+pub use crate::env::signals::Noted;
+/// Has [`note_interrupts`] note them while the result lives, for a run on a robot.
+pub fn note_for_a_run() -> Noted {
+    crate::env::signals::note_for_a_run()
+}
+
+/// Whether SIGINT stopped the last run on a robot in this thread, whatever its outcome says.
+pub fn run_was_interrupted() -> bool {
+    crate::run::run_was_interrupted()
+}
+
+/// Notes every SIGINT while a robot loop holds the signals or a [`Noted`] lives, beside the handler
+/// that gets it, and says how long ago the last one came since this was asked before.
+pub fn note_interrupts() -> Option<std::time::Duration> {
+    crate::env::signals::note_interrupts()
+}
+
+pub fn default_signal(signal: i32) {
+    crate::env::signals::to_default(signal);
+}
+
 pub fn end_by_signal(signal: i32) {
     crate::env::signals::end_by(signal);
 }
@@ -175,6 +202,19 @@ pub fn end_by_signal(signal: i32) {
 /// `ident` is a `pthread_t`.
 pub fn wake_thread(ident: u64) {
     crate::env::signals::wake(ident);
+}
+
+/// [`wake_thread`] twice more, a moment later.
+pub fn wake_thread_later(ident: u64) {
+    // Without a thread to be had, the first one has to do.
+    let _ = std::thread::Builder::new()
+        .name("rlmesh-wake".to_string())
+        .spawn(move || {
+            for wait in [20, 200] {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                crate::env::signals::wake(ident);
+            }
+        });
 }
 
 /// For a second Ctrl-C while a stop waits on a call that will not return.
@@ -276,10 +316,19 @@ pub fn env_server_in_callback(server: &crate::EnvServer) -> bool {
     server.in_own_callback()
 }
 
-/// Unless the program handles SIGINT itself. A second Ctrl-C ends the process.
-pub fn interruptible<R>(token: &crate::ext::CancelToken, run: impl FnOnce() -> R) -> R {
-    let _signals = crate::env::signals::enter_run(token.clone());
-    run()
+/// Unless the program handles SIGINT itself. A second Ctrl-C ends the process, and so does one that
+/// `run` does not tell of: `cancelled` says whether its error does.
+pub fn interruptible<T, E>(
+    token: &crate::ext::CancelToken,
+    cancelled: impl FnOnce(&E) -> bool,
+    run: impl FnOnce() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let signals = crate::env::signals::enter_run(token.clone());
+    let ran = run();
+    if let Some(signals) = signals {
+        signals.end(ran.as_ref().is_err_and(cancelled));
+    }
+    ran
 }
 
 pub fn env_server_ask_to_stop(server: &crate::EnvServer) {

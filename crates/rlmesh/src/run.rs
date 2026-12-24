@@ -30,6 +30,7 @@ pub(crate) use native::Mode;
 use targets::ModelKind;
 
 use crate::{Env, Error, Model, Result, VectorEnv};
+pub(crate) use wall::run_was_interrupted;
 
 pub(crate) enum LoopbackEnv {
     Env(Box<dyn Env + Send>),

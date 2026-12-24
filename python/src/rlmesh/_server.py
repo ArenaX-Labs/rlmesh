@@ -3,17 +3,16 @@ from __future__ import annotations
 import contextvars
 import json
 import os
-import signal
 import threading
 import weakref
 from collections.abc import Sequence
-from types import TracebackType
+from types import FrameType, TracebackType
 from typing import TYPE_CHECKING, Any, cast
 
 from ._client import normalize_bind_address
 from ._client._endpoint import redact_address
 from ._editions import declared_edition, resolve_workflow_edition
-from ._exit import env_servers
+from ._exit import env_servers, raise_after_hook
 from ._load_native import load_native
 from ._value_conversion import resolve_bridge
 from .specs import EnvContract
@@ -44,11 +43,18 @@ def _is_vector_env(env: object) -> bool:
 _FINALIZE_JOIN_SECONDS = 15.0
 
 
-def _stop_server(server: PyEnvServer, process: int) -> None:
+def _stop_server(server: PyEnvServer, process: int, *, at_exit: bool = False) -> None:
     if os.getpid() != process:  # A forked child's copy: the parent serves on.
         return
-    server.shutdown()
-    server.wait(_FINALIZE_JOIN_SECONDS)
+    try:
+        server.shutdown()
+        server.wait(_FINALIZE_JOIN_SECONDS)
+    except Exception:
+        raise
+    except BaseException as raised:
+        if at_exit or threading.current_thread() is not threading.main_thread():
+            raise
+        raise_after_hook(raised)
 
 
 #: Set while a run serves a local env itself; that server announces nothing.
@@ -264,20 +270,24 @@ class EnvServer:
         if threading.current_thread() is not threading.main_thread():
             self._server.serve()
             return
+        from ._control import _signals  # pyright: ignore[reportPrivateUsage]
+
         interrupts = 0
 
-        def on_sigint(_signum: int, _frame: object) -> None:
+        def on_sigint(signum: int, frame: FrameType | None) -> None:
             nonlocal interrupts
+            if _signals.comes_first(on_sigint, signum, frame):
+                return
             interrupts += 1
             if interrupts > 1:
                 raise KeyboardInterrupt
             self._server.shutdown()
 
-        previous = signal.signal(signal.SIGINT, on_sigint)
+        previous = _signals.goes_over(on_sigint)
         try:
             self._server.serve()
         finally:
-            signal.signal(signal.SIGINT, previous)
+            _signals.goes_off(on_sigint, previous)
         if interrupts:
             raise KeyboardInterrupt
 

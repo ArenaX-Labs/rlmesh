@@ -152,6 +152,38 @@ def test_a_run_that_finished_is_whole_when_ctrl_c_comes_as_its_env_closes(
         assert result.clock is not None and result.telemetry
 
 
+class _InterruptsAtItsEnd(_TwoStepEnv):
+    """Presses Ctrl-C at the last step of all, and answers once the program has taken it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.taken = threading.Event()
+
+    def step(self, action: object) -> tuple[int, float, bool, bool, dict]:
+        if self.steps == 1:
+            _thread.interrupt_main()
+            assert self.taken.wait(30)
+        return super().step(action)
+
+
+def test_what_a_programs_handler_raises_as_a_run_waits_is_raised_by_the_run() -> None:
+    env = _InterruptsAtItsEnd()
+
+    def take(number: int, frame: object) -> None:
+        env.taken.set()
+        raise TimeoutError("the program's own")
+
+    server = rlmesh.EnvServer(env, ":0/env")
+    server.start()
+    before = signal.signal(signal.SIGINT, take)
+    try:
+        with pytest.raises(TimeoutError, match="the program's own"):
+            rlmesh.Model(lambda _: 0).run(server.address, episodes=1)
+    finally:
+        signal.signal(signal.SIGINT, before)
+        server.shutdown()
+
+
 class _RaisesOnReset(_TwoStepEnv):
     def reset(self, *, seed: object = None, options: Any = None) -> tuple[int, dict]:
         raise KeyboardInterrupt

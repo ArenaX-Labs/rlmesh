@@ -248,12 +248,13 @@ pub unsafe extern "C" fn rlmesh_run(
             cancel: Some(token.clone()),
             ..opts
         };
-        let result = rlmesh::binding::interruptible(&token, || -> Result<_, CapiError> {
+        let cancelled = |err: &CapiError| err.status == RLMeshStatus::Cancelled;
+        let result = rlmesh::binding::interruptible(&token, cancelled, || {
             let backing = unsafe { Backing::new(env) }?;
             let _scope = backing.scope();
             // SAFETY: the model and the backing outlive the run.
             let (model, env) = unsafe { (target(&held), backing.target()) };
-            Ok(rlmesh::run(model, env, options)?)
+            Ok::<_, CapiError>(rlmesh::run(model, env, options)?)
         })?;
         run_results::output(out, result)
     })

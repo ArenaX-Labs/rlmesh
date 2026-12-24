@@ -53,12 +53,9 @@ pub(super) fn extract_metadata(obj: &Bound<'_, PyAny>) -> PyResult<Option<MetaMa
     py.run(SPEC_JSON, Some(&globals), None)?;
     let spec = globals
         .get_item("spec_json")?
-        .map(|f| f.call1((obj,)))
-        .transpose()
-        .ok()
-        .flatten()
-        .and_then(|text| text.extract::<String>().ok());
-    if let Some(spec) = spec {
+        .map(|f| f.call1((obj,))?.extract::<String>())
+        .transpose();
+    if let Some(spec) = crate::types::if_there(py, spec)?.flatten() {
         metadata
             .get_or_insert_with(MetaMap::new)
             .insert(GYM_SPEC_KEY.into(), rlmesh_spaces::MetaValue::String(spec));

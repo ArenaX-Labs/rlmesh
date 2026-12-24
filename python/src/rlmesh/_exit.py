@@ -17,6 +17,7 @@ import _thread
 import atexit
 import contextlib
 import os
+import signal
 import sys
 import threading
 import time
@@ -46,31 +47,30 @@ _TELL_S = 1.0
 #: At least, also when the bindings used up the limit: such a thread only needs Python's lock.
 _ARRIVE_S = 1.0
 _IMPORTS_S = 2.0
-_PACKAGE = os.path.dirname(__file__)
 _PYTHON_STOPS_THREADS = sys.version_info >= (3, 14)
 
 
 def _at_exit() -> None:
     left = _LIMIT_S
     try:
-        # A Ctrl-C ends one of these waits, and the next thing still closes.
+        # A Ctrl-C or an env's own exit ends one of these waits, and the next thing still closes.
         # A binding may drive a model or an env that this process serves.
-        with contextlib.suppress(KeyboardInterrupt):
+        with contextlib.suppress(BaseException):
             left = _close_bindings(left)
         for model in list(serving_models.values()):
-            with contextlib.suppress(Exception, KeyboardInterrupt):
+            with contextlib.suppress(BaseException):
                 model.close()
         for server in list(env_servers):
             # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
             held = server._finalizer.detach()  # pyright: ignore[reportPrivateUsage]
             if held is not None:
-                with contextlib.suppress(Exception, KeyboardInterrupt):
-                    held[1](*held[2])
+                with contextlib.suppress(BaseException):
+                    held[1](*held[2], at_exit=True)
     finally:
         native = sys.modules.get("rlmesh._rlmesh")
         if os.name == "posix" and native is not None:
             try:
-                with contextlib.suppress(KeyboardInterrupt):
+                with contextlib.suppress(BaseException):
                     _leave_python(native, left)
             finally:
                 native.close_gate(sealed=True, last=True)
@@ -145,40 +145,59 @@ def _before_fork() -> None:
 
 
 def _after_fork() -> None:
-    if threading.current_thread() is threading.main_thread():
-        while _raised:
-            raise_after_fork(_raised.pop(0))
+    if _raised and threading.current_thread() is threading.main_thread():
+        exits = [raised for raised in _raised if isinstance(raised, SystemExit)]
+        first = (exits or _raised)[0]
+        _raised.clear()
+        raise_after_hook(first)
 
 
-def raise_after_fork(raised: BaseException) -> None:
-    """Raise it in the main thread once that is out of the fork's hooks, one of which calls this.
+def raise_after_hook(raised: BaseException) -> None:
+    """Raise it in the main thread once a hook of Python's that runs there, and calls this, is over.
 
-    Python only prints what such a hook raises.
+    Python only prints what a fork's hook or a finalizer raises.
     """
-    native = sys.modules.get("rlmesh._rlmesh")
-    if native is None:
-        raise raised
-    main, hook = threading.main_thread(), sys._getframe(1)  # pyright: ignore[reportPrivateUsage]
-    while hook.f_back is not None and hook.f_code.co_filename.startswith(_PACKAGE):
-        hook = hook.f_back
-    forks, at = hook, hook.f_lasti
+    main = threading.main_thread().ident or 0
+    caller = sys._getframe(2)  # pyright: ignore[reportPrivateUsage]
+    while caller.f_code.co_filename == weakref.__file__ and caller.f_back is not None:
+        caller = caller.f_back
+    at = caller.f_lasti
 
-    def in_a_hook() -> bool:
-        frame = sys._current_frames().get(main.ident or 0)  # pyright: ignore[reportPrivateUsage]
-        if frame is forks or forks.f_lasti != at:
+    def in_the_hook() -> bool:
+        frame = sys._current_frames().get(main)  # pyright: ignore[reportPrivateUsage]
+        if frame is caller or caller.f_lasti != at:
             return False
-        while frame is not None and frame is not forks:
+        while frame is not None and frame is not caller:
             frame = frame.f_back
         return frame is not None
 
-    def ask() -> None:
-        while in_a_hook():
-            time.sleep(0.001)
-        native.ask_thread(main.ident, tell)
+    over, told = threading.Event(), threading.Event()
 
-    def tell() -> None:
+    def tell(*_: object) -> None:
+        # Another thread of ours may send the same signal, also while the hook still runs.
+        if not over.is_set() or told.is_set():
+            return
+        told.set()
+        if urgent is not None:
+            signal.signal(urgent, before)
         raise raised
 
+    def ask() -> None:
+        while in_the_hook():
+            time.sleep(0.001)
+        over.set()
+        if urgent is None:
+            sys.modules["rlmesh._rlmesh"].ask_thread(main, tell)
+            return
+        signal.pthread_kill(main, urgent)
+        while not told.wait(0.02):
+            signal.pthread_kill(main, urgent)
+
+    # A signal also ends a call that the main thread waits in. Windows has none to spare.
+    urgent = getattr(signal, "SIGURG", None)
+    if urgent is not None:
+        before = signal.getsignal(urgent) or signal.SIG_DFL
+        signal.signal(urgent, tell)
     threading.Thread(target=ask, daemon=True).start()
 
 

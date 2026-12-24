@@ -984,8 +984,11 @@ def is_ours(name, is_ours=_exit._is_ours):
     return is_ours(name)
 
 sys.meta_path.insert(0, Slow())
-signal.signal(signal.SIGUSR1, lambda *_: sys.exit(7))
+for name in ("SIGUSR1", "SIGTERM"):
+    signal.signal(getattr(signal, name), lambda *_: sys.exit(7))
 os.register_at_fork(after_in_parent=lambda: [name for name in "a later hook"])
+# A robot's loop in another thread sends this one too.
+os.register_at_fork(after_in_parent=lambda: signal.raise_signal(signal.SIGURG))
 threading.Thread(target=importlib.import_module, args=("rlmesh.slow",)).start()
 assert began.wait(20)
 _exit._is_ours = is_ours
@@ -1008,7 +1011,11 @@ print("child ended with", os.wait()[1], flush=True)
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
 @pytest.mark.parametrize(
     ("signum", "raised"),
-    [("SIGINT", "KeyboardInterrupt()"), ("SIGUSR1", "SystemExit(7)")],
+    [
+        ("SIGINT", "KeyboardInterrupt()"),
+        ("SIGUSR1", "SystemExit(7)"),
+        ("SIGTERM", "SystemExit(7)"),
+    ],
 )
 def test_a_signal_while_a_fork_waits_for_an_import_is_raised_after_the_fork(
     signum: str, raised: str
@@ -1024,6 +1031,19 @@ def test_a_signal_while_a_fork_waits_for_an_import_is_raised_after_the_fork(
     )
     assert ran.stdout == f"{raised}\nchild ended with 0\n", ran
     assert "Exception ignored" not in ran.stderr
+
+
+def test_of_two_signals_in_one_fork_the_exit_is_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rlmesh import _exit
+
+    exits, told = SystemExit(7), list[BaseException]()
+    monkeypatch.setattr(_exit, "_raised", [KeyboardInterrupt(), exits])
+    monkeypatch.setattr(_exit, "raise_after_hook", told.append)
+    _exit._after_fork()
+    _exit._after_fork()
+    assert told == [exits]
 
 
 _FORKS_AFTER_A_RUN_ELSEWHERE = """

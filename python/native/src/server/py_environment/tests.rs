@@ -26,7 +26,7 @@ env = Env()
     });
     let mut env = PyEnvironment::new(env, false).unwrap();
     if !matches!(env.dispatch, Dispatch::Facade(..)) {
-        env.dispatch = Dispatch::Pinned;
+        env.dispatch = Dispatch::Pinned(None);
     }
     for policy in [
         ValidationPolicy::Warn,

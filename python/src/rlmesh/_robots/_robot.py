@@ -316,6 +316,8 @@ class Robot(Generic[ArrayT]):
         ``break``, an exception, Ctrl-C, SIGTERM, SIGHUP, a cancelled task. The
         exception comes out unchanged afterwards. When another process took
         the robot's name, the loop raises ``SessionException``.
+        A part you drove before the block is the block's from the start: if a
+        Ctrl-C keeps the block from starting, its safe function runs too.
 
         **When the loop hangs,** for longer than the part's ``hold_max_ms``
         (100 ms by default), its safe function runs while the loop is still
@@ -343,11 +345,18 @@ class Robot(Generic[ArrayT]):
         the parts if the loop was there before the server, and else it ends the
         program with a motor on its last command.
 
-        **Run the loop in the main thread if you can.** In another one, Ctrl-C
-        only raises ``KeyboardInterrupt`` in the main thread, and the loop
-        drives on until the main thread ends it. If the main thread waits in
-        one long call such as ``time.sleep``, or in ``asyncio.run``, when a
-        SIGTERM comes, it ends as for Ctrl-C.
+        **Run the loop in the main thread if you can.** In another one, a
+        Ctrl-C ends the loop at once, its parts safe, and the loop raises a
+        ``KeyboardInterrupt`` that says so. It does that also when something in
+        the main thread catches the one there. Enter ``control()`` again to go
+        on, as long as the main thread runs. A thread that opens one block
+        after the other by itself, and catches that error, goes on so too.
+        To drive through a Ctrl-C, install a SIGINT handler of your own.
+        For up to 0.1 s after you change it while a loop runs, a Ctrl-C may
+        still miss the loop or end it by the old handler.
+        A run of a model on a robot ends in the same way. If the main thread
+        waits in one long call such as ``time.sleep``, or in ``asyncio.run``,
+        when a SIGTERM comes, it ends as for Ctrl-C.
 
         **On Windows** there is no SIGTERM or SIGHUP: a program ended from
         outside is gone at once, and stops no motor. With the loop in another
@@ -442,10 +451,15 @@ class Robot(Generic[ArrayT]):
         A part that was driven asks for its safe behaviour on its next
         :meth:`Part.due`, for a loop still running in another thread; the
         call after that raises. A loop that has ended runs its safe
-        behaviour itself.
+        behaviour itself. With :meth:`control`, it returns once every part is
+        safe or its function has failed, also when the loop hangs.
         """
-        if self._native is not None:
-            self._native.close()
+        try:
+            if self._native is not None:
+                self._native.close()
+        finally:
+            if self._control is not None:
+                self._control._robot_closed()  # pyright: ignore[reportPrivateUsage]
 
     def __enter__(self) -> Self:
         return self

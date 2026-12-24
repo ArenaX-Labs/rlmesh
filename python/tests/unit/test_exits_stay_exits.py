@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -206,6 +207,127 @@ def test_what_ends_the_program_comes_out_as_itself(
     assert raised.value is error or raised.value.__cause__ is error
 
 
+class Read(Env):
+    """An env whose class and spec run code when a server reads them."""
+
+    @property
+    def unwrapped(self) -> Any:
+        Raises.at("unwrapped")
+        return self
+
+    @property
+    def spec(self) -> Any:
+        return Spec()
+
+
+class Spec:
+    id = ""
+
+    def to_json(self) -> str:
+        Raises.at("a spec")
+        return "{}"
+
+
+@pytest.mark.parametrize("place", ["unwrapped", "a spec"])
+def test_what_ends_the_program_while_a_server_is_made_comes_out(
+    monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    monkeypatch.setattr(Raises, "place", place)
+    with pytest.raises(Ends):
+        rlmesh.EnvServer(Read(), ":0")
+
+
+def _native_server() -> Any:
+    from rlmesh import _rlmesh
+
+    return _rlmesh.PyEnvServer(Env(), ":0", announce=False)
+
+
+@pytest.mark.parametrize("make", [_native_server, lambda: Model().bind(Env())])
+def test_an_error_goes_on_past_what_closes_as_it_is_dropped(
+    make: Callable[[], Any],
+) -> None:
+    with pytest.raises(ValueError, match="invalid literal"):
+        _ = [make(), int("no number")]
+
+
+def test_an_exit_in_a_server_that_another_thread_drops_stays_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    servers = [_native_server()]
+    monkeypatch.setattr(Raises, "place", "close")
+    thread = threading.Thread(target=servers.clear)
+    thread.start()
+    thread.join()
+    for _ in range(100):
+        pass
+
+
+SIGNALLED = """
+import os, signal, sys, threading
+import gymnasium as gym, rlmesh
+from rlmesh import _rlmesh
+
+place, signum = sys.argv[1], getattr(signal, sys.argv[2])
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(7))
+closed = []
+
+class Spec:
+    id = ""
+    def to_json(self):
+        if place == "the start":
+            os.kill(os.getpid(), signum)
+        return "{}"
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(2)
+    spec = Spec()
+    def close(self):
+        closed.append(True)
+        os.kill(os.getpid(), signum)
+
+if place == "a dropped native server":
+    server = _rlmesh.PyEnvServer(Env(), ":0", announce=False)
+elif place == "a dropped binding":
+    server = rlmesh.Model(lambda _: 0).bind(Env(), close_env=True)
+else:
+    server = rlmesh.EnvServer(Env(), ":0")
+if place == "shutdown":
+    server.shutdown()
+else:
+    del server
+assert closed
+threading.Event().wait(30)
+os._exit(3)
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a signal sent to itself (POSIX)")
+@pytest.mark.parametrize(
+    ("signum", "code"), [("SIGINT", -signal.SIGINT), ("SIGTERM", 7)]
+)
+@pytest.mark.parametrize(
+    "place",
+    [
+        "the start",
+        "shutdown",
+        "a dropped native server",
+        "a dropped server",
+        "a dropped binding",
+    ],
+)
+def test_a_signal_while_a_server_or_binding_starts_or_stops_ends_the_program(
+    place: str, signum: str, code: int
+) -> None:
+    ran = subprocess.run(
+        [sys.executable, "-c", SIGNALLED, place, signum],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.returncode == code, ran.stderr
+
+
 @pytest.mark.filterwarnings("ignore:the results are kept")
 @pytest.mark.parametrize("place", ["step", "predict", "on_episode_end", "close"])
 def test_run_routes_raises_an_exit_and_does_not_return_it(
@@ -229,6 +351,31 @@ def test_an_exit_in_an_inner_model_ends_the_outer_ones_run(
 
 
 # A foreground serve takes a SIGTERM itself and never calls the program's handler.
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals")
+def test_what_waits_for_a_hooks_end_comes_out_though_a_robots_loop_ends_in_that_moment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rlmesh import _control, _exit
+
+    send, before = signal.raise_signal, signal.getsignal(signal.SIGURG)
+
+    def with_another(signum: int) -> None:
+        send(signal.SIGUSR1)
+        send(signum)
+
+    monkeypatch.setattr(signal, "raise_signal", with_another)
+    programs = signal.signal(
+        signal.SIGUSR1, lambda *_: _exit.raise_after_hook(Ends("late"))
+    )
+    try:
+        with pytest.raises(Ends, match="late"):
+            _control._run_handlers()  # pyright: ignore[reportPrivateUsage]
+            threading.Event().wait(10)
+    finally:
+        signal.signal(signal.SIGUSR1, programs)
+        signal.signal(signal.SIGURG, before)
+
+
 PROGRAM = """
 import signal, sys, threading
 import gymnasium as gym, rlmesh, rlmesh.numpy
@@ -291,3 +438,106 @@ def test_an_exit_in_a_users_code_ends_the_program_with_its_code(
         [sys.executable, "-c", PROGRAM, how], capture_output=True, text=True, timeout=60
     )
     assert (ended.returncode, ended.stdout) == (5, ""), ended.stderr
+
+
+class Spaces(Env):
+    observation_space = gym.spaces.Dict(
+        {
+            "box": gym.spaces.Box(-1, 1, (2,), np.float32),
+            "discrete": gym.spaces.Discrete(3),
+            "text": gym.spaces.Text(4),
+        }
+    )
+
+
+def _make_and_stop() -> None:
+    rlmesh.EnvServer(Spaces(), ":0").shutdown()
+
+
+def _bind_and_close() -> None:
+    Model().bind(Spaces()).close()
+
+
+# Python only prints what is raised in a weak reference's callback.
+ONLY_PRINTED = ("weakref.py", "_weakrefset.py", "<frozen importlib._bootstrap>")
+
+
+def _raise_at(line: int, use: Callable[[], None]) -> tuple[str, bool]:
+    """Raises at the ``line``-th line of Python that ``use`` runs: where that is, and if it came out."""
+    seen, where = 0, ""
+
+    def trace(frame: Any, event: str, _: Any) -> Any:
+        nonlocal seen, where
+        seen += event == "line"
+        if seen == line and not where:
+            where = f"{frame.f_code.co_filename}:{frame.f_lineno}"
+            sys.settrace(None)
+            raise Ends
+        return trace
+
+    traced = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        use()
+    except Ends:
+        return where, True
+    finally:
+        sys.settrace(traced)
+    return where, False
+
+
+def lost_lines(use: Callable[[], None]) -> list[str]:
+    use()  # What only a first use imports is not looked at.
+    lost: list[str] = []
+    for line in range(1, 10_000):
+        where, came_out = _raise_at(line, use)
+        if not where:
+            break
+        if not came_out and not where.split(":")[0].endswith(ONLY_PRINTED):
+            lost.append(where)
+    assert line > 100
+    return lost
+
+
+@pytest.mark.parametrize("use", [_make_and_stop, _bind_and_close])
+def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:
+    # In a process of its own, as one that comes in a `finally` leaves its work undone.
+    tests = os.path.splitext(os.path.basename(__file__))[0]
+    ran = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import {tests} as t; print(t.lost_lines(t.{use.__name__}))",
+        ],
+        cwd=os.path.dirname(__file__),
+        capture_output=True,
+        text=True,
+        timeout=100,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "[]\n"), ran.stderr
+
+
+EXITS_AS_IT_ENDS = """
+import sys
+import gymnasium as gym, rlmesh
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(2)
+    def reset(self, **_): return 0, {}
+    def close(self):
+        print("closed", flush=True)
+        sys.exit(7)
+
+bound = rlmesh.Model(lambda _: 0).bind(Env(), close_env=True)
+servers = [rlmesh.EnvServer(Env(), ":0") for _ in range(2)]
+"""
+
+
+def test_an_exit_in_one_envs_close_at_the_end_leaves_no_other_open() -> None:
+    ran = subprocess.run(
+        [sys.executable, "-c", EXITS_AS_IT_ENDS],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout.split() == ["closed"] * 3, ran.stderr
