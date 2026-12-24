@@ -167,7 +167,10 @@ class Program:
             reader.start()
         self._ended = threading.Event()
         self._driving = threading.Thread(
-            target=self._drive, args=(f"{host.address}/cart",), daemon=True
+            name="drives a program",
+            target=self._drive,
+            args=(f"{host.address}/cart",),
+            daemon=True,
         )
         self._driving.start()
 

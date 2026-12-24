@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import tempfile
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -53,6 +54,16 @@ def _restore_environ() -> Iterator[None]:
     for key, value in saved.items():
         if os.environ.get(key) != value:
             os.environ[key] = value
+
+
+@pytest.fixture(autouse=True)
+def _no_run_of_an_earlier_test_has_the_signals(request: pytest.FixtureRequest) -> None:
+    # `test_control.py` leaves them to end with their host, and presses no Ctrl-C in this process.
+    if request.path.name != "test_control.py":
+        for thread in threading.enumerate():
+            if thread.name == "drives a program":
+                thread.join(20)
+                assert not thread.is_alive()
 
 
 @pytest.fixture
