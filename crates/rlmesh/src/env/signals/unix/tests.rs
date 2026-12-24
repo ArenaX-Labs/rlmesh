@@ -750,7 +750,7 @@ fn an_interrupt_is_noted_for_the_loops_and_left_to_the_programs_handler() {
 fn a_handler_that_calls_the_one_before_it_is_put_over_the_note_and_nothing_goes_in_circles() {
     static BEFORE: AtomicUsize = AtomicUsize::new(0);
     static RAN: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn a_librarys(signal: libc::c_int) {
+    extern "C" fn a_drivers(signal: libc::c_int) {
         RAN.fetch_add(1, Ordering::SeqCst);
         // SAFETY: the address of the handler that was there before.
         let call: extern "C" fn(libc::c_int) =
@@ -760,12 +760,12 @@ fn a_handler_that_calls_the_one_before_it_is_put_over_the_note_and_nothing_goes_
     let ended = ended_by(|| {
         install_programs();
         without_a_watcher();
-        let librarys = action(a_librarys as extern "C" fn(libc::c_int) as usize);
+        let drivers = action(a_drivers as extern "C" fn(libc::c_int) as usize);
         for came in 1..3 {
             hold(true);
             assert!(note_interrupts().is_none());
             if came == 1 {
-                let there = sigaction(libc::SIGINT, &librarys);
+                let there = sigaction(libc::SIGINT, &drivers);
                 BEFORE.store(there.sa_sigaction, Ordering::SeqCst);
             }
             assert!(note_interrupts().is_none());
