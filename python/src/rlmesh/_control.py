@@ -28,7 +28,7 @@ from functools import partial
 from types import CodeType, FrameType, TracebackType
 from typing import TYPE_CHECKING, Any
 
-from ._exit import raise_after_hook, say
+from ._exit import raise_after_hook, say, say_nothing_of_the_end
 from ._rlmesh import (
     RLMeshException,
     SessionException,
@@ -1547,6 +1547,7 @@ def _end_the_loops_and_runs() -> None:
     """
     if _signals.ended:
         return
+    say_nothing_of_the_end()
     _signals.exits = True
     # A run may not have looked yet since a Ctrl-C that the program caught.
     _signals._heed_the_note(for_a_run=True)  # pyright: ignore[reportPrivateUsage]
