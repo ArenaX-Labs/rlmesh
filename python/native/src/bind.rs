@@ -206,8 +206,13 @@ impl Drop for PyBinding {
         // parent's to close, and past the gate nobody is left who could.
         if self.made_in != std::process::id()
             || crate::gate::is_closed()
-            || crate::gate::try_attach(|py| crate::gate::detach(py, || drop(binding.take())))
-                .is_none()
+            || crate::gate::try_attach(|py| {
+                crate::lifecycle::close_dropped(py, || {
+                    crate::gate::detach(py, || drop(binding.take()));
+                    self.last_error.take_ending()
+                });
+            })
+            .is_none()
         {
             std::mem::forget(binding);
         }

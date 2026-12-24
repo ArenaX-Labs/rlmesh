@@ -243,9 +243,12 @@ def _native_server() -> Any:
     return _rlmesh.PyEnvServer(Env(), ":0", announce=False)
 
 
-def test_an_error_goes_on_past_a_server_that_it_drops() -> None:
+@pytest.mark.parametrize("make", [_native_server, lambda: Model().bind(Env())])
+def test_an_error_goes_on_past_what_closes_as_it_is_dropped(
+    make: Callable[[], Any],
+) -> None:
     with pytest.raises(ValueError, match="invalid literal"):
-        _ = [_native_server(), int("no number")]
+        _ = [make(), int("no number")]
 
 
 def test_an_exit_in_a_server_that_another_thread_drops_stays_there(
@@ -285,6 +288,8 @@ class Env(gym.Env):
 
 if place == "a dropped native server":
     server = _rlmesh.PyEnvServer(Env(), ":0", announce=False)
+elif place == "a dropped binding":
+    server = rlmesh.Model(lambda _: 0).bind(Env(), close_env=True)
 else:
     server = rlmesh.EnvServer(Env(), ":0")
 if place == "shutdown":
@@ -302,9 +307,16 @@ os._exit(3)
     ("signum", "code"), [("SIGINT", -signal.SIGINT), ("SIGTERM", 7)]
 )
 @pytest.mark.parametrize(
-    "place", ["the start", "shutdown", "a dropped native server", "a dropped server"]
+    "place",
+    [
+        "the start",
+        "shutdown",
+        "a dropped native server",
+        "a dropped server",
+        "a dropped binding",
+    ],
 )
-def test_a_signal_while_a_server_starts_or_stops_ends_the_program(
+def test_a_signal_while_a_server_or_binding_starts_or_stops_ends_the_program(
     place: str, signum: str, code: int
 ) -> None:
     ran = subprocess.run(
