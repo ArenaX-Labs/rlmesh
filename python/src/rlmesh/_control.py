@@ -784,6 +784,12 @@ class _Commands(dict[str, Any]):
         self._found = dict.fromkeys(commands, time.monotonic())
         self.taken: set[str] = set()
 
+    def lose(self, path: str) -> None:
+        super().pop(path, None)
+
+    def renew(self, commands: dict[str, Any]) -> None:
+        super().update(commands)
+
     def __contains__(self, path: object) -> bool:
         if not super().__contains__(path):
             return False
@@ -1232,7 +1238,7 @@ class Control:
         native = self._native
         with self._turn:
             if self._ended() or self._unsafe or path in self._late:
-                dict.pop(commands, path, None)
+                commands.lose(path)
             elif not native.counts(path):
                 now = dict.fromkeys(self._given)
                 outdated = self._outdated(now)
@@ -1240,8 +1246,8 @@ class Control:
                     if commands.taken.isdisjoint(members):
                         native.take_back(members[0])
                 self._ask(outdated, now)
-                dict.pop(commands, path, None)
-                dict.update(commands, {p: now[p] for p in now if now[p] is not None})
+                commands.lose(path)
+                commands.renew({p: now[p] for p in now if now[p] is not None})
         if _signals._pending:  # pyright: ignore[reportPrivateUsage]
             _signals.deliver()
 
