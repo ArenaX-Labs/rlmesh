@@ -167,6 +167,7 @@ class _Signals:
         #: What the program ends with, and whether the main thread knows.
         self.status: int | None = None
         self.told = threading.Event()
+        self.exits = False
         self._noted = False
         #: The program's handlers of each signal, the newest last.
         self._handlers: dict[int, list[Any]] = {}
@@ -661,6 +662,10 @@ class _Signals:
             self._guard_acted = time.monotonic()
             self.ctrl_c(ago)
 
+    def main_lives(self) -> bool:
+        """Whether the main thread is at the program. A signal can cut the exit short that marks it as over."""
+        return threading.main_thread().is_alive() and not self.exits
+
     def look(self) -> None:
         """End the program for a signal nothing else handles, from a guard's thread."""
         main = threading.main_thread()
@@ -1120,7 +1125,7 @@ class Control:
     def _lives(self) -> bool:
         """Whether the loop's thread runs. Up to Python 3.12 an interrupted ``join`` of it hides that."""
         if self._thread is threading.main_thread():
-            return self._thread.is_alive()
+            return _signals.main_lives()
         return self._thread in threading.enumerate()
 
     def _may_still_write(self) -> bool:
@@ -1394,7 +1399,7 @@ class Control:
             and (
                 _signals.status is not None
                 or self._interrupted
-                or not (main.is_alive() and self._thread.is_alive())
+                or not (_signals.main_lives() and self._thread.is_alive())
             )
             and (self._out.is_set() or time.monotonic() < began + _CLOSE_S)
         ):
@@ -1425,10 +1430,10 @@ class Control:
             wait = self._look_after(over)
         # The loop may still be at its stops, and Python waits for no daemon thread.
         self._leave()
-        main, wait = threading.main_thread(), 0.0
+        wait = 0.0
         # A loop that somebody else ended still holds the signals, and may command a part, until
         # it is back.
-        while main.is_alive() and self._lives():
+        while _signals.main_lives() and self._lives():
             if self._out.wait(wait):
                 break
             wait = self._look_after(self._out)
@@ -1437,7 +1442,7 @@ class Control:
             self._stop_once_more()
             _signals.look()
             _signals.give_back(self)
-        if self._unsafe and self._thread.daemon and not main.is_alive():
+        if self._unsafe and self._thread.daemon and not _signals.main_lives():
             self._warn("the program ended with its control loop", _LIMIT_S)
 
     def _see_it_back(self) -> None:
@@ -1488,7 +1493,7 @@ class Control:
 
     def _gone(self) -> bool:
         """Whether the program is over although nothing left the block."""
-        if threading.main_thread().is_alive():
+        if _signals.main_lives():
             return not self._lives()
         # Python waits for a thread that is no daemon, but whoever pressed Ctrl-C means the loop too.
         ctrl_c = self._interrupted or _was_interrupted()
@@ -1498,6 +1503,7 @@ class Control:
 @atexit.register
 def _give_the_robots_back() -> None:  # pyright: ignore[reportUnusedFunction]
     """End the runs in daemon threads, which Python does not wait for, when a signal ends the program."""
+    _signals.exits = True
     # A run may not have looked yet since a Ctrl-C that the program caught.
     _signals._heed_the_note(for_a_run=True)  # pyright: ignore[reportPrivateUsage]
     ends = _signals.status is not None or _was_interrupted()

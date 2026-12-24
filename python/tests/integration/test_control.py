@@ -896,6 +896,30 @@ def test_a_signal_while_python_waits_for_a_worker_cuts_no_stop_short(
     assert after[-4:] == ["right stop", "right stopped", "left stop", "left stopped"]
 
 
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("loop", ["the main thread's", "another's", "a daemon's"])
+def test_a_signal_that_cuts_the_wait_for_a_worker_ends_the_program(
+    program: Callable[..., Program], loop: str, sent: signal.Signals
+) -> None:
+    begin = {
+        "the main thread's": "leaves_the_block_open()",
+        "another's": "threading.Thread(target=main).start(); up.wait()",
+        "a daemon's": "threading.Thread(target=main, daemon=True).start(); up.wait()",
+    }[loop]
+    ending = "return" if loop == "the main thread's" else "up.set()"
+    run = f"""
+from concurrent.futures import ThreadPoolExecutor
+threading.excepthook = lambda _: None
+up, worker = threading.Event(), ThreadPoolExecutor()
+{begin}; worker.submit(time.sleep, 1.5)
+threading.Timer(0.5, os.kill, (os.getpid(), {int(sent)})).start()
+"""
+    cart = program(ending, run=run)
+    cart.end()
+    stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert stops[-2:] == STOPPED, cart.lines[-6:]
+
+
 def test_a_second_signal_while_python_shuts_down_is_heeded_too(
     program: Callable[..., Program],
 ) -> None:
@@ -3022,7 +3046,7 @@ loop = threading.Thread(target=main); loop.start(); up.wait()
 threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT)).start()
 try: loop.join()
 except Cut: say("cut")
-time.sleep(0.5); before = turns; time.sleep(0.5); say("went on", turns > before); turns = -10**9
+time.sleep(0.5); before = turns; time.sleep(0.5); say("went on", turns > before); os.kill(os.getpid(), signal.SIGTERM)
 """
     cart = program("up.set()", run=run)
     cart.end()
