@@ -205,6 +205,17 @@ The arm is made safe when the loop leaves its block. To drive it home before the
 
 End the loop before `os._exit` or `os.execv` too. Both replace or end the program without stopping a motor.
 
+### When a program does not end
+
+The motors are safe in each of these cases.
+
+| What you see                                                     | Why                                                                            | What to do                                |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------- |
+| The program goes on after a Ctrl-C, and its control loop is over | The Ctrl-C came in the 3 ms in which a loop in another thread ended by itself  | Press Ctrl-C again                        |
+| No Ctrl-C is heard once the runs on a robot are over             | Two native libraries took over Ctrl-C, one of them during a run                | Send SIGTERM                              |
+| The program waits at its end                                     | A log handler of your own is blocked, such as one that writes into a full pipe | Use a handler that does not block         |
+| A SIGTERM ends the program with the status -2                    | The main thread was in one long `time.sleep`                                   | Wait in short steps if the status matters |
+
 ## Take over and hand back
 
 `priority` decides who may take a part from whom. The classes are `"scripted"`, `"model"` and `"operator"`, from the lowest to the highest. The default is `"model"`.
