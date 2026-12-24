@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import _thread
+import enum
 import functools
 import os
 import signal
@@ -482,16 +483,51 @@ def _bind_and_close() -> None:
     Model().bind(Spaces()).close()
 
 
+class Level(enum.Enum):
+    LOW = np.float32(0.5)
+
+
+class Pair(Env):
+    observation_space = gym.spaces.Tuple(
+        (gym.spaces.Box(-1, 1, (2,), np.float32), gym.spaces.Discrete(2))
+    )
+    action_space = gym.spaces.Box(-1, 1, (1,), np.float32)
+
+    def reset(self, **_: Any) -> tuple[Any, dict[str, Any]]:
+        return (np.zeros(2, np.float32), 0), {"level": Level.LOW}
+
+    def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+        return (np.zeros(2, np.float32), 0), 0.0, False, False, {"level": Level.LOW}
+
+
+class Traced(np.ndarray[Any, Any]):
+    """Computes its shape in Python, as a JAX array does."""
+
+    @property
+    def shape(self) -> Any:
+        return super().shape
+
+
+class Plans(rlmesh.numpy.Model):
+    def predict_chunk(self, observation: Any) -> Any:
+        return np.zeros((2, 1), np.float32).view(Traced)
+
+
 def _reset_with_options() -> None:
-    bound = Model().bind(Spaces())
+    bound = Model().bind(Pair())
     try:
         bound.reset(options={"level": 1})
     finally:
         bound.close()
 
 
-# Python only prints what is raised in a weak reference's callback.
-ONLY_PRINTED = ("weakref.py", "_weakrefset.py", "<frozen importlib._bootstrap>")
+def _play_a_chunk() -> None:
+    bound = Plans().bind(Pair(), replan_every=2)
+    try:
+        bound.reset()
+        bound.step()
+    finally:
+        bound.close()
 
 
 def _raise_at(line: int, use: Callable[[], None]) -> tuple[str, bool]:
@@ -525,13 +561,15 @@ def lost_lines(use: Callable[[], None]) -> list[str]:
         where, came_out = _raise_at(line, use)
         if not where:
             break
-        if not came_out and not where.split(":")[0].endswith(ONLY_PRINTED):
+        if not came_out:
             lost.append(where)
     assert line > 100
     return lost
 
 
-@pytest.mark.parametrize("use", [_make_and_stop, _bind_and_close, _reset_with_options])
+@pytest.mark.parametrize(
+    "use", [_make_and_stop, _bind_and_close, _reset_with_options, _play_a_chunk]
+)
 def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:
     # In a process of its own, as one that comes in a `finally` leaves its work undone.
     tests = os.path.splitext(os.path.basename(__file__))[0]

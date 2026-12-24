@@ -422,7 +422,7 @@ class ModelBase(Generic[ObsT, ActT]):
         concurrency: int | None = None,
     ) -> None:
         self._call_gate = ModelCalls()
-        living_models[id(self)] = self
+        living_models.add(self)
         self._bridge.ensure_available()
 
         def _overridden(method_name: str) -> Corner | None:
@@ -1501,7 +1501,7 @@ class ModelBase(Generic[ObsT, ActT]):
             )
         worker = self._install_worker()
         token = self._call_gate.register_serve(worker.stop_serving)
-        serving_models[id(self)] = self
+        serving_models.add(self)
         try:
             from .._describe import handshake_envelope
 

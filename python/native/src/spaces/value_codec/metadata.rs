@@ -7,6 +7,7 @@ use rlmesh_spaces::{DType, MetaMap, MetaValue};
 
 use super::normalization::plain_value;
 use crate::spaces::tensor::extract_tensor;
+use crate::types::if_there;
 
 pub(crate) fn meta_map_to_pydict<'py>(
     py: Python<'py>,
@@ -135,7 +136,7 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
     if normalized.hasattr("value")? {
         let enum_value = normalized.getattr("value")?;
         if !enum_value.is(&normalized)
-            && let Ok(meta_value) = py_any_to_meta_value(&enum_value, path)
+            && let Some(meta_value) = if_there(value.py(), py_any_to_meta_value(&enum_value, path))?
         {
             return Ok(meta_value);
         }

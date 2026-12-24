@@ -878,7 +878,7 @@ impl PyEnvironment {
                     Err(err) => return Err(err),
                 }
             } else {
-                env_ref.getattr("plan").ok()
+                if_there(py, env_ref.getattr("plan"))?
             };
             let Some(plan) = plan.filter(|plan| plan.is_callable()) else {
                 return Ok(());

@@ -16,30 +16,58 @@ from __future__ import annotations
 import _thread
 import atexit
 import contextlib
+import itertools
 import os
 import signal
 import sys
 import threading
 import time
 import weakref
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from ._models._binding import Binding
     from ._models.base import ModelBase
     from ._server import EnvServer
 
-#: Every model of this process, by ``id``, held weakly: one may not be hashable.
-living_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
-    weakref.WeakValueDictionary()
-)
-#: Models serving in this process, by ``id``, held weakly.
-serving_models: weakref.WeakValueDictionary[int, ModelBase[Any, Any]] = (
-    weakref.WeakValueDictionary()
-)
-#: The bindings and the env servers of this process.
-bindings: weakref.WeakSet[Binding[Any, Any]] = weakref.WeakSet()
-env_servers: weakref.WeakSet[EnvServer] = weakref.WeakSet()
+T = TypeVar("T")
+
+
+class Living(Generic[T]):
+    """What lives of what was added, held weakly.
+
+    ``weakref``'s own containers run Python code as an object dies, and Python only prints what a
+    signal raises there.
+    """
+
+    def __init__(self) -> None:
+        self._refs: dict[int, weakref.ref[T]] = {}
+        self._keys = itertools.count()
+
+    def add(self, one: T) -> None:
+        for key, ref in list(self._refs.items()):
+            if ref() is None:
+                self._refs.pop(key, None)
+        self._refs[next(self._keys)] = weakref.ref(one)
+
+    def clear(self) -> None:
+        self._refs.clear()
+
+    def __iter__(self) -> Iterator[T]:
+        living = [ref() for ref in list(self._refs.values())]
+        return iter([one for one in living if one is not None])
+
+    def __len__(self) -> int:
+        return len(list(iter(self)))
+
+
+#: Of this process.
+living_models: Living[ModelBase[Any, Any]] = Living()
+serving_models: Living[ModelBase[Any, Any]] = Living()
+bindings: Living[Binding[Any, Any]] = Living()
+env_servers: Living[EnvServer] = Living()
 
 #: For the bindings' close and for the threads in a user's code, together.
 _LIMIT_S = 5.0
@@ -57,10 +85,10 @@ def _at_exit() -> None:
         # A binding may drive a model or an env that this process serves.
         with contextlib.suppress(BaseException):
             left = _close_bindings(left)
-        for model in list(serving_models.values()):
+        for model in serving_models:
             with contextlib.suppress(BaseException):
                 model.close()
-        for server in list(env_servers):
+        for server in env_servers:
             # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
             held = server._finalizer.detach()  # pyright: ignore[reportPrivateUsage]
             if held is not None:
@@ -85,7 +113,7 @@ def _close_bindings(limit: float) -> float:
     ends = time.monotonic() + limit
     closed = [
         binding._native.close_at_exit(max(0.0, ends - time.monotonic()))  # pyright: ignore[reportPrivateUsage]
-        for binding in list(bindings)
+        for binding in bindings
     ]
     if not all(closed):
         _say(f"a binding did not close within {limit:g} s; the program ends without it")
@@ -228,7 +256,7 @@ def _forget() -> None:
     bindings.clear()
     serving_models.clear()
     env_servers.clear()
-    for model in list(living_models.values()):
+    for model in living_models:
         model._renew_in_child()  # pyright: ignore[reportPrivateUsage]
 
 
