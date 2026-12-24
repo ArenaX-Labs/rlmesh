@@ -352,6 +352,11 @@ class Robot(Generic[ArrayT]):
         the parts if the loop was there before the server, and else it ends the
         program with a motor on its last command.
 
+        **Press Ctrl-C once, and wait.** A second signal while the motors are
+        being stopped can end the program with a motor on: the loop may be
+        inside a write that lands after the stop. A motor that has to stop in
+        every case needs a stop of its own, outside this program.
+
         **Run the loop in the main thread if you can.** In another one, a
         Ctrl-C ends the loop at once, its parts safe, and the loop raises a
         ``KeyboardInterrupt`` that says so. It does that also when something in
