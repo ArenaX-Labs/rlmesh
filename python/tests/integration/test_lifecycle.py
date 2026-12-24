@@ -1033,6 +1033,28 @@ def test_a_signal_while_a_fork_waits_for_an_import_is_raised_after_the_fork(
     assert "Exception ignored" not in ran.stderr
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGURG"), reason="needs SIGURG (POSIX)")
+def test_an_exit_kept_in_a_hook_outlives_the_programs_own_handler() -> None:
+    from rlmesh import _exit
+
+    def own(*_: object) -> None:
+        pass
+
+    def hook() -> None:
+        _exit.raise_after_hook(SystemExit(7))
+        signal.signal(signal.SIGURG, own)
+
+    before = signal.getsignal(signal.SIGURG)
+    try:
+        with pytest.raises(SystemExit):
+            hook()
+            for _ in range(1000):
+                threading.Event().wait(0.01)
+        assert signal.getsignal(signal.SIGURG) is own
+    finally:
+        signal.signal(signal.SIGURG, before)
+
+
 def test_of_two_signals_in_one_fork_the_exit_is_raised(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
