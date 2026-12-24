@@ -745,3 +745,36 @@ fn an_interrupt_is_noted_for_the_loops_and_left_to_the_programs_handler() {
     assert_eq!(current(), programs());
     sigaction(libc::SIGINT, &action(libc::SIG_DFL));
 }
+
+#[test]
+fn a_handler_that_calls_the_one_before_it_is_put_over_the_note_and_nothing_goes_in_circles() {
+    static BEFORE: AtomicUsize = AtomicUsize::new(0);
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn a_librarys(signal: libc::c_int) {
+        RAN.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the address of the handler that was there before.
+        let call: extern "C" fn(libc::c_int) =
+            unsafe { std::mem::transmute(BEFORE.load(Ordering::SeqCst)) };
+        call(signal);
+    }
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        let librarys = action(a_librarys as extern "C" fn(libc::c_int) as usize);
+        for came in 1..3 {
+            hold(true);
+            assert!(note_interrupts().is_none());
+            if came == 1 {
+                let there = sigaction(libc::SIGINT, &librarys);
+                BEFORE.store(there.sa_sigaction, Ordering::SeqCst);
+            }
+            assert!(note_interrupts().is_none());
+            raise(libc::SIGINT);
+            assert!(note_interrupts().is_some());
+            hold(false);
+            let ran = [&RAN, &PROGRAMS].map(|ran| ran.load(Ordering::SeqCst));
+            assert_eq!(ran, [came, came]);
+        }
+    });
+    assert_eq!(ended, None);
+}
