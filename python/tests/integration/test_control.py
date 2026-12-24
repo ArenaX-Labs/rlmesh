@@ -1881,6 +1881,42 @@ def test_a_block_that_a_ctrl_c_keeps_from_starting_stops_what_was_driven_before(
     assert cart.after_the_last_turn() == [*stops, "interrupted", "active"]
 
 
+@pytest.mark.parametrize("fails", ["at once", "with its guard"])
+def test_no_other_block_begins_while_one_that_did_not_start_stops_its_parts(
+    program: Callable[..., Program], fails: str
+) -> None:
+    run = INTERRUPTED_AS_IT_ENTERS.replace("BEFORE", "drive_without").replace(
+        "assert not closed.is_set()",
+        """
+    if name == "right" and not tried:
+        other = threading.Thread(target=enters); other.start(); other.join()
+tried = []
+def enters():
+    tried.append(1)
+    try:
+        with cart.control({"right": lambda: None, "left": lambda: None}): say("entered")
+    except RuntimeError as error: say(error)
+""",
+    )
+    if fails == "at once":
+        run = run.replace(
+            "    threading.Thread.start = start_and_interrupt\n",
+            "    take = rlmesh._control._signals.take\n"
+            "    def interrupted(control):\n"
+            "        rlmesh._control._signals.take = take; raise KeyboardInterrupt\n"
+            "    rlmesh._control._signals.take = interrupted\n",
+        )
+    cart = program("pass", run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.after_the_last_turn() == [
+        "right stop",
+        "robot cart already has a control loop",
+        "left stop",
+        "interrupted",
+        "active",
+    ]
+
+
 def test_a_block_that_does_not_start_names_what_it_could_not_stop(
     program: Callable[..., Program],
 ) -> None:

@@ -789,6 +789,7 @@ class Control:
         self._told = 0
         self._still = _unsafe.setdefault(robot.name, _Unsafe())
         self._stopped = self._idle = False
+        self._period = 0.0
         #: Whether a Ctrl-C came meanwhile that the program has no handler for.
         self._interrupted = False
         #: Set once the loop has left the block.
@@ -872,12 +873,18 @@ class Control:
 
     def _stop_standing(self) -> None:
         assert self._over is not None
+        other = self._robot._control  # pyright: ignore[reportPrivateUsage]
+        if other is not None and other is not self and not other._ended():
+            self._stopped = True  # What stands is that block's.
+        else:
+            self._robot._control = self  # pyright: ignore[reportPrivateUsage]
         with self._turn:
             if not self._stopped:
-                self._over.set()
                 standing = {*self._native.standing(), *self._still.errors}
                 self._make_safe(standing - self._unsafe.keys())
                 self._stopped = True
+            # Last: until then no other block of this robot begins, whose parts this would stop.
+            self._over.set()
 
     def __iter__(self) -> Self:
         return self
