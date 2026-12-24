@@ -102,7 +102,7 @@ impl PyPredict {
                     py,
                     &chunk,
                     action_space,
-                    chunk_len(&chunk, action_space).unwrap_or(horizon),
+                    chunk_len(&chunk, action_space)?.unwrap_or(horizon),
                     ValueBackend::Native,
                     Some(&self.edge),
                 )

@@ -5,7 +5,6 @@ They work and are tested, but may change in a minor release; ``rlmesh.numpy`` is
 
 from __future__ import annotations
 
-import importlib
 from abc import ABC
 from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, TypeVar, cast, final
 
@@ -69,10 +68,10 @@ _MINIMUM_JAX = (0, 4, 24)
 def ensure_available() -> None:
     """Raise if JAX is not installed or is older than the supported floor."""
     try:
-        jax = importlib.import_module("jax")
+        import jax
     except ImportError as exc:  # pragma: no cover
         raise ImportError("rlmesh.jax requires jax. Install rlmesh[jax].") from exc
-    if _version_tuple(cast(str, jax.__version__)) < _MINIMUM_JAX:
+    if _version_tuple(jax.__version__) < _MINIMUM_JAX:
         raise ImportError(
             f"rlmesh.jax requires jax >= 0.4.24 for DLPack bool support; "
             f"found jax {jax.__version__}. Install rlmesh[jax]."

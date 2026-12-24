@@ -5,7 +5,6 @@ They work and are tested, but may change in a minor release; ``rlmesh.numpy`` is
 
 from __future__ import annotations
 
-import importlib
 import warnings
 from abc import ABC
 from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, TypeVar, cast, final
@@ -68,7 +67,7 @@ else:
 def ensure_available() -> None:
     """Raise if Torch is not installed."""
     try:
-        _ = importlib.import_module("torch")
+        import torch  # noqa: F401  # pyright: ignore[reportUnusedImport]
     except ImportError as exc:  # pragma: no cover
         raise ImportError(
             "rlmesh.torch requires torch. Install rlmesh[torch]."

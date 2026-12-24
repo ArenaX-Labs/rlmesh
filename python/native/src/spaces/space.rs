@@ -7,7 +7,7 @@ use pyo3::types::PyAny;
 use rlmesh_spaces::spaces::*;
 
 pub fn parse_space<'py>(space: &Bound<'py, PyAny>) -> PyResult<SpaceSpec> {
-    if let Some(spec) = extract_space_spec(space) {
+    if let Some(spec) = extract_space_spec(space)? {
         return Ok(spec);
     }
 

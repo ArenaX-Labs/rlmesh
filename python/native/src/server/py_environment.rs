@@ -135,14 +135,16 @@ impl Outgoing {
             Ok(info) => info.get_item("final_obs")?,
             Err(_) => None,
         };
-        let Some(finals) = finals.filter(|finals| {
-            finals.len().is_ok_and(|lanes| lanes == num_envs)
-                && (finals.is_instance_of::<PyList>()
-                    || finals
-                        .getattr("ndim")
-                        .is_ok_and(|ndim| ndim.eq(1).unwrap_or(false)))
-        }) else {
-            return Ok((info, encoded));
+        let one_a_lane = |finals: &Bound<'py, PyAny>| -> PyResult<bool> {
+            if if_there(py, finals.len())? != Some(num_envs) {
+                return Ok(false);
+            }
+            let flat = || if_there(py, finals.getattr("ndim").and_then(|ndim| ndim.eq(1)));
+            Ok(finals.is_instance_of::<PyList>() || flat()?.unwrap_or(false))
+        };
+        let finals = match finals {
+            Some(finals) if one_a_lane(&finals)? => finals,
+            _ => return Ok((info, encoded)),
         };
         let (info, finals) = (info.call_method0("copy")?, finals.call_method0("copy")?);
         for lane in 0..num_envs {
@@ -654,7 +656,7 @@ fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
 
 static RESET_OPTIONS_WARNED: AtomicBool = AtomicBool::new(false);
 
-fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> bool {
+fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> PyResult<bool> {
     let probe = || -> PyResult<bool> {
         let inspect = py.import("inspect")?;
         let var_keyword = inspect.getattr("Parameter")?.getattr("VAR_KEYWORD")?;
@@ -671,7 +673,7 @@ fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> bool {
         }
         Ok(false)
     };
-    probe().unwrap_or(true)
+    Ok(if_there(py, probe())?.unwrap_or(true))
 }
 
 fn set_reset_options(
@@ -680,7 +682,7 @@ fn set_reset_options(
     kwargs: &Bound<'_, PyDict>,
     options: &MetaMap,
 ) -> PyResult<()> {
-    if reset_accepts_options(py, env_ref) {
+    if reset_accepts_options(py, env_ref)? {
         return kwargs.set_item("options", meta_map_to_pydict(py, options)?);
     }
     if !RESET_OPTIONS_WARNED.swap(true, Ordering::Relaxed) {
@@ -878,7 +880,7 @@ impl PyEnvironment {
                     Err(err) => return Err(err),
                 }
             } else {
-                env_ref.getattr("plan").ok()
+                if_there(py, env_ref.getattr("plan"))?
             };
             let Some(plan) = plan.filter(|plan| plan.is_callable()) else {
                 return Ok(());
