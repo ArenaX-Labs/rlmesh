@@ -294,7 +294,8 @@ run = [
 
 [tasks."test:system"]
 description = "Run installed-artifact system scenarios against python/dist (basic profile; pass -- --profile NAME for another)"
-run = "uv run rlmesh-system run"
+# Not `uv run` in the project, which would build rlmesh from source first.
+run = "uv run --no-project --with-editable ./tests/system/harness rlmesh-system run"
 
 [tasks."test:system:harness"]
 description = "Run system test runner and fixture tests"
