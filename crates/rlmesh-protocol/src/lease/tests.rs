@@ -49,6 +49,7 @@ fn snapshot(revision: u64, host_ns: i64, mode: Mode, leases: Vec<Lease>) -> Auth
         ended: Vec::new(),
         last_stop: LastStop::default(),
         held: Vec::new(),
+        left: Vec::new(),
     }
 }
 

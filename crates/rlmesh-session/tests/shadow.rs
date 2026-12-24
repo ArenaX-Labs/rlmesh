@@ -6,7 +6,7 @@ use rlmesh_session::edge::{EdgeConfig, EdgeMode, Robot};
 use rlmesh_session::spec::apply::{Tensor, Value};
 use rlmesh_session::spec::{ControllerSpec, RunOptions};
 use rlmesh_session::transport::open_local_listener;
-use rlmesh_session::wire::{DType, PriorityClass, Role, SessionId, TenantId};
+use rlmesh_session::wire::{DType, PriorityClass, ReasonCode, Role, SessionId, TenantId};
 use rlmesh_session::{
     AuthorityEvent, Controller, ControllerConfig, HostConfig, Observation, Participant,
     ParticipantConfig, Predictor, Resume, RunConfig, RunError, RunEvent, RunMode, SessionHost,
@@ -17,7 +17,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 const UR10E: &str = r#"{
     "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
-            "command": "position", "safe": "stop", "hold_max_ms": 100, "max_action_age_ms": 1000}
+            "command": "position", "safe": "stop", "hold_max_ms": 1000, "max_action_age_ms": 1000}
 }"#;
 
 const CONTROLLER: &str = r#"{
@@ -272,6 +272,15 @@ async fn a_shadow_run_takes_no_lease_and_sends_nothing_whatever_its_robot_s_stat
 
     predicts_and_sends_nothing(&model, &counter, &robot).await;
     assert!(world.host.snapshot().leases.is_empty(), "armed and free");
+
+    let epoch = world.host.snapshot().epoch;
+    let it = robot.participant();
+    it.report_safe(epoch, ReasonCode::DeviceWatchdog, "its watchdog fired");
+    wait_until("the robot held", || !model.held_refusals().is_empty()).await;
+    predicts_and_sends_nothing(&model, &counter, &robot).await;
+    assert!(!model.held_refusals().is_empty());
+    it.rearm(it.id()).await.expect("re-armed");
+
     robot.participant().disarm().await.expect("disarm");
     predicts_and_sends_nothing(&model, &counter, &robot).await;
     robot.participant().arm().await.expect("arm");

@@ -167,6 +167,7 @@ impl Authority {
                 .map(|stream| (stream, self.part_name(stream)))
                 .collect();
             self.parts.remove(id);
+            self.commanded.remove(id);
             for (stream, part) in streams {
                 self.sealed.remove(&stream);
                 // Stream ids are never reused: no later demand to fence.

@@ -94,6 +94,7 @@ fn snapshot(revision: u64, leases: Vec<Lease>) -> AuthoritySnapshot {
         ended: Vec::new(),
         last_stop: LastStop::default(),
         held: Vec::new(),
+        left: Vec::new(),
     }
 }
 
@@ -196,6 +197,7 @@ fn images_and_applied_samples_carry_their_format_and_mode() {
     applied.channel = ChannelId(11);
     applied.payload = applied.payload.slice(..32);
     applied.applied = Some(Applied {
+        made_safe: None,
         mode: EdgeMode::Hold,
         present: true,
         lease_token: LeaseToken(5),

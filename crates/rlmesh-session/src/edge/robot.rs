@@ -11,7 +11,7 @@ use bytes::Bytes;
 
 #[cfg(doc)]
 use crate::edge::core::EdgeCore;
-use crate::edge::core::{EdgeConfig, EdgeStats, EdgeTick};
+use crate::edge::core::{EdgeConfig, EdgeStats, EdgeTick, Rest};
 use crate::edge::error::EdgeError;
 use crate::edge::queue::QueuedAction;
 use crate::edge::runtime::Edge;
@@ -311,11 +311,65 @@ impl Robot {
         Ok(due)
     }
 
-    /// What a control loop that ends has to stop.
+    /// What a control loop has to make safe: the parts whose last command still stands, no safe
+    /// behaviour having followed it, and in an e-stop, for a loop that reports it
+    /// ([`Self::reports_safe`]), every part whose safe function has not worked since it began.
     pub fn standing(&self) -> Vec<String> {
-        let parts = self.edges.iter().filter_map(Edge::standing);
+        let parts = self.edges.iter().flat_map(Edge::standing);
         parts
             .filter_map(|part| self.path_of(part).map(str::to_string))
+            .collect()
+    }
+
+    /// A control loop begins (`true`) that says of each part whether its own safe function worked
+    /// ([`Self::made_safe`]), or ends. Meanwhile an e-stop is confirmed for a part only once that
+    /// function has worked. Without it, a second [`Self::due`] in the e-stop confirms that the
+    /// loop was told and came back.
+    pub fn reports_safe(&self, reports: bool) {
+        for edge in &self.edges {
+            edge.reports_safe(reports);
+        }
+    }
+
+    /// What a loop that reports has to make safe as it begins and as it ends: what
+    /// [`Self::standing`] says once an e-stop that no tick has seen yet is taken up, and the parts
+    /// that this robot, or an earlier process of its name, left with before it was back.
+    pub fn owed(&self) -> Vec<String> {
+        for edge in &self.edges {
+            edge.see_stop();
+        }
+        let mut owed = self.standing();
+        let safe = self.at(Rest::Safe);
+        let me = self.participant.id();
+        let left = self.participant.authority().and_then(|view| {
+            let device = view.participant(me)?.device.clone();
+            let mut left = view.left.into_iter();
+            left.find(|l| &l.robot == me && l.device == device)
+        });
+        for path in left.into_iter().flat_map(|l| l.parts) {
+            let mine = self.edge_of.contains_key(&path);
+            if mine && !owed.contains(&path) && !safe.contains(&path) {
+                owed.push(path);
+            }
+        }
+        owed
+    }
+
+    /// The safe function of the part at `path` has returned: it `worked`, or the part may still
+    /// move.
+    pub fn made_safe(&self, path: &str, worked: bool) -> Result<(), SessionError> {
+        let edge = &self.edges[self.edge_index(path)?];
+        if let Some(part) = self.part(path) {
+            edge.made_safe(part.channel, worked);
+        }
+        Ok(())
+    }
+
+    fn at(&self, rest: Rest) -> Vec<String> {
+        let parts = self.edges.iter().flat_map(Edge::rests);
+        parts
+            .filter(|(_, r)| *r == rest)
+            .filter_map(|(part, _)| self.path_of(part).map(str::to_string))
             .collect()
     }
 
@@ -402,11 +456,22 @@ impl Robot {
         self.participant.clear_estop()
     }
 
+    #[cfg(test)]
+    fn suspend(&self) {
+        self.edges.iter().for_each(Edge::suspend);
+    }
+
     pub fn edge_stats(&self, path: &str) -> Result<EdgeStats, SessionError> {
         Ok(self.edges[self.edge_index(path)?].stats())
     }
 
+    /// Detaches (releasing nothing: an embodiment holds no leases) and
+    /// closes, after the edges and publishers are undeclared. The host is told which parts were
+    /// not made safe, and names them to whoever e-stops the session.
     pub async fn detach(self) -> Result<(), SessionError> {
+        let mut moving = self.at(Rest::Moving);
+        moving.extend(self.at(Rest::Told));
+        let safe = self.at(Rest::Safe);
         let Self {
             participant,
             published,
@@ -422,6 +487,9 @@ impl Robot {
             participant.close().await;
             return Ok(());
         }
-        participant.detach().await
+        participant.leave(moving, safe).await
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -513,7 +513,8 @@ async fn rolling_capture_keeps_its_budget_and_incidents_and_pauses_below_the_fre
     let publisher = robot.publisher("ft").await.expect("publisher");
     publish_ft(&robot, &publisher, 500).await;
     let kept = keep(&rolling, world.session, "keep").expect("kept on request");
-    robot.estop("test").await.expect("estop");
+    let stopped = robot.estop("test").await;
+    stopped.expect_err("no robot here takes commands");
     publish_ft(&robot, &publisher, 500).await;
     let stats = recorder.finish().await.expect("finish");
     assert!(stats.segments >= 3, "{stats:?}");

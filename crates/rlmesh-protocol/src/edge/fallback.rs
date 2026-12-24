@@ -30,6 +30,8 @@ pub enum SafeCause {
     HostSafe,
     /// Unlatched: the next lease on the group resumes it.
     Released,
+    /// The robot's computer was suspended, and is awake.
+    Suspended,
 }
 
 impl SafeCause {
@@ -37,7 +39,7 @@ impl SafeCause {
     pub fn needs_report(self) -> bool {
         matches!(
             self,
-            Self::QueueDry | Self::LeaseLapsed | Self::HandoverTimeout
+            Self::QueueDry | Self::LeaseLapsed | Self::HandoverTimeout | Self::Suspended
         )
     }
 
@@ -48,6 +50,7 @@ impl SafeCause {
             Self::HandoverTimeout => ReasonCode::HandoverTimeout,
             Self::HostSafe => ReasonCode::Unspecified,
             Self::Released => ReasonCode::Released,
+            Self::Suspended => ReasonCode::DeviceWatchdog,
         }
     }
 }
@@ -60,6 +63,7 @@ impl fmt::Display for SafeCause {
             Self::HandoverTimeout => "group handover longer than hold_max",
             Self::HostSafe => "session SAFE",
             Self::Released => "lease released",
+            Self::Suspended => "its computer was suspended",
         })
     }
 }
@@ -143,6 +147,8 @@ pub struct Fallback {
     moving: bool,
     owed: bool,
     retired: bool,
+    /// The computer was suspended since the last tick that saw the host's view.
+    woken: bool,
     stop_code: ReasonCode,
     modes: [ModeStats; 5],
 }
@@ -174,6 +180,7 @@ impl Fallback {
             moving: false,
             owed: false,
             retired: false,
+            woken: false,
             stop_code: ReasonCode::Unspecified,
             modes: [ModeStats::default(); 5],
         }
@@ -195,6 +202,11 @@ impl Fallback {
         self.latch = latch;
     }
 
+    /// The computer was suspended: the group latches safe ([`SafeCause::Suspended`]).
+    pub fn wake(&mut self) {
+        self.woken = true;
+    }
+
     pub fn latch(&self) -> Option<ReasonCode> {
         self.latch
     }
@@ -206,8 +218,10 @@ impl Fallback {
             .collect()
     }
 
-    pub fn handover_done(&mut self) {
-        self.handover = None;
+    /// The robot finished a handover: the group may dispatch again. Returns the member that gave
+    /// the group up, if one was going on.
+    pub fn handover_done(&mut self) -> Option<usize> {
+        self.handover.take().map(|(handover, ..)| handover.from)
     }
 
     pub fn driven(&self) -> Option<usize> {
@@ -316,6 +330,7 @@ impl Fallback {
             self.dry_since_ns = None;
             self.handover = None;
             self.parked = false;
+            self.woken = false;
             if (self.latch.is_some() || self.stopped)
                 && let Some(view) = view
             {
@@ -341,6 +356,9 @@ impl Fallback {
         let granted_after = view.lease.is_some_and(|l| l.token > self.safe_token);
         if let Some(lease) = view.lease {
             self.newest_token = self.newest_token.max(lease.token);
+        }
+        if core::mem::take(&mut self.woken) {
+            return self.go_safe(view, SafeCause::Suspended, queues);
         }
         if let Some(epoch) = self.safe_epoch {
             if view.epoch <= epoch && !granted_after {

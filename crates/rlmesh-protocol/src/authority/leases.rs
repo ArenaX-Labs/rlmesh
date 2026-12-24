@@ -2,7 +2,7 @@ use alloc::collections::BTreeSet;
 
 use super::{Authority, AuthorityEvent, ENDED, Grant};
 use crate::prelude::*;
-use crate::wire::authority::held_refusal;
+use crate::wire::authority::{estop_refusal, held_refusal};
 use crate::wire::version::LEASE_HANDBACK;
 use crate::wire::{
     ChannelId, CtlError, CtlStatus, Epoch, Lease, LeaseEnd, LeaseToken, Mode, ParticipantId,
@@ -53,10 +53,12 @@ impl Authority {
         match self.mode {
             Mode::Armed | Mode::Active => {}
             Mode::Estop => {
-                return Err(CtlError::new(
-                    CtlStatus::EstopLatched,
-                    "session is in ESTOP",
-                ));
+                let why = if self.estop_latched {
+                    estop_refusal(&self.mode_reason, self.now_ns)
+                } else {
+                    "the session is in ESTOP, its e-stop cleared: disarm and arm it first".into()
+                };
+                return Err(CtlError::new(CtlStatus::EstopLatched, why));
             }
             Mode::Disarmed | Mode::Safe => {
                 return Err(CtlError::new(
@@ -257,6 +259,7 @@ impl Authority {
                 key_id: 0,
             };
             let part = self.part_name(*channel);
+            self.commanded.insert(*channel);
             events.push(match self.leases.insert(*channel, lease.clone()) {
                 Some(previous) => {
                     self.taken.insert(
@@ -499,8 +502,13 @@ impl Authority {
         by: Option<&Lease>,
         to: Option<ParticipantId>,
     ) {
-        if self.ended.len() == ENDED {
-            self.ended.pop_front();
+        // Its receiver may not have read a hand-back yet: the newest of each part stays.
+        self.ended
+            .retain(|e| to.is_none() || e.to != to || e.lease.channel != lease.channel);
+        if self.ended.len() >= ENDED
+            && let Some(oldest) = (0..self.ended.len()).find(|i| !self.awaited(*i))
+        {
+            self.ended.remove(oldest);
         }
         self.ended.push_back(LeaseEnd {
             lease: lease.clone(),
@@ -508,6 +516,16 @@ impl Authority {
             by: by.cloned(),
             to,
         });
+    }
+
+    /// Whether someone may still act wrongly without the ending at `i`: one handed a part back
+    /// would stay stopped, and one a part was taken from would ask for it again by itself.
+    fn awaited(&self, i: usize) -> bool {
+        let end = &self.ended[i];
+        let same = |l: &Lease| l.channel == end.lease.channel && l.holder == end.lease.holder;
+        let since = self.ended.range(i + 1..).any(|e| same(&e.lease));
+        let taken = end.reason.code == ReasonCode::Preempted;
+        end.to.is_some() || taken && !since && !self.leases.values().any(same)
     }
 
     pub(super) fn end(&mut self, lease: Lease, reason: Reason, events: &mut Vec<AuthorityEvent>) {

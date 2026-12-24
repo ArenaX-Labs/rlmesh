@@ -4,14 +4,16 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::participant::{LocalLatch, Sealer};
-use crate::wire::{ActionChunk, ChannelId, ClockMode, PartSpec};
+use crate::wire::{ActionChunk, ChannelId, ClockMode, EdgeMode, Mode, PartSpec};
 use crate::{
     AuthorityView, Clock, EdgeReport, Participant, SafeReporter, SamplePublisher, TrafficClass,
 };
 use tracing::{debug, info, warn};
 
 use crate::clock::suspended_ns;
-use crate::edge::core::{EdgeConfig, EdgeCore, EdgeStats, EdgeTick, Rejection};
+use crate::edge::core::{
+    AppliedSample, EdgeConfig, EdgeCore, EdgeStats, EdgeTick, Rejection, Rest,
+};
 use crate::edge::error::EdgeError;
 
 /// On the transport's callback thread: keep it short.
@@ -79,11 +81,13 @@ impl Shared {
         core
     }
 
-    fn slept(&self, suspended_ns: i64, now_ns: i64) {
+    fn slept(&self, suspended_ns: i64) {
         let before = self.suspended_ns.swap(suspended_ns, Ordering::Relaxed);
         if suspended_ns - before > SLEPT_NS {
-            warn!("the machine was suspended: its parts go to their safe behaviour");
-            self.core().woke(now_ns);
+            warn!(
+                "this computer was suspended: the robot's parts are made safe, and it has to be re-armed"
+            );
+            self.core().woke();
         }
     }
 
@@ -133,6 +137,13 @@ pub struct Edge {
     channels: Vec<ChannelId>,
     applied: Vec<SamplePublisher>,
     _subscribers: Vec<zenoh::pubsub::Subscriber<()>>,
+}
+
+fn publish(publisher: &SamplePublisher, sample: &AppliedSample, now_ns: i64, tick: u64) {
+    let (value, applied) = (sample.value.clone(), Some(sample.applied));
+    if let Err(err) = publisher.publish_sample(now_ns, tick, value, applied) {
+        debug!(stream = %sample.stream, %err, "applied publish failed");
+    }
 }
 
 impl Edge {
@@ -231,7 +242,7 @@ impl Edge {
 
     fn run(&self, now_ns: i64, listening: bool) -> EdgeTick {
         let shared = &self.shared;
-        shared.slept(suspended_ns(), now_ns);
+        shared.slept(suspended_ns());
         shared.tick_ns.store(now_ns, Ordering::Relaxed);
         let (tick, tick_number) = shared.view.with(|view| {
             let observed = shared.view.observed_local_ns();
@@ -244,14 +255,7 @@ impl Edge {
             (tick, number.unwrap_or(0))
         });
         for (sample, publisher) in tick.applied.iter().zip(&self.applied) {
-            if let Err(err) = publisher.publish_sample(
-                now_ns,
-                tick_number,
-                sample.value.clone(),
-                Some(sample.applied),
-            ) {
-                debug!(stream = %sample.stream, %err, "applied publish failed");
-            }
+            publish(publisher, sample, now_ns, tick_number);
         }
         if let Some(action) = tick.action.as_ref() {
             shared.report.set_applied(action.chunk.seq);
@@ -276,6 +280,7 @@ impl Edge {
     pub(super) fn hand_to(&self, next: &Edge, part_of: impl Fn(ChannelId) -> Option<ChannelId>) {
         let (driven, stopped) = {
             let mut core = self.shared.core();
+            next.shared.core().carry(&core, &part_of);
             (core.retire(), core.stopped())
         };
         if let Some(code) = stopped {
@@ -286,8 +291,52 @@ impl Edge {
         }
     }
 
-    pub(super) fn standing(&self) -> Option<ChannelId> {
-        self.shared.core().standing()
+    pub(super) fn standing(&self) -> Vec<ChannelId> {
+        self.shared.core().standing().collect()
+    }
+
+    pub(super) fn rests(&self) -> Vec<(ChannelId, Rest)> {
+        self.shared.core().rests().collect()
+    }
+
+    pub(super) fn reports_safe(&self, reports: bool) {
+        self.shared.core().reports_safe(reports);
+    }
+
+    pub(super) fn made_safe(&self, part: ChannelId, worked: bool) {
+        let confirmed = self.shared.core().made_safe(part, worked);
+        let member = self.channels.iter().position(|c| *c == part);
+        if let (Some(sample), Some(member)) = (confirmed, member) {
+            let now_ns = self.shared.tick_ns.load(Ordering::Relaxed);
+            let tick_ns = self.shared.view.with(|v| v.map_or(0, |v| v.tick_ns));
+            let tick = now_ns
+                .max(0)
+                .unsigned_abs()
+                .checked_div(tick_ns)
+                .unwrap_or(0);
+            publish(&self.applied[member], &sample, now_ns, tick);
+        }
+    }
+
+    pub(super) fn see_stop(&self) {
+        let shared = &self.shared;
+        let stopped = shared
+            .view
+            .with(|v| v.is_some_and(|v| v.mode == Mode::Estop));
+        let mode = {
+            let core = shared.core();
+            (stopped || core.local_estop().is_some()).then(|| core.mode())
+        };
+        if mode.is_some_and(|mode| mode != EdgeMode::Estop) {
+            self.tick();
+        }
+    }
+
+    /// What a suspend of the computer looks like to the next tick.
+    #[cfg(test)]
+    pub(super) fn suspend(&self) {
+        let past = &self.shared.suspended_ns;
+        past.fetch_sub(2 * SLEPT_NS, Ordering::Relaxed);
     }
 
     pub(super) fn owes_safe(&self) -> bool {

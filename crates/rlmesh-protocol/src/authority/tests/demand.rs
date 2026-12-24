@@ -123,7 +123,7 @@ fn a_lease_waits_until_every_bound_stream_installed_its_plan() {
 
     f.auth.participant_lost(&pid("operator"), 1);
     assert_eq!(f.demand("ft").map(|d| d.revision), Some(3));
-    f.run("controller", Command::Detach, 2).expect("detach");
+    f.run("controller", detach(), 2).expect("detach");
     assert_eq!(f.demand("ft"), None);
 }
 
@@ -223,7 +223,7 @@ fn removing_a_stream_withdraws_its_demand() {
         f.demand("ft").map(|d| d.plan),
         Some(crate::wire::Plan::Every)
     );
-    let applied = f.run("robot", Command::Detach, 1).expect("detach");
+    let applied = f.run("robot", detach(), 1).expect("detach");
     assert!(applied.events.iter().any(|e| matches!(
         e,
         AuthorityEvent::DemandChanged { channel, demand: None, .. } if *channel == ft

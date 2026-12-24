@@ -132,10 +132,11 @@ export class Session implements Disposable {
     return this.verb("rearm", robot);
   }
   /**
-   * Stop every robot in the session, at once. Resolves once each one has stopped its motors. Rejects with
-   * `UNSAFE` when one has not said so after 2 seconds, and names it, a robot that is out of reach too. After
-   * any other error nobody knows whether they stopped. A robot on the machine that hosts the session can
-   * clear the stop.
+   * Stop every robot in the session, at once. Resolves once each one has confirmed it: with `control`, that
+   * the `safe` of every part worked, and with a loop of its own or on a board, only that the loop was told
+   * and came back. Rejects with `UNSAFE` when one has not after 2 seconds, and names it, also one that is
+   * gone and may still move, or says that no robot is there. After any other error nobody knows whether
+   * they stopped. A robot on the machine that hosts the session can clear the stop.
    */
   async estop(reason = "estop"): Promise<void> {
     try {

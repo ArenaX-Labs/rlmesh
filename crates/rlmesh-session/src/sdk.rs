@@ -246,7 +246,7 @@ pub fn keep_joined(
         let mut silence = Silence::default();
         loop {
             tick.tick().await;
-            let Some(robot) = current(&slot) else {
+            let Some(robot) = current(&slot).clone() else {
                 return;
             };
             match dropped(&robot, &mut silence) {
@@ -264,10 +264,10 @@ pub fn keep_joined(
     })
 }
 
-fn current(slot: &RobotSlot) -> Option<Arc<Robot>> {
+/// The robot in `slot`, which nothing swaps or closes while this is held.
+pub fn current(slot: &RobotSlot) -> std::sync::MutexGuard<'_, Option<Arc<Robot>>> {
     slot.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
 }
 
 fn taken_over(robot: &Robot, name: &str) {
@@ -276,7 +276,7 @@ fn taken_over(robot: &Robot, name: &str) {
 }
 
 async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_json: &str) -> bool {
-    let Some(robot) = current(slot) else {
+    let Some(robot) = current(slot).clone() else {
         return false;
     };
     let seat = robot.participant().seat();
@@ -307,7 +307,8 @@ async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_js
                 return true;
             }
             Err(EdgeError::Session(SessionError::TakenOver(_))) => {
-                if let Some(robot) = current(slot) {
+                let robot = current(slot).clone();
+                if let Some(robot) = robot {
                     taken_over(&robot, name);
                 }
                 return false;
@@ -449,12 +450,19 @@ impl Parting {
     }
 }
 
-/// One still shared is dropped when its last call returns.
-pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
-    match Arc::try_unwrap(robot) {
-        Ok(robot) => robot.detach().await,
-        Err(_) => Ok(()),
+/// Detaches a robot once no other call holds it, and its name is free when this returns; one
+/// still shared after a second is dropped (its presence withdrawn) when the last call returns,
+/// which the host takes for a loss.
+pub async fn close_robot(mut robot: Arc<Robot>) -> Result<(), SessionError> {
+    let mut look = tokio::time::interval(Duration::from_millis(5));
+    for _ in 0..200 {
+        match Arc::try_unwrap(robot) {
+            Ok(robot) => return robot.detach().await,
+            Err(shared) => robot = shared,
+        }
+        look.tick().await;
     }
+    Ok(())
 }
 
 /// A run that holds it for more than half a second is left to drop.

@@ -27,6 +27,7 @@ WHEEL = {
     "hz": 100,
     "command": "velocity",
     "safe": "brake",
+    "max_action_age_ms": 5000,
 }
 
 
@@ -72,7 +73,7 @@ class Motor:
 STOPPING = lambda name: None
 WHEEL = dict(kind="joints", names=["axle"], fields=["pos"], hz=100, command="velocity", safe="brake",
     # Long, so that a busy machine does not pass for a loop that hangs.
-    hold_max_ms=60_000)
+    hold_max_ms=60_000, max_action_age_ms=5000)
 SETUP
 cart = rlmesh.numpy.Robot("cart", session=sys.argv[1])
 left, right = cart.add("left", WHEEL), cart.add("right", WHEEL)
@@ -166,7 +167,10 @@ class Program:
             reader.start()
         self._ended = threading.Event()
         self._driving = threading.Thread(
-            target=self._drive, args=(f"{host.address}/cart",), daemon=True
+            name="drives a program",
+            target=self._drive,
+            args=(f"{host.address}/cart",),
+            daemon=True,
         )
         self._driving.start()
 
@@ -212,11 +216,21 @@ class Program:
         assert threads == self.errors.count(told), self.errors
         if not self.hung:
             assert "overlap" not in self.lines
+        assert not self.left_moving(), (self.lines, self.errors)
         return status
 
     def after_the_last_turn(self) -> list[str]:
         turns = [i for i, line in enumerate(self.lines) if line.endswith("turn")]
-        return [line for line in self.lines[turns[-1] + 1 :] if line != "here"]
+        after = self.lines[turns[-1] + 1 :]
+        return [line for line in after if line not in ("here", "off")]
+
+    def left_moving(self) -> list[str]:
+        """The motors that were not told to stop after their own last turn."""
+        last: dict[str, str] = {}
+        for name, _, what in (line.partition(" ") for line in self.lines):
+            if what in ("turn", "stop"):
+                last[name] = what
+        return [name for name, what in last.items() if what == "turn"]
 
     def close(self) -> None:
         self.process.kill()
@@ -430,7 +444,7 @@ def ended_by_signals(
     status, expected = cart.end(), -sent if sent == signal.SIGINT else 128 + sent
     after = [line for line in cart.after_the_last_turn() if line != beside]
     stops = ["right stop", "right stopped", "left stop", "left stopped"]
-    assert after[:4] == stops, cart.errors
+    assert after[:4] == stops, (cart.lines[-40:], cart.errors)
     if twice:
         assert status in (expected, -sent), cart.errors
         assert after[4:] == CLOSED[: len(after) - 4], cart.errors
@@ -572,7 +586,13 @@ def test_a_lost_host_stops_the_parts(
     cart = program("say('here'); turns = -10**9")
     cart.until("here")
     host.close()
-    wait_until("the stop", lambda: cart.after_the_last_turn()[:2] == STOPPED)
+
+    # One may play a last command after the other has stopped: each loses its own lease.
+    def stopped() -> bool:
+        last = {line.split()[0]: line for line in cart.lines}
+        return {*STOPPED} <= {*last.values()}
+
+    wait_until("the stop", stopped)
     assert not cart.over()
 
 
@@ -1131,6 +1151,63 @@ STOPPING = lambda name: name == "left" and stopped.set()
     cart.process.send_signal(signal.SIGTERM)
     assert cart.end() == 143, cart.errors
     assert cart.after_the_last_turn() == [*STOPPED, *CLOSED]
+
+
+def test_a_write_that_lands_while_the_program_ends_is_stopped_too(
+    program: Callable[..., Program],
+) -> None:
+    setup = """
+stopped = threading.Event()
+STOPPING = lambda name: name == "left" and stopped.set()
+WHEEL["hold_max_ms"] = 200
+"""
+    ending = (
+        "say('here'); stopped.wait(); l.turn(3.0); stopped.clear()\n"
+        "say('back' if stopped.wait(4) else 'left alone'); turns = -10**9"
+    )
+    run = "loop = threading.Thread(target=main); loop.start(); loop.join()"
+    cart = program(ending, setup=setup, run=run)
+    cart.hung = True
+    cart.until("here")
+    cart.process.send_signal(signal.SIGTERM)
+    assert cart.end() == 143, cart.errors
+    assert "back" in cart.lines, cart.lines[-12:]
+
+
+def test_a_part_counts_as_moving_until_the_loop_that_drove_it_is_back(
+    host: rlmesh.Host,
+) -> None:
+    def back() -> rlmesh.numpy.Robot:
+        return connect("cart", {"wheel": WHEEL}, session=host)[0]
+
+    robot, told = back(), threading.Event()
+    away, write = threading.Event(), threading.Event()
+
+    def loop() -> None:
+        with contextlib.suppress(rlmesh.RLMeshException):
+            with robot.control({"wheel": told.set}) as ticks:
+                for commands in ticks:
+                    if commands:
+                        away.set()
+                        write.wait()
+
+    robot.arm()
+    looping = threading.Thread(target=loop)
+    with driving(robot.address, [3.0], axle("wheel"), duration=2):
+        looping.start()
+        again: list[str] = []
+        try:
+            assert away.wait(30)
+            assert told.wait(30)
+            robot.close()
+            with (
+                back() as next_robot,
+                next_robot.control({"wheel": lambda: again.append("stop")}),
+            ):
+                assert again == ["stop"]
+        finally:
+            write.set()
+            looping.join()
 
 
 @pytest.mark.parametrize(
@@ -1936,7 +2013,8 @@ def test_a_block_that_does_not_start_names_what_it_could_not_stop(
     assert cart.end() == 0, cart.errors
     *stops, said, mode = cart.after_the_last_turn()
     assert stops == ["right stop", "left stop", "right stop"]
-    assert said.startswith("KeyboardInterrupt right may still be moving"), said
+    # It tries as it begins, before the Ctrl-C comes.
+    assert said.startswith("AssertionError right may still be moving"), said
     assert mode == "estop"
 
 
@@ -2234,6 +2312,89 @@ def test_a_part_that_loses_its_group_to_another_stops_first(
     assert list(dict.fromkeys(told)) == ["speed", "speed stop", "pose", "pose stop"]
 
 
+def test_an_e_stop_stops_a_part_that_no_command_moved_too(host: rlmesh.Host) -> None:
+    robot, _ = connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)
+    told: list[str] = []
+    with (
+        robot,
+        robot.control(
+            {
+                "right": lambda: told.append("right"),
+                "left": lambda: told.append("left"),
+            }
+        ) as ticks,
+    ):
+        for expected in ([], ["right", "left"], ["right", "left"] * 2):
+            for _ in range(5):
+                next(ticks)
+            assert told == expected
+            if expected:
+                robot.clear_estop()
+                robot.disarm()
+                next(ticks)
+            robot.estop()
+        # Or the next robot of the name in this process begins stopped.
+        robot.clear_estop()
+
+
+def test_a_loop_that_is_away_confirms_no_e_stop_while_it_may_still_command(
+    host: rlmesh.Host,
+) -> None:
+    robot, wheels = connect("cart", {"left": WHEEL}, session=host)
+    told: list[str] = []
+
+    def stops() -> int:
+        return wheels["left"].edge_stats()["modes"]["estop"][0]
+
+    with robot, robot.control({"left": lambda: told.append("left")}) as ticks:
+        next(ticks)
+        robot.estop()
+        ending = threading.Thread(target=ticks._leave)  # pyright: ignore[reportPrivateUsage]
+        ending.start()
+        ending.join()
+        assert (stops(), told) == (0, [])
+        ticks.__exit__(None, None, None)
+        assert (stops(), told) == (1, ["left"])
+        robot.clear_estop()
+
+
+def test_a_block_first_makes_safe_what_a_killed_program_left_moving(
+    host: rlmesh.Host, program: Callable[..., Program]
+) -> None:
+    killed = program("say('here'); turns = -10**9")
+    killed.until("here")
+    killed.process.kill()
+    killed.process.wait()
+    told: list[str] = []
+
+    def block() -> list[str]:
+        told.clear()
+        with contextlib.closing(back()) as robot:
+            safe = {p: lambda p=p: told.append(p) for p in ("right", "left")}
+            with robot.control(safe) as ticks:
+                next(ticks)
+                at_first = list(told)
+        assert told == at_first
+        return at_first
+
+    def back() -> rlmesh.numpy.Robot:
+        joined: list[rlmesh.numpy.Robot] = []
+
+        # The host may still hear the killed one's name.
+        def join() -> bool:
+            with contextlib.suppress(rlmesh.SessionException):
+                joined.append(
+                    connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)[0]
+                )
+            return bool(joined)
+
+        wait_until("the robot to join again", join)
+        return joined[0]
+
+    assert block() == ["right", "left"]
+    assert block() == []
+
+
 def test_control_refuses_what_it_could_not_keep_safe(host: rlmesh.Host) -> None:
     async def brake() -> None: ...
 
@@ -2308,19 +2469,20 @@ def test_only_a_latched_part_outlives_a_hung_client(
     )
     assert program.stdout is not None
     os.set_blocking(program.stdout.fileno(), False)
-    stopped: list[bool] = []
+    told: list[str] = []
     try:
         robot.arm()
-        with robot.control({part: lambda: stopped.append(True)}) as ticks:
+        with robot.control({part: lambda: told.append("stop")}) as ticks:
             while not program.stdout.readline():
-                next(ticks)
+                told.extend(next(ticks))
             if client == "is frozen":
                 program.send_signal(signal.SIGSTOP)
             # Three times what the last chunk and the wait after it can last.
             for _ in range(90):
-                next(ticks)
-            # More than once where the machine kept this loop away for longer than the hold.
-            assert bool(stopped) == stops
+                told.extend(next(ticks))
+            # A chunk that came late had one before.
+            assert told[-1] == ("stop" if stops else part)
+            assert stops or "stop" not in told
     finally:
         program.kill()
         program.communicate()
@@ -2402,6 +2564,133 @@ def beside():
     threading.Thread(target=again_and_again).start()
     return loop
 """
+
+
+@pytest.mark.parametrize("what", ["loop", "run"])
+@pytest.mark.parametrize("begins", ["before", "after"])
+@pytest.mark.parametrize(
+    "waits",
+    ["asyncio.run(sleeps_long())", "waiting.set(); time.sleep(5)", "waits()"],
+    ids=["asyncio.run", "one sleep", "short sleeps"],
+)
+@pytest.mark.parametrize("then", ["returns", "goes on", "starts anew"])
+def test_a_caught_ctrl_c_ends_what_began_before_it_and_nothing_else(
+    program: Callable[..., Program], waits: str, what: str, begins: str, then: str
+) -> None:
+    start = "threading.Thread(target=drives, args=('first',)).start()"
+    begin = {
+        "before": f"{start}; driving.wait()",
+        "after": f"threading.Timer(0.3, lambda: {start}).start()",
+    }[begins]
+    does = {
+        "returns": "pass",
+        "goes on": "over.wait(20); say('main goes on')",
+        "starts anew": "threading.Thread(target=drives, args=('new',)).start(); anew.wait(20)",
+    }[then]
+    run = f"""
+van = rlmesh.numpy.Robot("van", session=sys.argv[1])
+van.add("wheel", WHEEL)
+driving, over, anew = [threading.Event() for _ in range(3)]
+main = threading.main_thread()
+async def sleeps_long(): waiting.set(); await asyncio.sleep(60)
+looks, told = rlmesh._control._Signals._heed_the_note, []
+def look(*args, **how):
+    # `asyncio.run` puts a handler over what notes a Ctrl-C, until the next look.
+    first = driving.is_set() and waiting.is_set() and not told
+    looks(*args, **how)
+    if first: told.append(1); say("here")
+rlmesh._control._Signals._heed_the_note = look
+def goes_on(name, steps=[]):
+    {{"first": driving, "new": anew}}[name].set()
+    if name == "new" and not main.is_alive(): steps.append(1)
+    return len(steps) > 10
+def loop(name):
+    robot = {{"first": van, "new": cart}}[name]
+    with robot.control({{part: lambda: None for part in robots[name]}}) as ticks:
+        for _ in ticks:
+            if goes_on(name): break
+robots = {{"first": ["wheel"], "new": ["left", "right"]}}
+class Steps(rlmesh.RunHooks):
+    def __init__(self, name): self.name = name
+    def on_step(self, event):
+        if goes_on(self.name): raise rlmesh.StopRun
+def run(name):
+    Turn().run(f"{{sys.argv[1]}}/cart", clock=clock, mode="shadow", hooks=Steps(name))
+def drives(name):
+    try: {what}(name); say(name, "went on")
+    except KeyboardInterrupt: say(name, "ended")
+    over.set()
+van.connect(); cart.connect().arm()
+{begin}
+try: {waits}
+except KeyboardInterrupt:
+    say("caught"); {does}
+"""
+    setup = RUNS_AGAIN.replace("LASTS", "60") + SWALLOWS
+    cart = program("pass", setup=setup, run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    said = {"goes on": ["main goes on"], "starts anew": ["new went on"]}.get(then, [])
+    lines = [line for line in cart.lines if line != "here"]
+    assert sorted(lines) == sorted(["caught", "first ended", *said])
+
+
+def test_a_ctrl_c_that_a_run_had_first_wakes_the_main_thread_from_one_long_call(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+class Drives(rlmesh.RunHooks):
+    def on_step(self, event): driving.set()
+def run():
+    try: Turn().run(f"{sys.argv[1]}/cart", clock=clock, mode="shadow", hooks=Drives())
+    except KeyboardInterrupt: say("ended")
+driving = threading.Event()
+cart.connect().arm(); threading.Thread(target=run).start(); driving.wait()
+# So that the system gives it to another thread, as it now and then does anyway.
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT]); say("here")
+try: time.sleep(3600)
+except KeyboardInterrupt: say("caught")
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    assert sorted(cart.lines) == ["caught", "ended", "here"]
+
+
+@pytest.mark.parametrize("what", ["run", "loop"])
+def test_what_begins_after_a_caught_ctrl_c_goes_on_when_the_main_thread_returns(
+    program: Callable[..., Program], what: str
+) -> None:
+    run = f"""
+safe = {{"right": lambda: None, "left": lambda: None}}
+first, second = threading.Event(), threading.Event()
+def ended():
+    with cart.control(safe) as ticks:
+        for _ in ticks: first.set()
+class Outlives(rlmesh.RunHooks):
+    def on_step(self, event):
+        global turns
+        second.set(); threading.main_thread().join(); turns += 1
+        if turns > 5: raise rlmesh.StopRun
+def run():
+    Turn().run(f"{{sys.argv[1]}}/cart", clock=clock, mode="shadow", hooks=Outlives()); say("went on")
+def loop():
+    with cart.control(safe) as ticks:
+        for tick, _ in enumerate(ticks):
+            second.set(); threading.main_thread().join()
+            if tick > 20: break
+    say("went on")
+threading.excepthook = lambda error: None
+cart.connect().arm(); before = threading.Thread(target=ended); before.start(); first.wait()
+try: os.kill(os.getpid(), signal.SIGINT); time.sleep(30)
+except KeyboardInterrupt: say("caught")
+before.join(); threading.Thread(target={what}).start(); second.wait()
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-2:] == ["caught", "went on"], cart.errors
 
 
 @pytest.mark.parametrize("lasts", [0.05, 60], ids=["between two runs", "in a run"])
@@ -2751,7 +3040,8 @@ def test_a_ctrl_c_during_the_stops_hides_no_sigterm_that_kept_a_block_from_start
     assert "interrupted" not in said
     if fails:
         # The program heeds the part that is not safe, and ends by itself.
-        assert any(line.startswith("SystemExit right may still") for line in said)
+        # The block tries it as it begins, before the SIGTERM comes.
+        assert any(line.startswith("KeyboardInterrupt right may") for line in said)
     else:
         assert status == 143, cart.errors
 

@@ -211,6 +211,9 @@ fn run_error(error: RunError<Error>) -> Error {
         RunError::Lost(reason) => Error::Connection(match reason.code {
             ReasonCode::HostLost => "the robot's session ended: its host went away".into(),
             ReasonCode::RobotLost => "the robot was lost: its heartbeats stopped".into(),
+            ReasonCode::HolderLost => "the robot's session dropped this run: nothing was heard \
+                 of it for a while, as when its process or its network stands still. Start it again"
+                .into(),
             _ => format!("the robot's session was lost: {reason}"),
         }),
         RunError::Rebind(why) => Error::Connection(why),

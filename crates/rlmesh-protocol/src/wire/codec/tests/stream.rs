@@ -17,6 +17,7 @@ fn applied_sample() -> Sample {
             chunk_seq: 9,
             action_index: 3,
             reason: ReasonCode::QueueDry,
+            made_safe: None,
         }),
     }
 }
@@ -44,15 +45,21 @@ fn samples_are_plain_protobuf_with_the_payload_neither_copied_on_send_nor_on_rec
         buf.as_ptr_range().contains(&decoded.payload.as_ptr()),
         "the payload slices the received buffer"
     );
-    let absent = Sample {
-        payload: Bytes::new(),
-        applied: Some(Applied::absent(EdgeMode::Safe)),
-        ..sample
-    };
-    assert_eq!(
-        decode_sample(Bytes::from(encode_sample(&absent).to_vec())).expect("decode"),
-        absent
-    );
+    for made_safe in [None, Some(false), Some(true)] {
+        let absent = Sample {
+            payload: Bytes::new(),
+            applied: Some(Applied {
+                made_safe,
+                ..Applied::absent(EdgeMode::Estop)
+            }),
+            ..sample.clone()
+        };
+        let encoded = encode_sample(&absent).to_vec();
+        if made_safe == Some(true) {
+            g.add("sample", &encoded);
+        }
+        assert_eq!(decode_sample(Bytes::from(encoded)).expect("decode"), absent);
+    }
     let mut bad = pb::Sample::decode(&buf[..]).expect("plain");
     bad.applied = Some(pb::Applied {
         mode: 99,

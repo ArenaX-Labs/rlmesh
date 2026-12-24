@@ -66,7 +66,7 @@ impl RunIo for World {
         self.halt.borrow_mut().take()
     }
 
-    fn report_waiting(&self, _reported: &mut Option<String>) {}
+    fn report_waiting(&self, _reported: &mut Option<(Mode, bool)>) {}
 
     fn schedule(&self) -> MutexGuard<'_, StartSchedule> {
         self.schedule.lock().expect("schedule")
