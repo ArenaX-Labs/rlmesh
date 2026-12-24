@@ -586,7 +586,7 @@ def _step_that_the_env_refuses() -> None:
         remote = rlmesh.RemoteEnv(server.address)
         try:
             remote.reset()
-            remote.step(np.zeros(1, np.float32))
+            remote.step([0.0])
         except rlmesh.EnvironmentException:
             pass
         finally:
