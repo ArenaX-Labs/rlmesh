@@ -178,7 +178,7 @@ def raise_after_hook(raised: BaseException) -> None:
         if not over.is_set() or told.is_set():
             return
         told.set()
-        if urgent is not None:
+        if urgent is not None and signal.getsignal(urgent) is tell:
             signal.signal(urgent, before)
         raise raised
 
@@ -186,12 +186,14 @@ def raise_after_hook(raised: BaseException) -> None:
         while in_the_hook():
             time.sleep(0.001)
         over.set()
-        if urgent is None:
-            sys.modules["rlmesh._rlmesh"].ask_thread(main, tell)
-            return
-        signal.pthread_kill(main, urgent)
-        while not told.wait(0.02):
+        for _ in range(50):
+            if urgent is None:
+                break
             signal.pthread_kill(main, urgent)
+            if told.wait(0.02):
+                return
+        # The program may have put a handler of its own in place.
+        sys.modules["rlmesh._rlmesh"].ask_thread(main, tell)
 
     # A signal also ends a call that the main thread waits in. Windows has none to spare.
     urgent = getattr(signal, "SIGURG", None)
