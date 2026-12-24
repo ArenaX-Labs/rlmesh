@@ -451,7 +451,7 @@ class Pressed(str):
 
     __repr__ = staticmethod(
         functools.partial(
-            min, [Two("'pressed'")], key=cast("Any", _thread.interrupt_main)
+            cast("Any", min), [Two("'pressed'")], key=_thread.interrupt_main
         )
     )
 
@@ -480,6 +480,14 @@ def _make_and_stop() -> None:
 
 def _bind_and_close() -> None:
     Model().bind(Spaces()).close()
+
+
+def _reset_with_options() -> None:
+    bound = Model().bind(Spaces())
+    try:
+        bound.reset(options={"level": 1})
+    finally:
+        bound.close()
 
 
 # Python only prints what is raised in a weak reference's callback.
@@ -523,7 +531,7 @@ def lost_lines(use: Callable[[], None]) -> list[str]:
     return lost
 
 
-@pytest.mark.parametrize("use", [_make_and_stop, _bind_and_close])
+@pytest.mark.parametrize("use", [_make_and_stop, _bind_and_close, _reset_with_options])
 def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:
     # In a process of its own, as one that comes in a `finally` leaves its work undone.
     tests = os.path.splitext(os.path.basename(__file__))[0]

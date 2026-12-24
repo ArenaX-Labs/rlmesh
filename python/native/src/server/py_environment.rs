@@ -654,7 +654,7 @@ fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
 
 static RESET_OPTIONS_WARNED: AtomicBool = AtomicBool::new(false);
 
-fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> bool {
+fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> PyResult<bool> {
     let probe = || -> PyResult<bool> {
         let inspect = py.import("inspect")?;
         let var_keyword = inspect.getattr("Parameter")?.getattr("VAR_KEYWORD")?;
@@ -671,7 +671,7 @@ fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> bool {
         }
         Ok(false)
     };
-    probe().unwrap_or(true)
+    Ok(if_there(py, probe())?.unwrap_or(true))
 }
 
 fn set_reset_options(
@@ -680,7 +680,7 @@ fn set_reset_options(
     kwargs: &Bound<'_, PyDict>,
     options: &MetaMap,
 ) -> PyResult<()> {
-    if reset_accepts_options(py, env_ref) {
+    if reset_accepts_options(py, env_ref)? {
         return kwargs.set_item("options", meta_map_to_pydict(py, options)?);
     }
     if !RESET_OPTIONS_WARNED.swap(true, Ordering::Relaxed) {
