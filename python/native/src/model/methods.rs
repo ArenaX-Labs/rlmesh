@@ -187,9 +187,12 @@ impl PyModel {
         let parsed = self.run_options(options)?;
         let on_a_robot = matches!(parsed.options.clock, Some(rlmesh::Clock::Wall(_)));
         let refuse = options.get_item("refuse")?.filter(|_| on_a_robot);
+        // From before the run is set up until it has closed, when nothing else takes a Ctrl-C.
+        let _noted = refuse.as_ref().map(|_| rlmesh::binding::note_for_a_run());
         if let Some(refuse) = &refuse {
             refuse.call1((true,))?;
         }
+        let ended = refuse.clone();
         let refuse = refuse.map(Bound::unbind);
         let cancel = rlmesh::ext::CancelToken::new();
         let signal_cancel = cancel.clone();
@@ -220,9 +223,14 @@ impl PyModel {
             Ok(result) => match signalled.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 // One that came as the run ended.
                 Some(raised) => Err(raised),
-                None => Ok(crate::facade::result_to_py(py, &result)?
-                    .into_any()
-                    .unbind()),
+                None => {
+                    if let Some(refuse) = ended {
+                        refuse.call1((false, rlmesh::binding::run_was_interrupted()))?;
+                    }
+                    Ok(crate::facade::result_to_py(py, &result)?
+                        .into_any()
+                        .unbind())
+                }
             },
             Err(error) => {
                 let raised = signalled.lock().unwrap_or_else(|e| e.into_inner()).take();

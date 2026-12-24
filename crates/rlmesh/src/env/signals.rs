@@ -118,12 +118,13 @@ pub(crate) fn enter_robot(trigger: ShutdownTrigger, given_back: CancellationToke
 }
 
 /// Waits until no run on a robot that something stopped is still giving it back, for `limit` at
-/// most: the end of the process would cut that short. `stops` them all first.
-pub(crate) fn wait_for_the_robots(limit: std::time::Duration, stops: bool) {
+/// most: the end of the process would cut that short. It stops first those that began before a
+/// time as long ago as `stops`.
+pub(crate) fn wait_for_the_robots(limit: std::time::Duration, stops: Option<std::time::Duration>) {
     #[cfg(unix)]
     {
-        if stops {
-            unix::stop_robots();
+        if let Some(ago) = stops {
+            unix::stop_robots(ago);
         }
         let ends = std::time::Instant::now() + limit;
         while unix::gives_back() && std::time::Instant::now() < ends {
@@ -184,6 +185,32 @@ pub(crate) fn take_for_loops(signal: std::ffi::c_int) {
     unix::take_for_loops(signal);
     #[cfg(not(unix))]
     let _ = signal;
+}
+
+/// Notes every SIGINT from now on that a handler of the program's language gets, and leaves it to
+/// that handler. Says how long ago the last one came since this was asked before. For the loops of
+/// other threads: that handler may run late, or tell nobody.
+pub(crate) fn note_interrupts() -> Option<std::time::Duration> {
+    #[cfg(unix)]
+    return unix::note_interrupts();
+    #[cfg(not(unix))]
+    None
+}
+
+/// While one lives, SIGINT is noted without a loop too: for a run on a robot in another thread.
+pub struct Noted(());
+
+pub(crate) fn note_for_a_run() -> Noted {
+    #[cfg(unix)]
+    unix::note_for_a_run(true);
+    Noted(())
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unix::note_for_a_run(false);
+    }
 }
 
 /// Has the next signal that the loops hold end the process by its default action: their parts are
@@ -262,6 +289,7 @@ mod unix {
     struct Server {
         stop: Stop,
         interrupted: Arc<AtomicBool>,
+        began: std::time::Instant,
         takes: [bool; 3],
         /// Those it heard of and did not deal with, for when it ends.
         owes: [bool; 3],
@@ -348,6 +376,12 @@ mod unix {
             previous.is_some()
         }
 
+        /// Whether the signal came, and nothing has looked yet.
+        fn waits(&self) -> bool {
+            let now = self.seen.load(Ordering::SeqCst);
+            now < AT_REST && now != self.acted
+        }
+
         /// Whether the signal came since the last look.
         fn arrived(&mut self) -> bool {
             let now = self.seen.load(Ordering::SeqCst);
@@ -390,6 +424,10 @@ mod unix {
         term: Taken,
         hup: Taken,
         held: bool,
+        /// How many [`Noted`](super::Noted) live.
+        runs: usize,
+        /// What [`note`] is over: see [`note_interrupts`].
+        noted_over: Option<libc::sigaction>,
         /// Whether SIGINT is the loops' too: see [`take_for_loops`].
         held_int: bool,
         stop_watcher: Option<Arc<AtomicBool>>,
@@ -415,6 +453,8 @@ mod unix {
                 term: taken(libc::SIGTERM, &TERMINATIONS, &LEFT_TERM, &UNDER_TERM),
                 hup: taken(libc::SIGHUP, &HANGUPS, &LEFT_HUP, &UNDER_HUP),
                 held: false,
+                runs: 0,
+                noted_over: None,
                 held_int: false,
                 stop_watcher: None,
             }
@@ -463,13 +503,24 @@ mod unix {
             // Not dropped: a thread that is not here may hold a lock in them.
             std::mem::forget(std::mem::take(&mut self.servers));
             std::mem::forget(self.stop_watcher.take());
-            (self.held, self.held_int) = (false, false);
+            self.note_no_more();
+            (self.held, self.held_int, self.runs) = (false, false, 0);
             HELD.store(false, Ordering::SeqCst);
             ENDS.store(false, Ordering::SeqCst);
             self.each().map(|taken| {
                 (taken.acted, taken.owed) = (taken.at_fork, false);
                 taken.give_back()
             })
+        }
+
+        fn note_no_more(&mut self) {
+            let Some(over) = self.noted_over.take() else {
+                return;
+            };
+            match &mut self.int.saved {
+                Some(saved) if saved.sa_sigaction == noting() => *saved = over,
+                _ => _ = replace(libc::SIGINT, &over, |current| current == noting()),
+            }
         }
 
         fn each(&mut self) -> [&mut Taken; 3] {
@@ -705,6 +756,7 @@ mod unix {
         let mut server = Server {
             stop,
             interrupted,
+            began: std::time::Instant::now(),
             takes: [sigint, sigterm, sighup],
             owes: [false; 3],
         };
@@ -723,6 +775,10 @@ mod unix {
         let Some(mut ended) = registry.servers.remove(&id) else {
             return;
         };
+        if matches!(ended.stop, Stop::Robot(..)) && registry.int.waits() {
+            // It goes on to the program below, and the run says so too.
+            ended.interrupted.store(true, Ordering::SeqCst);
+        }
         if told && matches!(ended.stop, Stop::Serve(_)) {
             ended.owes[INT] = false;
         }
@@ -748,10 +804,10 @@ mod unix {
         pass_on(late);
     }
 
-    pub(super) fn stop_robots() {
+    pub(super) fn stop_robots(ago: Duration) {
         let state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         for server in state.iter().flat_map(|registry| registry.servers.values()) {
-            if matches!(server.stop, Stop::Robot(..)) {
+            if matches!(server.stop, Stop::Robot(..)) && server.began.elapsed() >= ago {
                 server.stop.fire("the program ends");
             }
         }
@@ -773,6 +829,9 @@ mod unix {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         mind_forks();
         let registry = state.get_or_insert_with(Registry::default);
+        if registry.runs == 0 {
+            registry.note_no_more();
+        }
         // One that came just before is still the serves'.
         registry.act();
         let late = [
@@ -817,11 +876,71 @@ mod unix {
         let Some(registry) = state.as_mut().filter(|registry| registry.held) else {
             return;
         };
+        if signal == libc::SIGINT {
+            registry.note_no_more();
+        }
         match signal {
             libc::SIGINT => registry.held_int = registry.int.take(true),
             libc::SIGTERM => _ = registry.term.take(true),
             libc::SIGHUP => _ = registry.hup.take(true),
             _ => {}
+        }
+    }
+
+    /// When the last SIGINT came that [`note`] saw and nobody has asked for, or 0.
+    static NOTED_AT: AtomicI64 = AtomicI64::new(0);
+    static NOTED_OVER: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
+
+    extern "C" fn note(signal: libc::c_int) {
+        NOTED_AT.store(now_ns(), Ordering::SeqCst);
+        let handler = NOTED_OVER.load(Ordering::SeqCst);
+        if ![libc::SIG_DFL, libc::SIG_IGN].contains(&handler) {
+            // SAFETY: the address of a handler that takes the signal alone, as it was installed.
+            let call: extern "C" fn(libc::c_int) = unsafe { std::mem::transmute(handler) };
+            call(signal);
+        }
+    }
+
+    fn noting() -> libc::sighandler_t {
+        note as extern "C" fn(libc::c_int) as usize
+    }
+
+    pub(super) fn note_for_a_run(begins: bool) {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        mind_forks();
+        let registry = state.get_or_insert_with(Registry::default);
+        if begins {
+            registry.runs += 1;
+            return;
+        }
+        // In a forked child it is none already.
+        registry.runs = registry.runs.saturating_sub(1);
+        if registry.runs == 0 && !registry.held {
+            registry.note_no_more();
+        }
+    }
+
+    pub(super) fn note_interrupts() -> Option<Duration> {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        let registry = state
+            .as_mut()
+            .filter(|registry| registry.held || registry.runs > 0)?;
+        let there = sigaction(libc::SIGINT, std::ptr::null());
+        let handler = there.sa_sigaction;
+        let others = [libc::SIG_DFL, libc::SIG_IGN, noting(), ours()];
+        if !others.contains(&handler) && there.sa_flags & libc::SA_SIGINFO == 0 {
+            // First, for the signal may come at once.
+            NOTED_OVER.store(handler, Ordering::SeqCst);
+            let mut over = there;
+            over.sa_sigaction = noting();
+            // The program's language puts its own back over this one with each new handler.
+            if let Some(there) = replace(libc::SIGINT, &over, |current| current == handler) {
+                registry.noted_over = Some(there);
+            }
+        }
+        match NOTED_AT.swap(0, Ordering::SeqCst) {
+            0 => None,
+            at => Some(Duration::from_nanos((now_ns() - at).max(0).unsigned_abs())),
         }
     }
 

@@ -31,6 +31,7 @@ async fn a_signal_received_before_the_watcher_starts_is_delivered() {
         Server {
             stop: Stop::Serve(trigger.clone()),
             interrupted: Arc::default(),
+            began: std::time::Instant::now(),
             takes: [false, true, false],
             owes: [false; 3],
         },
@@ -676,7 +677,8 @@ fn the_end_of_the_process_waits_for_a_robot_that_is_being_given_back() {
     );
     let run = super::super::enter_robot(trigger.clone(), back.clone());
     let wait = |stops| super::super::wait_for_the_robots(Duration::from_secs(60), stops);
-    wait(false);
+    wait(None);
+    super::super::wait_for_the_robots(Duration::ZERO, Some(Duration::from_secs(3600)));
     assert!(trigger.reason().is_none());
     let begun = std::sync::Barrier::new(2);
     std::thread::scope(|threads| {
@@ -685,8 +687,61 @@ fn the_end_of_the_process_waits_for_a_robot_that_is_being_given_back() {
             back.cancel();
         });
         begun.wait();
-        wait(true);
+        wait(Some(Duration::ZERO));
         assert!(back.is_cancelled() && trigger.reason().is_some());
     });
     drop(run);
+}
+
+#[test]
+fn an_interrupt_is_noted_for_a_run_in_another_thread_and_the_programs_handler_comes_back() {
+    install_programs();
+    without_a_watcher();
+    let robot =
+        || super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new(), Default::default());
+    let noted = super::super::note_for_a_run();
+    assert!(note_interrupts().is_none());
+    raise(libc::SIGINT);
+    assert!(note_interrupts().is_some());
+    assert_eq!(PROGRAMS.swap(0, Ordering::SeqCst), 1);
+    let run = robot();
+    raise(libc::SIGINT);
+    assert!(run.end(false), "nothing had looked yet as it ended");
+    assert_eq!(PROGRAMS.swap(0, Ordering::SeqCst), 1);
+    assert!(!robot().end(false));
+    assert_eq!(current(), noting(), "it closes, or is set up");
+    assert!(note_interrupts().is_some());
+    hold(true);
+    hold(false);
+    assert_eq!(current(), noting(), "a loop beside it is over");
+    let main_threads = robot();
+    drop(noted);
+    drop(main_threads);
+    assert_eq!(current(), programs());
+    assert!(note_interrupts().is_none());
+    sigaction(libc::SIGINT, &action(libc::SIG_DFL));
+}
+
+#[test]
+fn an_interrupt_is_noted_for_the_loops_and_left_to_the_programs_handler() {
+    install_programs();
+    without_a_watcher();
+    assert!(note_interrupts().is_none());
+    assert_eq!(current(), programs(), "no loop drives");
+    hold(true);
+    for came in 1..3 {
+        assert!(note_interrupts().is_none());
+        assert_eq!(current(), noting());
+        raise(libc::SIGINT);
+        assert_eq!(PROGRAMS.load(Ordering::SeqCst), came);
+        assert!(note_interrupts().is_some());
+        // As Python does with each new handler.
+        install_programs();
+        raise(libc::SIGINT);
+        assert_eq!(PROGRAMS.swap(came, Ordering::SeqCst), came + 1);
+    }
+    assert!(note_interrupts().is_none());
+    hold(false);
+    assert_eq!(current(), programs());
+    sigaction(libc::SIGINT, &action(libc::SIG_DFL));
 }

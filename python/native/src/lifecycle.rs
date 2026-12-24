@@ -258,13 +258,22 @@ pub fn end_at_next_signal() {
 }
 
 /// Wait until every run on a robot that a signal stopped has given it back, `limit_s` at most.
-/// `stops` every such run first.
+/// Stop first every such run that began before a time `stops` seconds ago.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
-#[pyo3(signature = (limit_s, stops))]
-pub fn wait_for_the_robots(py: Python<'_>, limit_s: f64, stops: bool) {
+#[pyo3(signature = (limit_s, stops=None))]
+pub fn wait_for_the_robots(py: Python<'_>, limit_s: f64, stops: Option<f64>) {
     let limit = std::time::Duration::from_secs_f64(limit_s);
+    let stops = stops.map(std::time::Duration::from_secs_f64);
     py.detach(|| rlmesh::binding::wait_for_the_robots(limit, stops));
+}
+
+/// Note every SIGINT while the signals are held, beside the handler that gets it. The seconds since
+/// the last one, if one came since the last call.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn note_interrupts() -> Option<f64> {
+    rlmesh::binding::note_interrupts().map(|ago| ago.as_secs_f64())
 }
 
 /// Give `signum` its default action, whatever handles it. Python still runs its handler for one

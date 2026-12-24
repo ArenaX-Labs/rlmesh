@@ -26,6 +26,7 @@ from ._rlmesh import (
     end_at_next_signal,
     end_by_signal,
     hold_signals,
+    note_interrupts,
     raise_at_poll,
     stop_serves,
     take_signal,
@@ -113,6 +114,16 @@ def _text(error: Exception) -> str:
         return type(error).__name__
 
 
+def _is_pythons(handler: object) -> bool:
+    """Whether that handler of SIGINT is none that the program chose: Python's, asyncio's or ours."""
+    handler = getattr(handler, "func", handler)  # asyncio's is a `partial`.
+    module = getattr(handler, "__module__", None)
+    return handler is signal.default_int_handler or module in (
+        "asyncio.runners",
+        "rlmesh._server",
+    )
+
+
 _ENDING = [getattr(signal, n) for n in ("SIGTERM", "SIGHUP") if hasattr(signal, n)]
 _SIGNALS = [signal.SIGINT, *_ENDING]
 
@@ -147,6 +158,10 @@ class _Signals:
         self._raised: BaseException | None = None
         #: The last uncaught error before a Ctrl-C that Python's own handler took.
         self.error_before: tuple[BaseException | None] | None = None
+        #: When the last of them came, and when a guard last acted on one.
+        self._ctrl_c_at = self._guard_acted = 0.0
+        #: Held from taking the note of one until `_ctrl_c_at` tells of it.
+        self._noting = threading.RLock()
         #: What an `UnsafeError` came out in place of: the next block raises it.
         self.unheeded: BaseException | None = None
         #: One that came to the main thread for the loops of other threads: a guard acts on it.
@@ -172,10 +187,11 @@ class _Signals:
             if not self._noted:
                 self._noted = True
                 _log.warning(
-                    "robot.control() runs outside the main thread: SIGTERM and SIGHUP "
-                    "still stop its parts, but Ctrl-C reaches only the main thread, and "
-                    "one that the program catches there does not end this loop"
+                    "robot.control() runs outside the main thread: Ctrl-C, SIGTERM and "
+                    "SIGHUP end this loop too, unless the program has a handler of its own"
                 )
+            # The main thread may wait in one call for long, and `_install` with it.
+            self._heed_the_note()
             ident = threading.main_thread().ident
             if ident is not None and threading.main_thread().is_alive():
                 ask_thread(ident, partial(self._asked, self._install))
@@ -189,12 +205,14 @@ class _Signals:
         """
         main = threading.main_thread()
         if threading.current_thread() is main:
+            self.error_before = None
             # An `unheeded` one still ends it.
             if self.told.is_set() and not self._loops and self.unheeded is None:
                 self.status = None
             return
         status = self.status
-        if status is None and not main.is_alive() and _was_interrupted():
+        ctrl_c = self.error_before is not None or _was_interrupted()
+        if status is None and not main.is_alive() and ctrl_c:
             status = 128 + signal.SIGINT
         if status is None:
             return
@@ -203,16 +221,29 @@ class _Signals:
             _log.warning("%s: %s is ending the program", what, name)
         raise SystemExit(status)
 
-    def look_before_a_run(self, starts: bool) -> None:
-        """For a run on a robot: as it ``starts``, and again and again while it goes on."""
+    def look_of_a_run(self) -> Callable[..., None]:
+        """What a run on a robot calls as it ``starts``, while it goes on, and once it has ended.
+
+        It raises when the run is to end. A signal that comes before the run is
+        set up finds nothing yet that it could stop.
+        """
         main = threading.current_thread() is threading.main_thread()
-        if starts:
-            with self._lock:
-                self._refuse("no run on a robot starts")
-            if main:
-                self.heed()
-        elif not main:
-            self._refuse(None)
+        began = time.monotonic()
+
+        def look(starts: bool, interrupted: bool = False) -> None:
+            if not main:
+                self._heed_the_note(for_a_run=True)
+            if starts:
+                with self._lock:
+                    self._refuse("no run on a robot starts")
+                if main:
+                    self.heed()
+            elif not main:
+                self._refuse(None)
+                if interrupted or self.came_since(began):
+                    raise KeyboardInterrupt
+
+        return look
 
     def _install(self, *, over_any: bool = False) -> None:
         """Put this module's handler over the program's, in the main thread.
@@ -228,7 +259,7 @@ class _Signals:
             over = (
                 callable(handler)
                 if self._open or over_any
-                else handler is signal.default_int_handler
+                else signum == signal.SIGINT and _is_pythons(handler)
             )
             if handler == self._on_signal:
                 if self._open:  # A guard may have put the native one over it.
@@ -469,10 +500,11 @@ class _Signals:
             if not callable(handler):
                 self._end_loops(signum)
                 self.told.set()
-            if handler is signal.default_int_handler:
-                self.error_before = (getattr(sys, "last_value", None),)
-                for control in self._loops:
-                    control._interrupted = True  # pyright: ignore[reportPrivateUsage]
+            if signum == signal.SIGINT and _is_pythons(handler):
+                ago = self._noted_ago()
+                # Else a guard may have been first, and acted on this one.
+                if ago is not None or time.monotonic() > self._guard_acted + _LIMIT_S:
+                    self.ctrl_c(ago or 0.0)
             # A serve in another thread left these to this module. Any other stops it by ending
             # the program, unless the program handles it.
             if signum in (signal.SIGINT, signal.SIGTERM) or not callable(handler):
@@ -491,6 +523,67 @@ class _Signals:
                 self._running[signum] = outer
             handlers.append(handler)
 
+    def ctrl_c(self, ago: float = 0.0) -> None:
+        """End the loops and the runs on a robot in other threads that began before it came.
+
+        For a Ctrl-C that the program has no handler for: whatever becomes of
+        the `KeyboardInterrupt` in the main thread, the robot stops, its parts
+        safe.
+        """
+        at = time.monotonic() - ago
+        self.error_before = (getattr(sys, "last_value", None),)
+        self._ctrl_c_at = max(self._ctrl_c_at, at)
+        for control in list(self._loops):
+            if control not in self._open and control._since < at:  # pyright: ignore[reportPrivateUsage]
+                control._interrupted = True  # pyright: ignore[reportPrivateUsage]
+                control._leave()  # pyright: ignore[reportPrivateUsage]
+        wait_for_the_robots(0.0, ago)
+
+    def came_since(self, began: float) -> bool:
+        """Whether such a Ctrl-C came after that time."""
+        with self._noting:
+            return self._ctrl_c_at > began
+
+    def _noted_ago(self) -> float | None:
+        with self._noting:
+            ago = note_interrupts()
+            if ago is not None:
+                self._ctrl_c_at = max(self._ctrl_c_at, time.monotonic() - ago)
+            return ago
+
+    def goes_over(self, handler: Callable[[int, FrameType | None], None]) -> Any:
+        """Put a serve's handler of SIGINT on, under this module's where a loop drives."""
+        before = signal.signal(signal.SIGINT, handler)
+        self._install()
+        return before
+
+    def comes_first(
+        self,
+        handler: Callable[[int, FrameType | None], None],
+        signum: int,
+        frame: FrameType | None,
+    ) -> bool:
+        """What that handler asks as it begins: whether this module has acted, and called it.
+
+        A loop may have begun since, and this module's is not over it yet. No
+        signal may cut the stops, nor wait for them in the middle of them.
+        """
+        if signal.getsignal(signum) != handler:
+            return False
+        self._install()
+        if signal.getsignal(signum) == handler:
+            self.ctrl_c()
+            return False
+        self._on_signal(signum, frame)
+        return True
+
+    def goes_off(self, handler: object, before: Any) -> None:
+        known = self._handlers.get(signal.SIGINT, [])
+        if handler in known:
+            known.remove(handler)
+        signal.signal(signal.SIGINT, before)
+        self._install()
+
     def _end_loops(self, signum: int) -> None:
         """End the loops outside the main thread, their parts safe, for the program's end."""
         self.told.clear()
@@ -505,10 +598,27 @@ class _Signals:
         if unheeded is not None:
             raise unheeded
 
+    def _heed_the_note(self, *, for_a_run: bool = False) -> None:
+        """Have every Ctrl-C noted, and act on one that the main thread may never tell of."""
+        others = for_a_run or any(control not in self._open for control in self._loops)
+        if not (others and threading.main_thread().is_alive()):
+            return
+        handler = signal.getsignal(signal.SIGINT)
+        if handler == self._on_signal:
+            known = (self._handlers[signal.SIGINT] or [None])[-1]
+            # While it runs, `_forward` has it off the list.
+            handler = self._running.get(signal.SIGINT, known)
+        if not _is_pythons(handler):
+            note_interrupts()
+        elif (ago := self._noted_ago()) is not None:
+            self._guard_acted = time.monotonic()
+            self.ctrl_c(ago)
+
     def look(self) -> None:
         """End the program for a signal nothing else handles, from a guard's thread."""
         main = threading.main_thread()
         interrupt = signal.getsignal(signal.SIGINT)
+        self._heed_the_note()
         ours = interrupt in (signal.default_int_handler, self._on_signal)
         if ours and not main.is_alive():
             take_signal(signal.SIGINT)
@@ -672,6 +782,7 @@ class Control:
         self._told = 0
         self._still = _unsafe.setdefault(robot.name, _Unsafe())
         self._stopped = self._idle = False
+        self._period = 0.0
         #: Whether a Ctrl-C came meanwhile that the program has no handler for.
         self._interrupted = False
         #: Whether what stood on a command from before is safe, or failed to be.
@@ -679,6 +790,7 @@ class Control:
         #: Set once the loop has left the block.
         self._out = threading.Event()
         self._thread = threading.current_thread()
+        self._since = time.monotonic()
         self._over = threading.Event()
         try:
             _signals.take(self)
@@ -759,14 +871,20 @@ class Control:
 
     def _stop_standing(self) -> None:
         assert self._over is not None
+        other = self._robot._control  # pyright: ignore[reportPrivateUsage]
+        if other is not None and other is not self and not other._ended():
+            self._stopped = True  # What stands is that block's.
+        else:
+            self._robot._control = self  # pyright: ignore[reportPrivateUsage]
         with self._turn:
             if not self._stopped:
-                self._over.set()
                 if not self._began:
                     standing = {*self._native.owed(), *self._still.errors}
                     self._make_safe(standing - self._unsafe.keys())
                 self._native.reports_safe(False)
                 self._stopped = True
+            # Last: until then no other block of this robot begins, whose parts this would stop.
+            self._over.set()
 
     def __iter__(self) -> Self:
         return self
@@ -811,6 +929,10 @@ class Control:
         if not main:
             _signals.look()
         out = self._give_back(came)
+        # One that came during the stops: no tick follows that would tell of it.
+        late = not main and _signals.came_since(self._since)
+        if late and not isinstance(out, (KeyboardInterrupt, SystemExit)):
+            out = self._interrupt()
         if len(self._unsafe) > self._told:
             self._raise_unsafe(out or next(iter(self._unsafe.values())))
         if out is not exc and out is not None:
@@ -871,12 +993,14 @@ class Control:
     def _exit(self) -> None:
         """End the loop's own thread too, when a signal ended the loop."""
         status = _signals.status
-        if self in _signals._open or status is None:  # pyright: ignore[reportPrivateUsage]
+        if self in _signals._open or (status is None and not self._interrupted):  # pyright: ignore[reportPrivateUsage]
             return
         # Again, if the guard was first: this loop may have commanded a part since.
         self._finish()
         self._out.set()
         self._idle = True
+        if status is None:
+            raise self._interrupt()
         # The main thread may wait for this one, and would go on.
         _signals.told.wait(_LIMIT_S)
         raise SystemExit(status)
@@ -887,6 +1011,13 @@ class Control:
             self._out.is_set()
             or self._thread is threading.current_thread()
             or self._thread not in threading.enumerate()
+        )
+
+    def _interrupt(self) -> KeyboardInterrupt:
+        return KeyboardInterrupt(
+            f"Ctrl-C ended the control loop of {self._robot.name}, and its parts are safe. "
+            "Enter robot.control() again to go on. A SIGINT handler of the program's own "
+            "keeps the loop running."
         )
 
     def _ended(self) -> bool:
@@ -1039,6 +1170,7 @@ class Control:
             and self._thread in threading.enumerate()
             and (
                 _signals.status is not None
+                or self._interrupted
                 or not (main.is_alive() and self._thread.is_alive())
             )
             and (self._out.is_set() or time.monotonic() < began + _CLOSE_S)
@@ -1128,7 +1260,7 @@ class Control:
 def _give_the_robots_back() -> None:  # pyright: ignore[reportUnusedFunction]
     """End the runs in daemon threads, which Python does not wait for, when a signal ends the program."""
     ends = _signals.status is not None or _was_interrupted()
-    wait_for_the_robots(2.0, ends)
+    wait_for_the_robots(2.0, 0.0 if ends else None)
 
 
 def _what_ends(first: BaseException | None, later: BaseException) -> BaseException:

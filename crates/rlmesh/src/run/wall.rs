@@ -378,7 +378,8 @@ impl Drop for Signals {
     fn drop(&mut self) {
         self.wait_for_the_release();
         if let Some(scope) = self.scope.take() {
-            scope.end(self.told && !std::thread::panicking());
+            let interrupted = scope.end(self.told && !std::thread::panicking());
+            INTERRUPTED.set(interrupted);
         }
     }
 }
@@ -390,9 +391,18 @@ async fn close(controller: Arc<Controller>, mut placed: Placed) {
     let _ = placed.close().await;
 }
 
+thread_local! {
+    static INTERRUPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn run_was_interrupted() -> bool {
+    INTERRUPTED.get()
+}
+
 type Ended = (RunResult, Result<()>, Option<Signals>);
 
 pub(crate) fn run(call: WallCall<'_, '_>, address: &str) -> Ended {
+    INTERRUPTED.set(false);
     let name = format!("model-{}", crate::lockstep::session::uuid_suffix());
     let reached = match wait(
         &call.cancelled,

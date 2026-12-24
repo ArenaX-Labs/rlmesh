@@ -355,12 +355,18 @@ class Robot(Generic[ArrayT]):
         the parts if the loop was there before the server, and else it ends the
         program with a motor on its last command.
 
-        **Run the loop in the main thread if you can.** In another one, Ctrl-C
-        only raises ``KeyboardInterrupt`` in the main thread. If that ends the
-        main thread, it ends the loop too; if you catch it, the loop drives on
-        until you end it. If the main thread waits in
-        one long call such as ``time.sleep``, or in ``asyncio.run``, when a
-        SIGTERM comes, it ends as for Ctrl-C.
+        **Run the loop in the main thread if you can.** In another one, a
+        Ctrl-C ends the loop at once, its parts safe, and the loop raises a
+        ``KeyboardInterrupt`` that says so. It does that also when something in
+        the main thread catches the one there. Enter ``control()`` again to go
+        on, as long as the main thread runs. A thread that opens one block
+        after the other by itself, and catches that error, goes on so too.
+        To drive through a Ctrl-C, install a SIGINT handler of your own.
+        For up to 0.1 s after you change it while a loop runs, a Ctrl-C may
+        still miss the loop or end it by the old handler.
+        A run of a model on a robot ends in the same way. If the main thread
+        waits in one long call such as ``time.sleep``, or in ``asyncio.run``,
+        when a SIGTERM comes, it ends as for Ctrl-C.
 
         Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``, a
         crash in native code or a power loss, while the process is frozen, or
