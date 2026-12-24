@@ -1267,7 +1267,7 @@ class ModelBase(Generic[ObsT, ActT]):
                     mode=mode,
                     priority=priority,
                     resume=resume,
-                    refuse=_signals.look_before_a_run,
+                    refuse=_signals.look_of_a_run(),
                 ),
             )
             failed = False

@@ -1496,8 +1496,9 @@ again_too = threading.Thread(target=loop); again_too.start(); again_too.join()
     assert "left turn" in then and then[-2:] == STOPPED, then[-6:]
 
 
+@pytest.mark.parametrize("set_up", [True, False], ids=["", "as it is set up"])
 def test_a_ctrl_c_that_the_main_thread_swallows_ends_a_run_on_a_robot_too(
-    program: Callable[..., Program],
+    program: Callable[..., Program], set_up: bool
 ) -> None:
     setup = RUNS_AGAIN.replace("LASTS", "60").replace("while True:", "if True:")
     run = """
@@ -1509,10 +1510,20 @@ def drives():
         for commands in ticks: play(commands, {"left": l, "right": r})
 threading.Thread(target=drives).start()
 while turns < 10: time.sleep(0.001)
-running = threading.Thread(target=again_and_again); running.start(); say("here")
+import rlmesh._control
+driving = threading.Event()
+if not SET_UP:
+    # The run is not known to anything yet that could stop it.
+    rlmesh._control.wait_for_the_robots = lambda *_: None
+    rlmesh._control.stop_serves = lambda *_: None
+def begins(self, observation, horizon):
+    driving.set(); return np.ones((10, 1), np.float32)
+Turn.predict_chunk = begins
+running = threading.Thread(target=again_and_again); running.start(); driving.wait(); say("here")
 with Swallows(): waits()
 running.join()
 """
+    run = run.replace("SET_UP", str(set_up))
     cart = program("pass", setup=setup + SWALLOWS, run=run)
     cart.until("here")
     cart.process.send_signal(INT)

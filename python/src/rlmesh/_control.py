@@ -158,6 +158,8 @@ class _Signals:
         self._raised: BaseException | None = None
         #: The last uncaught error before a Ctrl-C that Python's own handler took.
         self.error_before: tuple[BaseException | None] | None = None
+        #: How many of them there were.
+        self._ctrl_cs = 0
         #: What an `UnsafeError` came out in place of: the next block raises it.
         self.unheeded: BaseException | None = None
         #: One that came to the main thread for the loops of other threads: a guard acts on it.
@@ -215,16 +217,27 @@ class _Signals:
             _log.warning("%s: %s is ending the program", what, name)
         raise SystemExit(status)
 
-    def look_before_a_run(self, starts: bool) -> None:
-        """For a run on a robot: as it ``starts``, and again and again while it goes on."""
+    def look_of_a_run(self) -> Callable[[bool], None]:
+        """What a run on a robot calls as it ``starts``, and again and again while it goes on.
+
+        It raises when the run is to end. A signal that comes before the run is
+        set up finds nothing yet that it could stop.
+        """
         main = threading.current_thread() is threading.main_thread()
-        if starts:
-            with self._lock:
-                self._refuse("no run on a robot starts")
-            if main:
-                self.heed()
-        elif not main:
-            self._refuse(None)
+        began = self._ctrl_cs
+
+        def look(starts: bool) -> None:
+            if starts:
+                with self._lock:
+                    self._refuse("no run on a robot starts")
+                if main:
+                    self.heed()
+            elif not main:
+                self._refuse(None)
+                if self._ctrl_cs != began:
+                    raise KeyboardInterrupt
+
+        return look
 
     def _install(self, *, over_any: bool = False) -> None:
         """Put this module's handler over the program's, in the main thread.
@@ -508,6 +521,7 @@ class _Signals:
         the `KeyboardInterrupt` in the main thread, the robot stops.
         """
         self.error_before = (getattr(sys, "last_value", None),)
+        self._ctrl_cs += 1
         for control in list(self._loops):
             if control not in self._open:
                 control._interrupted = True  # pyright: ignore[reportPrivateUsage]
