@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import _thread
+import functools
 import os
 import signal
 import subprocess
 import sys
 import threading
 from collections.abc import Callable
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import gymnasium as gym
 import numpy as np
@@ -438,6 +440,28 @@ def test_an_exit_in_a_users_code_ends_the_program_with_its_code(
         [sys.executable, "-c", PROGRAM, how], capture_output=True, text=True, timeout=60
     )
     assert (ended.returncode, ended.stdout) == (5, ""), ended.stderr
+
+
+class Two(str):
+    __index__ = staticmethod(functools.partial(int, 2))
+
+
+class Pressed(str):
+    """Its ``repr`` presses Ctrl-C and runs no line of Python, so that nobody has looked for one yet."""
+
+    __repr__ = staticmethod(
+        functools.partial(
+            min, [Two("'pressed'")], key=cast("Any", _thread.interrupt_main)
+        )
+    )
+
+
+def test_a_ctrl_c_while_metadata_is_read_comes_out() -> None:
+    class Described(Env):
+        metadata: ClassVar[dict[str, Any]] = {Pressed("level"): 1}
+
+    with pytest.raises(KeyboardInterrupt):
+        rlmesh.EnvServer(Described(), ":0")
 
 
 class Spaces(Env):

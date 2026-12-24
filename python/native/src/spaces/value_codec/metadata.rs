@@ -33,7 +33,8 @@ pub(crate) fn py_any_to_meta_map(value: &Bound<'_, PyAny>) -> PyResult<MetaMap> 
 fn fields(dict: &Bound<'_, PyDict>, path: &str) -> PyResult<MetaMap> {
     let mut fields = BTreeMap::new();
     for (key, item) in dict.iter() {
-        let path = format!("{path}[{}]", key.repr()?);
+        // Not the object itself: PyO3 asks Python for its text, and drops a Ctrl-C that comes then.
+        let path = format!("{path}[{}]", key.repr()?.to_string_lossy());
         fields.insert(
             key.extract::<String>()?,
             py_any_to_meta_value(&item, &path)?,
