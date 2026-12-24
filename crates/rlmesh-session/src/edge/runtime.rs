@@ -318,6 +318,23 @@ impl Edge {
         }
     }
 
+    pub(super) fn take_back(&self) {
+        self.shared.core().take_back();
+    }
+
+    pub(super) fn counts(&self) -> bool {
+        let shared = &self.shared;
+        shared.slept(suspended_ns());
+        let now_ns = match shared.view.with(|v| v.map(|v| v.clock_mode)) {
+            Some(ClockMode::Wall) => shared.clock.now_ns(),
+            _ => shared.tick_ns.load(Ordering::Relaxed),
+        };
+        let observed = shared.view.observed_local_ns();
+        shared
+            .view
+            .with(|view| shared.core().counts(now_ns, view, observed))
+    }
+
     pub(super) fn see_stop(&self) {
         let shared = &self.shared;
         let stopped = shared

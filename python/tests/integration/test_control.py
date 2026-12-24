@@ -12,12 +12,13 @@ import textwrap
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import rlmesh
 import rlmesh.numpy
 from live_support import wait_until
+from rlmesh import _control
 from rlmesh.adapters import ACTION_JOINT_POS, ACTION_JOINT_VEL, Actuator
 from robots import connect, driving
 
@@ -2315,6 +2316,211 @@ def test_a_part_that_loses_its_group_to_another_stops_first(
                 if "pose" in told:
                     break
     assert list(dict.fromkeys(told)) == ["speed", "speed stop", "pose", "pose stop"]
+
+
+class Answers:
+    """A robot's native side that calls ``then`` once ``path`` has answered with a command."""
+
+    def __init__(self, native: Any, path: str, then: Callable[[], None]) -> None:
+        self._native, self._path, self._then = native, path, then
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._native, name)
+
+    def due(self, path: str) -> Any:
+        due = self._native.due(path)
+        if path == self._path and due is not None and due.fields:
+            self._then()
+        return due
+
+
+@pytest.mark.parametrize("stop", ["disarm", "estop"])
+@pytest.mark.parametrize(
+    "moment", ["left has answered", "mid has answered", "left is written"]
+)
+def test_no_command_comes_after_a_stop_in_the_middle_of_a_tick(
+    host: rlmesh.Host, stop: str, moment: str
+) -> None:
+    parts = ("left", "mid", "right")
+    robot, _ = connect("cart", dict.fromkeys(parts, WHEEL), session=host)
+    told: list[str] = []
+    stopped: list[int] = []
+
+    def comes() -> None:
+        if not stopped and {*parts} <= {*told}:
+            getattr(robot, stop)()
+            stopped.append(len(told))
+
+    path, _, what = moment.partition(" ")
+    if what == "has answered":
+        robot._native = cast("Any", Answers(robot._native, path, comes))  # pyright: ignore[reportPrivateUsage]
+    with robot, contextlib.ExitStack() as drivers:
+        robot.arm()
+        drivers.enter_context(driving(robot.address, [3.0] * 3, *map(axle, parts)))
+        safe = {p: lambda p=p: told.append(f"{p} stop") for p in parts}
+        with robot.control(safe) as ticks:
+            for commands in ticks:
+                for p in parts:
+                    if p in commands:
+                        told.append(p)
+                        if moment == f"{p} is written":
+                            comes()
+                if stopped:
+                    break
+            assert told[stopped[0] :] == [f"{p} stop" for p in parts]
+        robot.clear_estop()
+        robot.disarm()
+        robot.arm()  # The run ends at its next step.
+
+
+def test_a_target_that_a_disarm_kept_back_is_not_the_one_that_is_held(
+    host: rlmesh.Host,
+) -> None:
+    held = {**WHEEL, "command": "position"}
+    robot, _ = connect("cart", {"left": held, "right": held}, session=host)
+    told: list[float] = []
+    disarmed: list[int] = []
+    with robot, contextlib.ExitStack() as drivers:
+        robot.arm()
+        axles = axle("left", ACTION_JOINT_POS), axle("right", ACTION_JOINT_POS)
+        rising = [[step, step] for step in range(100)]
+        drivers.enter_context(driving(robot.address, rising, *axles))
+        stopped = threading.Event()
+        with robot.control({"left": lambda: None, "right": stopped.set}) as ticks:
+            for commands in ticks:
+                ahead = dict.get(commands, "right")
+                if "left" in commands and told and ahead is not None:
+                    if not disarmed and ahead[0] != told[-1]:
+                        robot.disarm()
+                        disarmed.append(len(told))
+                        stopped.clear()
+                if "right" in commands:
+                    told.append(float(commands["right"][0]))
+                if disarmed and stopped.is_set():
+                    break
+        robot.arm()
+    before, after = told[: disarmed[0]], told[disarmed[0] :]
+    assert {*after} <= {before[-1]}
+
+
+def test_no_old_command_comes_on_top_of_a_stop_of_the_guard(host: rlmesh.Host) -> None:
+    robot, _ = connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)
+    told: list[str] = []
+    with robot, contextlib.ExitStack() as drivers:
+        robot.arm()
+        wheels = axle("left"), axle("right")
+        drivers.enter_context(driving(robot.address, [3.0, 3.0], *wheels))
+        safe = {p: lambda p=p: told.append(f"{p} stop") for p in ("left", "right")}
+        with robot.control(safe) as ticks:
+            for commands in ticks:
+                if "left" in commands and "right" in told:
+                    wait_until("the guard", lambda: "right stop" in told)
+                    assert "right" not in commands
+                    break
+                told.extend(commands)
+    assert told[-1] == "right stop"
+
+
+def test_a_stop_during_a_handover_keeps_the_commands_of_its_tick_back(
+    host: rlmesh.Host,
+) -> None:
+    told: list[str] = []
+
+    def switches(*_: str) -> None:
+        robot.disarm()
+        told.append("disarmed")
+
+    robot = rlmesh.numpy.Robot("cart", session=host, on_handover=switches)
+    speed = {**WHEEL, "group": "arm"}
+    pose = {**speed, "command": "position"}
+    for path, part in {"left": WHEEL, "pose": pose, "speed": speed}.items():
+        robot.add(path, part)
+    with robot.connect(), contextlib.ExitStack() as drivers:
+        robot.arm()
+        drivers.enter_context(driving(robot.address, [3.0], axle("left")))
+        # Nobody gives it back: it ends by its time.
+        drivers.enter_context(driving(robot.address, [3.0], axle("speed"), duration=1))
+        safe = {p: lambda p=p: told.append(f"{p} stop") for p in robot.parts}
+        with robot.control(safe) as ticks:
+            for commands in ticks:
+                told.extend(commands)
+                if "disarmed" in told:
+                    break
+                if {"left", "speed"} <= {*told} and "taken" not in told:
+                    told.append("taken")
+                    taken = driving(
+                        robot.address,
+                        [0.5],
+                        axle("pose", ACTION_JOINT_POS),
+                        priority="operator",
+                    )
+                    drivers.enter_context(taken)
+        assert "left" not in told[told.index("disarmed") :]
+        robot.arm()
+
+
+class Stops:
+    """In place of a loop: from the `at`th look on, every part is stopped."""
+
+    def __init__(self, at: int = 1) -> None:
+        self.at = at
+
+    def _check(self, commands: dict[str, Any], path: str) -> None:
+        self.at -= 1
+        if self.at <= 0:
+            dict.pop(commands, path, None)
+
+
+def commands_of_a_tick(loop: Stops) -> dict[str, Any]:
+    return _control._Commands(cast("Any", loop), {"left": 3.0, "right": 3.0})  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    "take",
+    [
+        dict,
+        list,
+        sorted,
+        lambda c: {**c},
+        lambda c: c | {},
+        lambda c: {} | c,
+        lambda c: c.copy(),
+        lambda c: dict(c.items()),
+        lambda c: [*c.values()],
+        lambda c: [*reversed(c)],
+        lambda c: c.get("left") or c.pop("left", None) or c.setdefault("left"),
+        lambda c: "left" in c,
+        len,
+        bool,
+    ],
+)
+def test_no_way_to_take_a_command_passes_a_stop_by(
+    take: Callable[[dict[str, Any]], Any],
+) -> None:
+    commands = commands_of_a_tick(Stops())
+    assert not take(commands)
+    with pytest.raises(KeyError, match="no command is left"):
+        commands.popitem()
+
+
+def test_a_yes_to_in_holds_for_the_lookup_right_after_it_and_no_longer() -> None:
+    stops = Stops(at=2)
+    commands = commands_of_a_tick(stops)
+    assert "left" in commands
+    stops.at = 0
+    assert commands["left"] == 3.0
+    with pytest.raises(KeyError, match=r"command for left no longer counts.*is safe"):
+        commands["left"]
+
+    stops = Stops(at=3)
+    commands = commands_of_a_tick(stops)
+    assert "left" in commands
+    assert "right" in commands
+    assert commands["left"] == 3.0
+    stops.at = 0  # As a slow write of `left` ends.
+    with pytest.raises(KeyError, match="command for right no longer counts"):
+        commands["right"]
+    assert commands.get("right") is None
 
 
 def test_an_e_stop_stops_a_part_that_no_command_moved_too(host: rlmesh.Host) -> None:

@@ -110,3 +110,66 @@ fn an_edge_that_replaces_another_knows_what_it_knew() {
     next.edge.set_local_estop(STOP);
     assert_eq!(next.says(0), (EdgeMode::Estop, Some(false), true));
 }
+
+#[test]
+fn a_command_counts_until_something_stops_it() {
+    fn counts(f: &Fixture, at: i64) -> bool {
+        f.edge.counts(at, f.snapshot.as_ref(), f.observed)
+    }
+    let driven = || {
+        let mut f = Fixture::joints();
+        assert!(!counts(&f, 0), "none was given");
+        f.drive(0);
+        assert!(counts(&f, MS));
+        f
+    };
+
+    let mut f = driven();
+    f.edge.set_local_estop(STOP);
+    assert!(!counts(&f, MS));
+    f.edge.set_local_estop(None);
+    assert!(!counts(&f, MS), "a stop that was cleared is one");
+
+    let mut f = driven();
+    Fixture::run(&mut f.auth, "operator", Command::Disarm);
+    f.publish(MS);
+    assert!(!counts(&f, MS));
+    assert!(f.tick(2 * MS).action.is_some(), "it holds its last target");
+    assert!(counts(&f, 2 * MS), "which was given after the disarm");
+
+    let f = driven();
+    assert!(!counts(&f, 2 * GRACE), "its lease has run out");
+
+    let mut f = driven();
+    f.edge.woke();
+    assert!(!counts(&f, MS));
+
+    let mut f = driven();
+    f.edge.retire();
+    assert!(!counts(&f, MS));
+}
+
+#[test]
+fn a_command_that_never_went_out_is_not_what_a_hold_repeats() {
+    let held = |back: bool| {
+        let mut f = Fixture::joints();
+        let lease = f.grant("controller", 0);
+        f.publish(0);
+        let chunk = f.chunk("controller", &lease, 1, 0, 2);
+        f.accept(chunk, 0).expect("accept");
+        assert_eq!(f.tick(0).action.expect("the first").index, 0);
+        let mut at = 0;
+        while f.tick(at).action.expect("it drives").index == 0 {
+            at += MS;
+        }
+        if back {
+            f.edge.take_back();
+            f.edge.take_back();
+        }
+        Fixture::run(&mut f.auth, "operator", Command::Disarm);
+        f.publish(at);
+        f.tick(at).action.expect("it holds").index
+    };
+    assert_eq!(held(false), 1);
+    assert_eq!(held(true), 0);
+}

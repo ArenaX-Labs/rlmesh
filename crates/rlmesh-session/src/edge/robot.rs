@@ -311,6 +311,19 @@ impl Robot {
         Ok(due)
     }
 
+    /// Whether the command that the last [`Self::due`] gave for `path`'s group may still go to its
+    /// motor. A loop with several parts asks right before each write: a stop may have come since.
+    pub fn counts(&self, path: &str) -> Result<bool, SessionError> {
+        Ok(self.edges[self.edge_index(path)?].counts())
+    }
+
+    /// The command that the last [`Self::due`] gave for `path`'s group did not go to its motor,
+    /// because it no longer [counts](Self::counts): a hold then repeats the one before it.
+    pub fn take_back(&self, path: &str) -> Result<(), SessionError> {
+        self.edges[self.edge_index(path)?].take_back();
+        Ok(())
+    }
+
     /// What a control loop has to make safe: the parts whose last command still stands, no safe
     /// behaviour having followed it, and in an e-stop, for a loop that reports it
     /// ([`Self::reports_safe`]), every part whose safe function has not worked since it began.
