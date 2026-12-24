@@ -554,6 +554,27 @@ def _play_a_chunk() -> None:
         bound.close()
 
 
+class Refuses(Env):
+    def step(self, action: Any) -> Any:
+        raise ValueError("bad seed")
+
+
+def _step_that_the_env_refuses() -> None:
+    server = rlmesh.EnvServer(Refuses(), ":0")
+    server.start()
+    try:
+        remote = rlmesh.RemoteEnv(server.address)
+        try:
+            remote.reset()
+            remote.step(np.zeros(1, np.float32))
+        except rlmesh.EnvironmentException:
+            pass
+        finally:
+            remote.close()
+    finally:
+        server.shutdown()
+
+
 class Lazy(np.ndarray[Any, Any]):
     """Computes its shape and its dimensions in Python, as a JAX array does."""
 
@@ -659,6 +680,7 @@ def lost_lines(use: Callable[[], None]) -> list[str]:
         _bind_and_close,
         _reset_with_options,
         _play_a_chunk,
+        _step_that_the_env_refuses,
     ],
 )
 def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:

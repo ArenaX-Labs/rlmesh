@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 
 def test_the_root_lacks_names_that_are_gone_or_live_elsewhere() -> None:
     import rlmesh
@@ -74,7 +76,6 @@ def test_api_key_never_appears_in_repr_or_errors() -> None:
 
     import pytest
     import rlmesh
-    from rlmesh_api_surface.api_surface import CONTRACT_SNAPSHOT
 
     for cls in (rlmesh.RemoteEnv, rlmesh.RemoteVectorEnv):
         parameters = inspect.signature(cls.__init__).parameters
@@ -88,7 +89,8 @@ def test_api_key_never_appears_in_repr_or_errors() -> None:
             rlmesh.RemoteEnv("https://localhost:1", api_key=bad)
         assert "hidden" not in str(raised.value), str(raised.value)
 
-    for module_name in json.loads(CONTRACT_SNAPSHOT.read_text(encoding="utf-8")):
+    snapshot = Path(__file__).parents[2] / "surface/api_surface.json"
+    for module_name in json.loads(snapshot.read_text(encoding="utf-8")):
         module = importlib.import_module(module_name)
         for export in module.__all__:
             lowered = export.lower()

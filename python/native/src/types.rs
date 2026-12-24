@@ -135,7 +135,12 @@ def typed(base, name):
                 cls = type(
                     name,
                     (base, builtin),
-                    {"__str__": BaseException.__str__, "__module__": base.__module__},
+                    {
+                        # Since Python 3.14 the builtin's own would win, which may want more.
+                        "__init__": base.__init__,
+                        "__str__": BaseException.__str__,
+                        "__module__": base.__module__,
+                    },
                 )
             except TypeError:
                 pass
@@ -150,44 +155,48 @@ fn typed_exception<'py>(
     base: Bound<'py, pyo3::types::PyType>,
     class: &str,
     message: &str,
-) -> Option<Bound<'py, PyAny>> {
-    let typed = TYPED
-        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
-            let globals = PyDict::new(py);
-            py.run(TYPED_EXCEPTION, Some(&globals), None)?;
-            Ok(globals.get_item("typed")?.expect("defined").unbind())
-        })
-        .ok()?;
-    let cls = typed.bind(py).call1((base, class)).ok()?;
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let typed = TYPED.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        let globals = PyDict::new(py);
+        py.run(TYPED_EXCEPTION, Some(&globals), None)?;
+        Ok(globals.get_item("typed")?.expect("defined").unbind())
+    })?;
+    let cls = typed.bind(py).call1((base, class))?;
     if cls.is_none() {
-        return None;
+        return Ok(None);
     }
     let (phase, message) = match message.split_once(" failed: ") {
         Some((phase, rest)) if !phase.contains(' ') => (Some(phase), rest),
         _ => (None, message),
     };
-    let exception = cls.call1((message,)).ok()?;
+    let exception = cls.call1((message,))?;
     if let Some(phase) = phase {
-        exception.setattr("phase", phase).ok()?;
-        exception
-            .call_method1("add_note", (format!("raised by the env's {phase}"),))
-            .ok()?;
+        exception.setattr("phase", phase)?;
+        // Python 3.10 has no notes.
+        if exception.hasattr("add_note")? {
+            exception.call_method1("add_note", (format!("raised by the env's {phase}"),))?;
+        }
     }
-    Some(exception)
+    Ok(Some(exception))
 }
 
 fn env_error_to_py(err: EnvironmentError) -> PyErr {
     let msg = err.message.clone();
-    let typed = err.class.as_deref().and_then(|class| {
+    let typed = err.class.as_deref().map_or(Ok(None), |class| {
         crate::gate::attach(|py| {
             let base = if err.is_recoverable {
                 py.get_type::<RecoverableEnvironmentException>()
             } else {
                 py.get_type::<EnvironmentException>()
             };
-            typed_exception(py, base, class, &msg).map(PyErr::from_value)
+            let typed = if_there(py, typed_exception(py, base, class, &msg))?;
+            Ok(typed.flatten().map(PyErr::from_value))
         })
     });
+    let typed = match typed {
+        Ok(typed) => typed,
+        Err(ends) => return ends,
+    };
     let py_err = typed.unwrap_or_else(|| {
         if err.is_recoverable {
             RecoverableEnvironmentException::new_err(msg)
