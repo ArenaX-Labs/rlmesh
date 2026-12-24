@@ -1442,9 +1442,12 @@ class Env:
     def reset(self, **_): return 0, {}
     def step(self, action): return 0, 0.0, False, False, {}
     def close(self): pass
+waiting = threading.Event()
 async def sleeps():
+    waiting.set()
     while True: await asyncio.sleep(0.01)
 def waits():
+    waiting.set()
     while True: time.sleep(0.01)
 """
 
@@ -1606,9 +1609,15 @@ def test_a_ctrl_c_that_comes_as_a_loop_or_a_run_begins_or_ends_comes_out_of_it(
 ) -> None:
     threads = {"loop": "loops,", "loop and run": "loops, runs", "run": "runs,"}[of]
     run = f"""
+signals = rlmesh._control._signals
 def press(once=[1]):
+    if not once: return
+    once.clear()
+    # A handler that goes on anew is over what notes a Ctrl-C, until the next look.
+    while {of != "run"} and signal.getsignal(signal.SIGINT) != signals._on_signal: time.sleep(0.001)
+    signals._heed_the_note(for_a_run=True)
     # To this thread: it is noted before the call returns.
-    if once: once.clear(); signal.pthread_kill(threading.get_ident(), signal.SIGINT)
+    signal.pthread_kill(threading.get_ident(), signal.SIGINT)
 def loops():
     l, r = Motor("left"), Motor("right")
     def stops():
@@ -1625,6 +1634,7 @@ def runs():
     if {of != "run"}: up.wait()
     Turn().run(f"{{sys.argv[1]}}/cart", clock=clock, mode="shadow", duration=0.3, hooks=Presses())
 def tells(what):
+    waiting.wait()
     try: what(); say("not told")
     except KeyboardInterrupt: say("told")
 up = threading.Event()
