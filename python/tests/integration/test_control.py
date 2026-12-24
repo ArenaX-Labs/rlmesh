@@ -10,7 +10,6 @@ import subprocess
 import sys
 import textwrap
 import threading
-import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -942,9 +941,7 @@ threading.Timer(0.5, os.kill, (os.getpid(), {int(sent)})).start()
 
 
 @pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
-@pytest.mark.parametrize(
-    "ending", ["say('here'); break", "turns = -10**9; say('here')"]
-)
+@pytest.mark.parametrize("ending", ["up.set(); break", "turns = -10**9; up.set()"])
 @pytest.mark.parametrize("own", ["", "leaves", "returns"])
 def test_the_exit_waits_for_no_thread_that_goes_on_after_its_loop(
     program: Callable[..., Program], own: str, ending: str, sent: signal.Signals
@@ -961,12 +958,10 @@ def works_on():
     try: main()
     finally: time.sleep(600)
 {does}
-threading.Thread(target=works_on).start()
+up = threading.Event(); threading.Thread(target=works_on).start(); up.wait()
+threading.Timer(0.3, os.kill, (os.getpid(), {int(sent)})).start()
 """
     cart = program(ending, run=run)
-    cart.until("after" if "break" in ending else "here")
-    time.sleep(0.3)
-    cart.process.send_signal(sent)
     cart.end()
 
 
@@ -990,7 +985,8 @@ threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
     stops = [n for n, line in enumerate(cart.lines) if line.endswith(" stop")]
     if before:
         assert stops[-1] < cart.lines.index("hook")
-    assert cart.lines[-1].endswith("closed") or stops
+    told = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert told[-2:] == STOPPED, cart.lines[-6:]
 
 
 @pytest.mark.parametrize("hangs", ["the guard", "the write"])
@@ -3166,6 +3162,7 @@ time.sleep(0.3); l.turn(3.0); say("landed"); turns = -10**9
     kill = f"threading.Timer(0.2, os.kill, (os.getpid(), {int(sent or 0)})).start()"
     ends = f"{kill}; {waits}" if sent else "pass"
     run = f"""
+threading.excepthook = lambda _: None
 up, me = threading.Event(), threading.main_thread()
 loop = threading.Thread(target=main, daemon=True); loop.start(); up.wait()
 try: {ends}
