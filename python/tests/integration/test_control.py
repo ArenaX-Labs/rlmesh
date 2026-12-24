@@ -2467,19 +2467,20 @@ def test_only_a_latched_part_outlives_a_hung_client(
     )
     assert program.stdout is not None
     os.set_blocking(program.stdout.fileno(), False)
-    stopped: list[bool] = []
+    told: list[str] = []
     try:
         robot.arm()
-        with robot.control({part: lambda: stopped.append(True)}) as ticks:
+        with robot.control({part: lambda: told.append("stop")}) as ticks:
             while not program.stdout.readline():
-                next(ticks)
+                told.extend(next(ticks))
             if client == "is frozen":
                 program.send_signal(signal.SIGSTOP)
             # Three times what the last chunk and the wait after it can last.
             for _ in range(90):
-                next(ticks)
-            # More than once where the machine kept this loop away for longer than the hold.
-            assert bool(stopped) == stops
+                told.extend(next(ticks))
+            # A chunk that came late had one before.
+            assert told[-1] == ("stop" if stops else part)
+            assert stops or "stop" not in told
     finally:
         program.kill()
         program.communicate()

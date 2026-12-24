@@ -21,15 +21,18 @@ const CART: &str = r#"{
     "lift": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
         "command": "velocity", "safe": "stop", "max_action_age_ms": 60000}}"#;
 
-async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+async fn wait_until(what: &str, done: impl FnMut() -> bool) {
+    assert!(came(done).await, "timed out waiting for {what}");
+}
+
+async fn came(mut done: impl FnMut() -> bool) -> bool {
     let mut poll = tokio::time::interval(Duration::from_millis(5));
     let asked = async {
         while !done() {
             poll.tick().await;
         }
     };
-    let waited = tokio::time::timeout(WAIT, asked).await;
-    waited.unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    tokio::time::timeout(WAIT, asked).await.is_ok()
 }
 
 async fn host(
@@ -40,6 +43,9 @@ async fn host(
     let mut config = HostConfig::new(address.tenant.clone(), address.session);
     config.identity = identity;
     config.health_log = None;
+    // A driver on a busy machine keeps its lease until its first command.
+    config.lease_grace = Duration::from_secs(2);
+    config.presence_grace = Duration::from_secs(2);
     SessionHost::start(transport, config).await.expect("host")
 }
 
@@ -127,7 +133,7 @@ impl Cart {
         controller.rearm(&me).await.expect("rearm");
         let lease = controller.grant_lease(wheel, None).await.expect("lease");
         let tx = controller.chunk_publisher(&lease).await.expect("publisher");
-        wait_until("a velocity", || {
+        let driven = came(|| {
             let now = controller.session_now_ns();
             // Its key may still be on its way.
             let _ = tx.send(ChunkDraft {
@@ -142,6 +148,16 @@ impl Cart {
             done()
         })
         .await;
+        let known = controller.authority().expect("a session");
+        assert!(
+            driven,
+            "no velocity. mode {:?}, leases {:?}, held {:?}, ended {:?}, the edge {:?}",
+            known.mode,
+            known.leases,
+            known.held,
+            known.ended,
+            robot.edge_stats("wheel"),
+        );
     }
 
     async fn dropped_and_back(&self) {
