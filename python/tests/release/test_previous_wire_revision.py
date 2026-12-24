@@ -152,6 +152,14 @@ def _at_tag(tag: str, pattern: re.Pattern[str], constant: str) -> int | None:
 
 def _releases() -> list[str]:
     last = _git("describe", "--tags", "--abbrev=0", "--match", "v*").strip()
+    cargo = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    major, minor, _ = cargo["workspace"]["package"]["version"].split(".", 2)
+    by_version = ("-c", "versionsort.suffix=-", "tag", "--sort=-v:refname", "--list")
+    newest = _git(*by_version, f"v{major}.{minor}.*").split()
+    assert newest[:1] in ([], [last]), (
+        f"{newest[0]} is released, but not in this tree's history: merge its tag, or "
+        f"this test runs against {last}"
+    )
     registry = tomllib.loads((ROOT / "registry.toml").read_text(encoding="utf-8"))
     froze = [entry.get("frozen_in", last) for entry in registry["protocols"].values()]
     return [last, *(tag for tag in froze if tag != last and _git("tag", "--list", tag))]

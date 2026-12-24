@@ -223,7 +223,7 @@ run = "uv run pytest python/tests/api_surface -q"
 
 [tasks."test:python:wire-previous"]
 description = "Run this tree against the last release (from PyPI): each drives the env and the model the other serves, or, across a session wire or pair revision change, each side that can tell names it"
-run = "uv run pytest python/tests/release -q"
+run = "uv run pytest python/tests/release -v"
 
 [tasks."test:python:mujoco"]
 description = "Run the Gymnasium conformance gate's MuJoCo rows with the mujoco dependency group, installed from uv.lock for this run only"
