@@ -829,8 +829,7 @@ assert stepping.wait(20)
 """
     cart = program("return", run="leaves_the_block_open()", setup=setup)
     assert cart.end() == 0, cart.errors
-    waits = ["exit waits"] * (sys.version_info < (3, 14))
-    assert cart.after_the_last_turn() == [*STOPPED, *waits]
+    assert cart.after_the_last_turn() == [*STOPPED, "exit waits"]
 
 
 def test_a_signal_cuts_no_stop_short_while_python_shuts_down(
