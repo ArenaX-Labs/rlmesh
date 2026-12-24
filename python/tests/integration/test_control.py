@@ -11,6 +11,7 @@ import sys
 import textwrap
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, cast
 
 import pytest
@@ -2396,6 +2397,43 @@ def test_a_target_that_a_disarm_kept_back_is_not_the_one_that_is_held(
         robot.arm()
     before, after = told[: disarmed[0]], told[disarmed[0] :]
     assert {*after} <= {before[-1]}
+
+
+def test_the_commands_of_an_earlier_tick_are_empty_in_every_thread(
+    host: rlmesh.Host,
+) -> None:
+    robot, _ = connect("cart", {"left": WHEEL}, session=host)
+    kept: list[dict[str, Any]] = []
+
+    def writes() -> list[Any]:
+        late = kept[-1]
+        with pytest.raises(KeyError, match="command for left no longer counts"):
+            late["left"]
+        return [*late, *late.values(), *dict(late), late.get("left"), "left" in late]
+
+    with (
+        robot,
+        contextlib.ExitStack() as drivers,
+        ThreadPoolExecutor(1) as writer,
+    ):
+        robot.arm()
+        drivers.enter_context(driving(robot.address, [3.0], axle("left")))
+        with robot.control({"left": lambda: None}) as ticks:
+            for commands in ticks:
+                if "left" in commands:
+                    kept.append(commands)
+                    break
+            next(ticks)  # The yes above does not hold for this.
+            assert writer.submit(writes).result() == [None, False]
+            for commands in ticks:
+                if "left" in commands:
+                    kept.append(commands)
+                    break
+            robot.estop()
+        assert writer.submit(writes).result() == [None, False]
+        robot.clear_estop()
+        robot.disarm()
+        robot.arm()
 
 
 def test_no_old_command_comes_on_top_of_a_stop_of_the_guard(host: rlmesh.Host) -> None:

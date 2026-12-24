@@ -317,7 +317,8 @@ class Robot(Generic[ArrayT]):
         over ``commands.items()``. A stop may come while an earlier write of the
         same tick is under way. When you then look, the part is no longer there,
         and its safe function has run. Taking its command without looking raises
-        ``KeyError``, which ends the block.
+        ``KeyError``, which ends the block. Once the loop goes on to its next
+        tick or ends, the commands of the last one are empty.
 
         ``safe`` has one function for each commanded part: what does its
         declared ``safe`` behaviour. It runs once each time commands stop (a
