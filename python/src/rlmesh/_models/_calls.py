@@ -32,6 +32,7 @@ class ModelCalls:
         self._serves: dict[int, Callable[[], None]] = {}
         self._next_serve = 0
         self._limit_s: float | None = None
+        self.gave_up = False
         self._inside: Callable[[], bool] = lambda: False
         self.preprocess = threading.Lock()
 
@@ -153,10 +154,11 @@ class ModelCalls:
         for stop in stops:
             stop()
         with self._state:
-            return self._state.wait_for(
+            self.gave_up = not self._state.wait_for(
                 lambda: not self._serves and self._serving_ticket == admitted,
                 self._limit_s,
             )
+        return not self.gave_up
 
     def close_within(self, limit_s: float) -> None:
         """For the program's exit: a close that waits longer for the calls in progress fires no hook."""

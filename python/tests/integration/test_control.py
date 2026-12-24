@@ -944,14 +944,18 @@ threading.Timer(0.5, os.kill, (os.getpid(), {int(sent)})).start()
 @pytest.mark.parametrize(
     "ending", ["say('here'); break", "turns = -10**9; say('here')"]
 )
-@pytest.mark.parametrize("leaves", [False, True])
+@pytest.mark.parametrize("own", ["", "leaves", "returns"])
 def test_the_exit_waits_for_no_thread_that_goes_on_after_its_loop(
-    program: Callable[..., Program], leaves: bool, ending: str, sent: signal.Signals
+    program: Callable[..., Program], own: str, ending: str, sent: signal.Signals
 ) -> None:
-    does = f"signal.signal({int(sent)}, leaves)" if leaves else ""
+    does = {
+        "": "",
+        "leaves": f"signal.signal({int(sent)}, lambda *_: sys.exit(3))",
+        # For the other signal: this one is still the module's.
+        "returns": f"signal.signal({int(INT + TERM - sent)}, lambda *_: None)",
+    }[own]
     run = f"""
 threading.excepthook = lambda _: None
-def leaves(*_): sys.exit(3)
 def works_on():
     try: main()
     finally: time.sleep(600)
@@ -959,7 +963,8 @@ def works_on():
 threading.Thread(target=works_on).start()
 """
     cart = program(ending, run=run)
-    cart.until("here")
+    cart.until("after" if "break" in ending else "here")
+    time.sleep(0.3)
     cart.process.send_signal(sent)
     cart.end()
 

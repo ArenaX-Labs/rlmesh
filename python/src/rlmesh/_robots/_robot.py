@@ -363,6 +363,17 @@ class Robot(Generic[ArrayT]):
         the parts if the loop was there before the server, and else it ends the
         program with a motor on its last command.
 
+        **A signal handler of your own that ends the program has to end the loop
+        too,** or the loop's thread has to be a daemon. Python waits for every
+        other thread. If the handler only ends the main thread, as with
+        ``sys.exit``, the loop drives on until the next signal. Let one flag end
+        both, as the guide "Drive a robot" shows.
+
+        A loop in a daemon thread ends when Python ends the program. Python
+        first waits for the workers of a ``ThreadPoolExecutor``, and the loop
+        drives until they are done. An exit hook that you register with
+        ``atexit`` while a loop drives can run before its motors are stopped.
+
         If the program gave SIGINT its default action, as Qt programs often do,
         a Ctrl-C ends it like SIGTERM: the parts are made safe first.
 

@@ -324,6 +324,24 @@ def test_a_long_wait_says_what_it_waits_for_and_a_longer_one_ends() -> None:
     assert _ends(program.format(limit=0.1)).stdout == "False\n"
 
 
+def test_a_served_model_that_is_still_in_a_predict_holds_no_exit_for_ever() -> None:
+    ended = _ends(
+        """
+        _exit._LIMIT_S = 0.5
+        class Slow(Model):
+            def predict(self, observation):
+                stay(1000)
+        model = Slow()
+        in_a_daemon(lambda: model.serve("127.0.0.1:0", name="policy"))
+        while not len(_exit.serving_models): time.sleep(0.01)
+        run(model)
+        assert inside.wait(20)
+        """
+    )
+    assert ended.returncode == 0, ended.stderr
+    assert "a model is still in a predict; the program ends without it" in ended.stderr
+
+
 def test_ctrl_c_ends_the_wait_without_a_traceback() -> None:
     ended = _ends(
         """

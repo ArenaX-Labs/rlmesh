@@ -210,7 +210,8 @@ class _Signals:
                 self._noted = True
                 _log.warning(
                     "robot.control() runs outside the main thread: Ctrl-C, SIGTERM and "
-                    "SIGHUP end this loop too, unless the program has a handler of its own"
+                    "SIGHUP end this loop too, unless the program has a handler of its own. "
+                    "Such a handler has to end this loop as well, or its thread has to be a daemon"
                 )
             # The main thread may wait in one call for long, and `_install` with it.
             self._heed_the_note()
@@ -700,7 +701,8 @@ class _Signals:
                 # A loop may hang in its driver for good, and the main thread anywhere.
                 self._holds, self._ends = False, True
                 end_at_next_signal()
-        ident = main.ident if main.is_alive() else None
+        # Past the program's end too: Python waits there for every thread that is no daemon.
+        ident = None if self.exits else main.ident
         if ident is None:
             self.told.set()
         else:
@@ -708,10 +710,6 @@ class _Signals:
             ask_thread(ident, partial(self._exit, 128 + signum))
         stop_serves(signal.Signals(signum).name.lower())
         if ident is None:
-            # Python waits for every thread that is no daemon, and one may work on after its loop.
-            if not self.exits and _is_pythons(self._programs_interrupt()):
-                _thread.interrupt_main()
-                ask_thread(main.ident or 0)
             return
         for _ in range(20):
             time.sleep(0.05)

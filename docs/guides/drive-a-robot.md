@@ -170,6 +170,39 @@ RLMesh cannot see this on other systems. The robot may go on by itself there, so
 
 A program that only stopped for a moment goes on by itself.
 
+### End the robot's program with a signal handler of your own
+
+A signal handler of your own replaces what `robot.control()` does with that signal. The loop then drives on until your program ends it. Python waits for the loop's thread, so a handler that only calls `sys.exit` does not stop the robot.
+
+Let one flag end the loop and the main thread:
+
+```python
+import signal
+import threading
+
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
+
+def drive(robot, bus):
+    with robot.control({"arm": bus.hold}) as ticks:
+        for commands in ticks:
+            if stop.is_set():
+                break
+            if "arm" in commands:
+                bus.write_arm(commands["arm"])
+
+
+def main(robot, bus):
+    loop = threading.Thread(target=drive, args=(robot, bus))
+    loop.start()
+    while loop.is_alive() and not stop.wait(0.1):
+        pass
+    loop.join()
+```
+
+The arm is made safe when the loop leaves its block.
+
 ## Take over and hand back
 
 `priority` decides who may take a part from whom. The classes are `"scripted"`, `"model"` and `"operator"`, from the lowest to the highest. The default is `"model"`.

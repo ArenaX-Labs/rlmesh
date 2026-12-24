@@ -89,7 +89,7 @@ def _at_exit() -> None:
             with contextlib.suppress(BaseException):
                 model._call_gate.close_within(left)  # pyright: ignore[reportPrivateUsage]
                 model.close()
-                if not model._call_gate.closed:  # pyright: ignore[reportPrivateUsage]
+                if model._call_gate.gave_up:  # pyright: ignore[reportPrivateUsage]
                     say("a model is still in a predict; the program ends without it")
         for server in env_servers:
             # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
