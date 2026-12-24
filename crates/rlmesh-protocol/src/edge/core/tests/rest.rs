@@ -148,3 +148,28 @@ fn a_command_counts_until_something_stops_it() {
     f.edge.retire();
     assert!(!counts(&f, MS));
 }
+
+#[test]
+fn a_command_that_never_went_out_is_not_what_a_hold_repeats() {
+    let held = |back: bool| {
+        let mut f = Fixture::joints();
+        let lease = f.grant("controller", 0);
+        f.publish(0);
+        let chunk = f.chunk("controller", &lease, 1, 0, 2);
+        f.accept(chunk, 0).expect("accept");
+        assert_eq!(f.tick(0).action.expect("the first").index, 0);
+        let mut at = 0;
+        while f.tick(at).action.expect("it drives").index == 0 {
+            at += MS;
+        }
+        if back {
+            f.edge.take_back();
+            f.edge.take_back();
+        }
+        Fixture::run(&mut f.auth, "operator", Command::Disarm);
+        f.publish(at);
+        f.tick(at).action.expect("it holds").index
+    };
+    assert_eq!(held(false), 1);
+    assert_eq!(held(true), 0);
+}

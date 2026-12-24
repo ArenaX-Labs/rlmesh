@@ -318,6 +318,10 @@ impl Edge {
         }
     }
 
+    pub(super) fn take_back(&self) {
+        self.shared.core().take_back();
+    }
+
     pub(super) fn counts(&self) -> bool {
         let shared = &self.shared;
         shared.slept(suspended_ns());

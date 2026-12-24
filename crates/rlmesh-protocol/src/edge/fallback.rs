@@ -136,6 +136,8 @@ pub struct Fallback {
     /// A new holder before its first action: its wait isn't timed from the old one's last.
     awaiting: Option<LeaseToken>,
     last: Option<(usize, QueuedAction)>,
+    /// What `last` was before this tick's action, if it had one.
+    before: Option<Option<(usize, QueuedAction)>>,
     dry_since_ns: Option<i64>,
     latched_ns: Option<i64>,
     active: Option<usize>,
@@ -170,6 +172,7 @@ impl Fallback {
             parked: false,
             awaiting: None,
             last: None,
+            before: None,
             dry_since_ns: None,
             latched_ns: None,
             active: None,
@@ -209,6 +212,13 @@ impl Fallback {
 
     pub fn latch(&self) -> Option<ReasonCode> {
         self.latch
+    }
+
+    /// The last tick's action never went to a motor: a hold repeats the one before it.
+    pub fn take_back(&mut self) {
+        if let Some(before) = self.before.take() {
+            self.last = before;
+        }
     }
 
     /// Whether the next tick is no command, whatever the host says.
@@ -280,6 +290,7 @@ impl Fallback {
             self.modes[mode_index(self.mode)].time_ns += elapsed;
         }
         self.last_tick_ns = Some(now_ns);
+        self.before = None;
         let decision = self.answer(now_ns, view, queues);
         if decision.mode != self.mode {
             self.modes[mode_index(decision.mode)].entries += 1;
@@ -451,7 +462,8 @@ impl Fallback {
             self.awaiting = None;
             let ladder = self.ladder(lease.member);
             let deliver = ladder.delivery == Delivery::EveryTick || due.first;
-            self.last = Some((lease.member, due.action.clone()));
+            let last = self.last.replace((lease.member, due.action.clone()));
+            self.before = Some(last);
             return self.decision(
                 EdgeMode::Driving,
                 Some(lease.member),

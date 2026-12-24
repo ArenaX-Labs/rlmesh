@@ -1033,6 +1033,11 @@ class V2Robot:
         Whether the command of the last `due` for the group of `path` may
         still go to its motor: no stop has come since, and its lease stands.
         """
+    def take_back(self, path: builtins.str) -> None:
+        r"""
+        The command of the last `due` for the group of `path` did not go to
+        its motor. A hold then repeats the one before it.
+        """
     def reports_safe(self, reports: builtins.bool) -> None:
         r"""
         A control loop begins or ends that says with `made_safe` whether each

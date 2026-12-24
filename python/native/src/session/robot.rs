@@ -185,6 +185,14 @@ impl PyRobot {
         }
     }
 
+    /// The command of the last `due` for the group of `path` did not go to
+    /// its motor. A hold then repeats the one before it.
+    fn take_back(&self, path: &str) -> PyResult<()> {
+        let robot = sdk::current(&self.robot);
+        let robot = robot.as_ref();
+        robot.map_or(Ok(()), |robot| robot.take_back(path).map_err(session_err))
+    }
+
     /// A control loop begins or ends that says with `made_safe` whether each
     /// part's safe function worked, which an e-stop then waits for.
     fn reports_safe(&self, reports: bool) {

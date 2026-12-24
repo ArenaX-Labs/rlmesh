@@ -2368,6 +2368,36 @@ def test_no_command_comes_after_a_stop_in_the_middle_of_a_tick(
         robot.arm()  # The run ends at its next step.
 
 
+def test_a_target_that_a_disarm_kept_back_is_not_the_one_that_is_held(
+    host: rlmesh.Host,
+) -> None:
+    held = {**WHEEL, "command": "position"}
+    robot, _ = connect("cart", {"left": held, "right": held}, session=host)
+    told: list[float] = []
+    disarmed: list[int] = []
+    with robot, contextlib.ExitStack() as drivers:
+        robot.arm()
+        axles = axle("left", ACTION_JOINT_POS), axle("right", ACTION_JOINT_POS)
+        rising = [[step, step] for step in range(100)]
+        drivers.enter_context(driving(robot.address, rising, *axles))
+        stopped = threading.Event()
+        with robot.control({"left": lambda: None, "right": stopped.set}) as ticks:
+            for commands in ticks:
+                ahead = dict.get(commands, "right")
+                if "left" in commands and told and ahead is not None:
+                    if not disarmed and ahead[0] != told[-1]:
+                        robot.disarm()
+                        disarmed.append(len(told))
+                        stopped.clear()
+                if "right" in commands:
+                    told.append(float(commands["right"][0]))
+                if disarmed and stopped.is_set():
+                    break
+        robot.arm()
+    before, after = told[: disarmed[0]], told[disarmed[0] :]
+    assert {*after} <= {before[-1]}
+
+
 def test_no_old_command_comes_on_top_of_a_stop_of_the_guard(host: rlmesh.Host) -> None:
     robot, _ = connect("cart", {"left": WHEEL, "right": WHEEL}, session=host)
     told: list[str] = []

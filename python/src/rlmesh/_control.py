@@ -782,6 +782,7 @@ class _Commands(dict[str, Any]):
         self._given = frozenset(commands)
         #: When each was found to count, until one is taken: a yes holds for the lookup after it.
         self._found = dict.fromkeys(commands, time.monotonic())
+        self.taken: set[str] = set()
 
     def __contains__(self, path: object) -> bool:
         if not super().__contains__(path):
@@ -801,6 +802,7 @@ class _Commands(dict[str, Any]):
                 f'`commands.get("{path}")` right before each write'
             )
         self._found.clear()
+        self.taken.add(path)
         return super().__getitem__(path)
 
     def __len__(self) -> int:
@@ -819,13 +821,13 @@ class _Commands(dict[str, Any]):
         return self[path] if path in self else super().setdefault(path, default)
 
     def pop(self, path: str, *default: Any) -> Any:
-        _ = path in self
-        self._found.clear()
+        if path in self:
+            _ = self[path]
         return super().pop(path, *default)
 
     def popitem(self) -> tuple[str, Any]:
         for path in self:
-            return path, super().pop(path)
+            return path, self.pop(path)
         raise KeyError("no command is left in this tick")
 
     def copy(self) -> dict[str, Any]:
@@ -1213,6 +1215,8 @@ class Control:
                 elif due.fields is not None:
                     commands[due.path] = self._read(due)
             groups = self._outdated(commands) if stops else []
+            for members in groups:
+                native.take_back(members[0])
         if stops:
             self._make_safe(stops)
 
@@ -1225,12 +1229,17 @@ class Control:
         """Take ``path`` out of ``commands`` if it no longer counts, and make safe what has to stop."""
         if commands is not self._handed or getattr(_stopping, "here", False):
             return
+        native = self._native
         with self._turn:
             if self._ended() or self._unsafe or path in self._late:
                 dict.pop(commands, path, None)
-            elif not self._native.counts(path):
+            elif not native.counts(path):
                 now = dict.fromkeys(self._given)
-                self._ask(self._outdated(now), now)
+                outdated = self._outdated(now)
+                for members in outdated:
+                    if commands.taken.isdisjoint(members):
+                        native.take_back(members[0])
+                self._ask(outdated, now)
                 dict.pop(commands, path, None)
                 dict.update(commands, {p: now[p] for p in now if now[p] is not None})
         if _signals._pending:  # pyright: ignore[reportPrivateUsage]

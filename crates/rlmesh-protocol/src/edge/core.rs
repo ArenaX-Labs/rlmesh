@@ -517,6 +517,11 @@ impl EdgeCore {
         self.fallback.wake();
     }
 
+    /// The last tick's command never went to a motor.
+    pub fn take_back(&mut self) {
+        self.fallback.take_back();
+    }
+
     /// Whether the last tick's command may still go to a motor: nothing has stopped since, and the
     /// lease it was given under stands.
     pub fn counts<V: AuthorityView + ?Sized>(
