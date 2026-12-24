@@ -180,6 +180,12 @@ pub fn note_for_a_run() -> Noted {
     crate::env::signals::note_for_a_run()
 }
 
+/// Returns once a Ctrl-C came, whoever handles it.
+#[cfg(unix)]
+pub async fn interrupted() {
+    crate::env::signals::interrupted().await;
+}
+
 /// Whether SIGINT stopped the last run on a robot in this thread, whatever its outcome says.
 pub fn run_was_interrupted() -> bool {
     crate::run::run_was_interrupted()

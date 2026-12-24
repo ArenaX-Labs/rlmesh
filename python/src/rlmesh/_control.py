@@ -580,10 +580,11 @@ class _Signals:
     ) -> bool:
         """What that handler asks as it begins: whether this module has acted, and called it.
 
-        A loop may have begun since, and this module's is not over it yet. No
-        signal may cut the stops, nor wait for them in the middle of them.
+        A loop may have begun since, and this module's is not over it yet, or
+        only since Python chose which handler to call. No signal may cut the
+        stops, nor wait for them in the middle of them.
         """
-        if signal.getsignal(signum) != handler:
+        if self._running.get(signum) == handler:
             return False
         self._install()
         if signal.getsignal(signum) == handler:

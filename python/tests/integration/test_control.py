@@ -2636,6 +2636,44 @@ except KeyboardInterrupt:
     assert sorted(lines) == sorted(["caught", "first ended", *said])
 
 
+#: Each of the two ways by which a Ctrl-C reaches a loop in another thread, by itself.
+ONE_WAY = {
+    "the serve's handler": """
+rlmesh._control.note_interrupts = lambda: None
+comes_first = rlmesh._control._Signals.comes_first
+def late(signals, *args):
+    # As what the loop asked of the main thread does, once Python has chosen the serve's handler.
+    signals._install()
+    return comes_first(signals, *args)
+rlmesh._control._Signals.comes_first = late
+""",
+    "the note": "rlmesh._control._Signals.comes_first = lambda *_: False",
+}
+
+
+@pytest.mark.parametrize("way", ONE_WAY)
+def test_a_ctrl_c_during_a_serve_ends_a_loop_that_began_after_it(
+    program: Callable[..., Program], way: str
+) -> None:
+    run = """
+def loop():
+    try:
+        with cart.control({"right": lambda: None, "left": lambda: None}) as ticks:
+            for tick, _ in enumerate(ticks):
+                if tick == 30: say("here")
+    except KeyboardInterrupt: say("ended")
+cart.connect().arm()
+threading.Timer(0.3, loop).start()
+try: rlmesh.EnvServer(Env(), ":0").serve()
+except KeyboardInterrupt: say("served")
+"""
+    cart = program("pass", setup=SWALLOWS + ONE_WAY[way], run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    assert sorted(cart.lines) == ["ended", "here", "served"]
+
+
 def test_a_ctrl_c_that_a_run_had_first_wakes_the_main_thread_from_one_long_call(
     program: Callable[..., Program],
 ) -> None:

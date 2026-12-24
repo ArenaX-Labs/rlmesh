@@ -242,7 +242,8 @@ impl PyModel {
                     }
                     serving.triggers.push(shutdown.clone());
                 }
-                crate::server::py_env_server::spawn_signal_shutdown(shutdown.clone());
+                let _interrupts =
+                    crate::server::py_env_server::spawn_signal_shutdown(shutdown.clone());
                 let cancel = tokio_util::sync::CancellationToken::new();
                 let stop = {
                     let (shutdown, cancel) = (shutdown.clone(), cancel.clone());

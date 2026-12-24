@@ -214,6 +214,16 @@ impl Drop for Noted {
     }
 }
 
+/// Returns once a SIGINT came, whoever handles it. An ignored one never comes.
+#[cfg(unix)]
+pub(crate) async fn interrupted() {
+    let _noted = note_for_a_run();
+    let before = unix::noted_so_far();
+    while unix::noted_so_far() == before {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 /// Has the next signal that the loops hold end the process by its default action: their parts are
 /// safe, and neither they nor the main thread may ever come back.
 pub(crate) fn end_at_next() {
@@ -512,6 +522,29 @@ mod unix {
                 (taken.acted, taken.owed) = (taken.at_fork, false);
                 taken.give_back()
             })
+        }
+
+        /// Whether [`note`] is needed; then it is put over the handler of the program's language, which
+        /// that puts back over it with each new one.
+        fn note_on_top(&mut self) -> bool {
+            if !self.held && self.runs == 0 {
+                return false;
+            }
+            let there = sigaction(libc::SIGINT, std::ptr::null());
+            let handler = there.sa_sigaction;
+            let others = [libc::SIG_DFL, libc::SIG_IGN, noting(), ours()];
+            // Only ever over the first: another that was put over the note may call it.
+            let is_first = [libc::SIG_DFL, handler].contains(&NOTED_OVER.load(Ordering::SeqCst));
+            if is_first && !others.contains(&handler) && there.sa_flags & libc::SA_SIGINFO == 0 {
+                // First, for the signal may come at once.
+                NOTED_OVER.store(handler, Ordering::SeqCst);
+                let mut over = there;
+                over.sa_sigaction = noting();
+                if let Some(there) = replace(libc::SIGINT, &over, |current| current == handler) {
+                    self.noted_over = Some(there);
+                }
+            }
+            true
         }
 
         fn note_no_more(&mut self) {
@@ -890,10 +923,12 @@ mod unix {
 
     /// When the last SIGINT came that [`note`] saw and nobody has asked for, or 0.
     static NOTED_AT: AtomicI64 = AtomicI64::new(0);
+    static NOTED: AtomicUsize = AtomicUsize::new(0);
     static NOTED_OVER: AtomicUsize = AtomicUsize::new(libc::SIG_DFL);
 
     extern "C" fn note(signal: libc::c_int) {
         NOTED_AT.store(now_ns(), Ordering::SeqCst);
+        NOTED.fetch_add(1, Ordering::SeqCst);
         let handler = NOTED_OVER.load(Ordering::SeqCst);
         if ![libc::SIG_DFL, libc::SIG_IGN].contains(&handler) {
             // SAFETY: the address of a handler that takes the signal alone, as it was installed.
@@ -921,25 +956,19 @@ mod unix {
         }
     }
 
+    /// How many SIGINTs [`note`] saw. Lays it first, over a handler that was set since.
+    pub(super) fn noted_so_far() -> usize {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(registry) = state.as_mut() {
+            registry.note_on_top();
+        }
+        NOTED.load(Ordering::SeqCst)
+    }
+
     pub(super) fn note_interrupts() -> Option<Duration> {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-        let registry = state
-            .as_mut()
-            .filter(|registry| registry.held || registry.runs > 0)?;
-        let there = sigaction(libc::SIGINT, std::ptr::null());
-        let handler = there.sa_sigaction;
-        let others = [libc::SIG_DFL, libc::SIG_IGN, noting(), ours()];
-        // Only ever over the first: another that was put over the note may call it.
-        let is_first = [libc::SIG_DFL, handler].contains(&NOTED_OVER.load(Ordering::SeqCst));
-        if is_first && !others.contains(&handler) && there.sa_flags & libc::SA_SIGINFO == 0 {
-            // First, for the signal may come at once.
-            NOTED_OVER.store(handler, Ordering::SeqCst);
-            let mut over = there;
-            over.sa_sigaction = noting();
-            // The program's language puts its own back over this one with each new handler.
-            if let Some(there) = replace(libc::SIGINT, &over, |current| current == handler) {
-                registry.noted_over = Some(there);
-            }
+        if !state.as_mut()?.note_on_top() {
+            return None;
         }
         match NOTED_AT.swap(0, Ordering::SeqCst) {
             0 => None,
