@@ -133,11 +133,12 @@ pub fn env_contract_to_wire(contract: &crate::EnvContract) -> Result<rlmesh_spac
     contract.to_wire()
 }
 
-/// SIGINT stays Python's.
+/// SIGINT stays Python's, unless it would end the process, and the env would not be closed.
 pub fn foreground_sigterm_scope(
     trigger: crate::lifecycle::ShutdownTrigger,
 ) -> crate::env::signals::SignalScope {
-    crate::env::signals::enter_with(trigger, false)
+    let sigint = crate::env::signals::interrupts_by_default();
+    crate::env::signals::enter_with(trigger, sigint)
 }
 
 /// Leaves the signals to the program while its robot loop runs: a foreground serve takes them
@@ -180,10 +181,16 @@ pub fn note_for_a_run() -> Noted {
     crate::env::signals::note_for_a_run()
 }
 
-/// Returns once a Ctrl-C came, whoever handles it.
+/// Runs `set`, by which the program's language sets another handler of its own for SIGINT, and keeps
+/// the native ones that lie over it: a library's, and what [`note_interrupts`] needs.
+pub fn keep_the_native<R>(set: impl FnOnce() -> R) -> R {
+    crate::env::signals::keep_the_native(set)
+}
+
+/// The result is ready once a Ctrl-C came after this call, whoever handles it.
 #[cfg(unix)]
-pub async fn interrupted() {
-    crate::env::signals::interrupted().await;
+pub fn interrupted() -> impl Future<Output = ()> + Send + 'static {
+    crate::env::signals::interrupted()
 }
 
 /// Whether SIGINT stopped the last run on a robot in this thread, whatever its outcome says.

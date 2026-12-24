@@ -290,9 +290,11 @@ async fn interrupted() {
 pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) -> tokio_util::sync::DropGuard {
     let over = tokio_util::sync::CancellationToken::new();
     let serve = over.clone();
+    // From before the serve can be reached.
+    let interrupted = interrupted();
     tokio::spawn(async move {
         tokio::select! {
-            () = interrupted() => {
+            () = interrupted => {
                 tracing::info!(pid = std::process::id(), "shutdown requested via SIGINT");
                 shutdown.trigger("sigint");
             }

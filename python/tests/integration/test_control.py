@@ -11,6 +11,7 @@ import sys
 import textwrap
 import threading
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1639,12 +1640,13 @@ def test_a_ctrl_c_ends_no_loop_that_began_after_it_and_leaves_the_handlers_as_th
     run = f"""
 van = rlmesh.numpy.Robot("van", session=sys.argv[1])
 van.add("wheel", WHEEL)
+here = []
 def loop():
     l, r = Motor("left"), Motor("right")
     with cart.control({{"right": r.stop, "left": l.stop}}) as ticks:
         for commands in ticks:
             play(commands, {{"left": l, "right": r}})
-            if turns == 10: say("here")
+            if turns >= 10 and not here: here.append(1); say("here")
 def after():
     with van.control({{"wheel": lambda: None}}) as ticks:
         for tick, commands in enumerate(ticks):
@@ -1836,11 +1838,11 @@ def STOPPING(name):
             threading.Event().wait()
     say(name, "stopped")
 def loop():
-    l, r = Motor("left"), Motor("right")
+    l, r, moved = Motor("left"), Motor("right"), set()
     with cart.control({"right": r.stop, "left": l.stop}) as ticks:
         for commands in ticks:
-            play(commands, {"left": l, "right": r})
-            if turns >= 10:
+            play(commands, {"left": l, "right": r}); moved.update(commands)
+            if turns >= 10 and len(moved) == 2:
                 turning.set()
                 END
 def start(daemon=True):
@@ -2570,10 +2572,15 @@ def beside():
 @pytest.mark.parametrize("begins", ["before", "after"])
 @pytest.mark.parametrize(
     "waits",
-    ["asyncio.run(sleeps_long())", "waiting.set(); time.sleep(5)", "waits()"],
-    ids=["asyncio.run", "one sleep", "short sleeps"],
+    [
+        *("asyncio.run(sleeps_long())", "waiting.set(); time.sleep(5)", "waits()"),
+        "waiting.set(); rlmesh.EnvServer(Env(), ':0').serve()",
+    ],
+    ids=["asyncio.run", "one sleep", "short sleeps", "a serve"],
 )
-@pytest.mark.parametrize("then", ["returns", "goes on", "starts anew"])
+@pytest.mark.parametrize(
+    "then", ["returns", "goes on", "starts anew", "returns, beside a library"]
+)
 def test_a_caught_ctrl_c_ends_what_began_before_it_and_nothing_else(
     program: Callable[..., Program], waits: str, what: str, begins: str, then: str
 ) -> None:
@@ -2584,6 +2591,7 @@ def test_a_caught_ctrl_c_ends_what_began_before_it_and_nothing_else(
     }[begins]
     does = {
         "returns": "pass",
+        "returns, beside a library": "pass",
         "goes on": "over.wait(20); say('main goes on')",
         "starts anew": "threading.Thread(target=drives, args=('new',)).start(); anew.wait(20)",
     }[then]
@@ -2621,6 +2629,10 @@ def drives(name):
     except KeyboardInterrupt: say(name, "ended")
     over.set()
 van.connect(); cart.connect().arm()
+if {"library" in then}:
+    # A native handler that calls the one from before it, as those of drivers do.
+    import faulthandler
+    faulthandler.register(signal.SIGINT, file=open(os.devnull, "w"), chain=True)
 {begin}
 try: {waits}
 except KeyboardInterrupt:
@@ -2672,6 +2684,147 @@ except KeyboardInterrupt: say("served")
     cart.process.send_signal(INT)
     assert cart.end() == 0, cart.errors
     assert sorted(cart.lines) == ["ended", "here", "served"]
+
+
+#: As Qt's event loop: no signal ends it, and Python runs nothing meanwhile.
+ONE_NATIVE_CALL = """
+import ctypes
+native, other = ctypes.CDLL(None), ctypes.c_ulong()
+endless = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(lambda _: threading.Event().wait())
+def exec_():
+    native.pthread_create(ctypes.byref(other), None, endless, None)
+    native.pthread_join(other, None)
+"""
+
+
+@pytest.mark.parametrize("sent", [INT, TERM], ids=["SIGINT", "SIGTERM"])
+@pytest.mark.parametrize("waits", ["exec_()", "waits()", "main()"])
+def test_a_ctrl_c_with_its_default_action_ends_the_program_once_the_parts_are_safe(
+    program: Callable[..., Program], waits: str, sent: signal.Signals
+) -> None:
+    start = "" if waits == "main()" else "threading.Thread(target=main).start(); "
+    run = f"signal.signal(signal.SIGINT, signal.SIG_DFL); {start}{waits}"
+    cart = program("say('here')", setup=SWALLOWS + ONE_NATIVE_CALL, run=run)
+    cart.until("here")
+    cart.process.send_signal(sent)
+    assert cart.end() in (-sent, 128 + sent), cart.errors
+    stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert stops[-2:] == STOPPED, cart.lines[-6:]
+
+
+def test_a_sigterm_ends_a_program_whose_own_ctrl_c_handler_ends_nothing(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+signal.signal(signal.SIGINT, lambda *_: say("own"))
+threading.Thread(target=main).start(); asyncio.run(asyncio.sleep(3600))
+"""
+    cart = program("say('here')", run=run)
+    cart.until("here")
+    cart.process.send_signal(TERM)
+    assert cart.end() in (-TERM, 128 + TERM), cart.errors
+    stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert stops[-2:] == STOPPED, cart.lines[-6:]
+
+
+@pytest.mark.parametrize("sent", [INT, TERM, None], ids=str)
+def test_a_write_of_a_daemons_loop_that_lands_as_the_program_ends_is_stopped(
+    program: Callable[..., Program], sent: signal.Signals | None
+) -> None:
+    setup = """
+rlmesh._control._LIMIT_S = 30
+stopped = threading.Event()
+def STOPPING(name): name == "left" and stopped.set()
+"""
+    ending = """
+up.set(); say("here"); stopped.wait(); threading.main_thread().join()
+time.sleep(0.3); l.turn(3.0); say("landed"); turns = -10**9
+"""
+    ends = f"os.kill(os.getpid(), {int(sent)}); time.sleep(30)" if sent else "pass"
+    run = f"""
+up = threading.Event()
+threading.Thread(target=main, daemon=True).start(); up.wait()
+try: {ends}
+except KeyboardInterrupt: pass
+"""
+    cart = program(ending, setup=setup, run=run)
+    cart.end()
+    after = cart.lines[cart.lines.index("landed") :]
+    assert after.count("left stop") == 1, (cart.lines[-9:], cart.errors)
+
+
+def test_one_ctrl_c_ends_a_run_that_is_set_up_beside_one_in_the_main_thread(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+class Presses(rlmesh.RunHooks):
+    def on_run_start(self, _): os.kill(os.getpid(), signal.SIGINT)
+class Drives(rlmesh.RunHooks):
+    def on_step(self, event): driving.set()
+def run(name, hooks):
+    try: Turn().run(f"{sys.argv[1]}/cart", clock=clock, mode="shadow", hooks=hooks)
+    except KeyboardInterrupt: say(name, "ended")
+driving = threading.Event(); cart.connect().arm()
+def second(): driving.wait(); run("second", Presses())
+other = threading.Thread(target=second); other.start()
+run("first", Drives())
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    assert cart.end() in (0, 1, -INT), cart.errors
+    assert sorted(cart.lines) == ["first ended", "second ended"], cart.errors
+
+
+def test_a_run_in_a_daemon_thread_gives_the_robot_back_after_a_caught_ctrl_c(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+# Its look comes only every so often: here never before the program has returned.
+look = rlmesh._control._Signals.look_of_a_run
+def late(signals):
+    looks = look(signals)
+    def later(*args):
+        if threading.main_thread().is_alive(): looks(*args)
+    return later
+rlmesh._control._Signals.look_of_a_run = late
+driving = threading.Event()
+class Drives(rlmesh.RunHooks):
+    def on_step(self, event): driving.set()
+def run():
+    try: Turn().run(f"{sys.argv[1]}/cart", clock=clock, mode="shadow", hooks=Drives())
+    except BaseException as error: say("run", type(error).__name__)
+cart.connect().arm(); threading.Thread(target=run, daemon=True).start(); driving.wait()
+waited = rlmesh._control.wait_for_the_robots
+def told(limit, stops=None):
+    say("stops it" if stops is not None else "waits"); return waited(limit, stops)
+rlmesh._control.wait_for_the_robots = told
+signal.signal(signal.SIGINT, signal.default_int_handler)  # Over the run's own.
+rlmesh._control.note_interrupts()
+try: os.kill(os.getpid(), signal.SIGINT); time.sleep(5)
+except KeyboardInterrupt: say("caught")
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    assert cart.end() == 0, cart.errors
+    assert "stops it" in cart.lines[cart.lines.index("caught") :], cart.lines
+
+
+def test_a_librarys_native_handler_still_hears_a_ctrl_c_once_a_loop_has_run(
+    program: Callable[..., Program], tmp_path: Path
+) -> None:
+    heard = tmp_path / "heard"
+    run = f"""
+import faulthandler
+faulthandler.register(signal.SIGINT, file=open({str(heard)!r}, "w"), chain=True)
+loop = threading.Thread(target=main); loop.start(); loop.join(); say("here")
+try: time.sleep(60)
+except KeyboardInterrupt: say("caught")
+"""
+    cart = program("break", run=run)
+    cart.until("here")
+    assert not heard.read_text()
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-1] == "caught"
+    assert "most recent call first" in heard.read_text()
 
 
 def test_a_ctrl_c_that_a_run_had_first_wakes_the_main_thread_from_one_long_call(
@@ -2946,6 +3099,8 @@ while True: time.sleep(0.01)
     cart = program(ending, setup=setup, run=run)
     assert cart.end() == 143, cart.errors
     before = cart.lines[: cart.lines.index("is closed")]
+    # The loop closes the robot too, and then its drivers.
+    before = [line for line in before if not line.endswith(" closed")]
     last = {line.split()[0]: line for line in before}
     assert last == {"right": "right stopped", "left": "left stopped"}, cart.lines[-9:]
 

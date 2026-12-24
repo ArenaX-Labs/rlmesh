@@ -239,6 +239,14 @@ pub fn note_interrupts() -> Option<f64> {
     rlmesh::binding::note_interrupts().map(|ago| ago.as_secs_f64())
 }
 
+/// Call `set`, which sets a Python handler for SIGINT, and keep the native ones that lie over
+/// Python's: `signal.signal` takes them off.
+#[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
+#[pyfunction]
+pub fn keep_the_native(set: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    rlmesh::binding::keep_the_native(|| set.call0().map(Bound::unbind))
+}
+
 /// Give `signum` its default action, whatever handles it. Python still runs its handler for one
 /// that came before.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]

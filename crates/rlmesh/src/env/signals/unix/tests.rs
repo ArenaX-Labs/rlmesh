@@ -1,5 +1,7 @@
 use super::super::enter_run;
 use super::*;
+use std::sync::atomic::AtomicI32;
+
 use crate::ext::CancelToken;
 use tokio_util::sync::CancellationToken;
 
@@ -171,10 +173,10 @@ fn a_serve_leaves_the_signals_to_a_robot_loop_and_is_stopped_by_it() {
     let _before = super::super::enter(before.clone());
     install_programs();
     hold(true);
-    assert_eq!(current(), programs());
+    assert!(is_note(current()));
     let during = crate::lifecycle::ShutdownTrigger::new();
     let during_scope = super::super::enter(during.clone());
-    assert_eq!(current(), programs(), "a serve that starts meanwhile");
+    assert!(is_note(current()), "a serve that starts meanwhile");
     stop_serves("sigint");
     assert!(during_scope.interrupted());
     for stopped in [&before, &during] {
@@ -709,11 +711,11 @@ fn an_interrupt_is_noted_for_a_run_in_another_thread_and_the_programs_handler_co
     assert!(run.end(false), "nothing had looked yet as it ended");
     until_the_program_had(1);
     assert!(!robot().end(false));
-    assert_eq!(current(), noting(), "it closes, or is set up");
+    assert!(is_note(current()), "it closes, or is set up");
     assert!(note_interrupts().is_some());
     hold(true);
     hold(false);
-    assert_eq!(current(), noting(), "a loop beside it is over");
+    assert!(is_note(current()), "a loop beside it is over");
     let main_threads = robot();
     drop(noted);
     drop(main_threads);
@@ -731,7 +733,7 @@ fn an_interrupt_is_noted_for_the_loops_and_left_to_the_programs_handler() {
     hold(true);
     for came in 1..3 {
         assert!(note_interrupts().is_none());
-        assert_eq!(current(), noting());
+        assert!(is_note(current()));
         raise(libc::SIGINT);
         assert_eq!(PROGRAMS.load(Ordering::SeqCst), came);
         assert!(note_interrupts().is_some());
@@ -746,35 +748,400 @@ fn an_interrupt_is_noted_for_the_loops_and_left_to_the_programs_handler() {
     sigaction(libc::SIGINT, &action(libc::SIG_DFL));
 }
 
-#[test]
-fn a_handler_that_calls_the_one_before_it_is_put_over_the_note_and_nothing_goes_in_circles() {
-    static BEFORE: AtomicUsize = AtomicUsize::new(0);
-    static RAN: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn a_drivers(signal: libc::c_int) {
-        RAN.fetch_add(1, Ordering::SeqCst);
-        // SAFETY: the address of the handler that was there before.
-        let call: extern "C" fn(libc::c_int) =
-            unsafe { std::mem::transmute(BEFORE.load(Ordering::SeqCst)) };
-        call(signal);
+/// As drivers and ROS clients do: each calls the handler that was there before it.
+mod library {
+    use super::*;
+
+    static BEFORE: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+    static INFORMED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+    pub(super) static RAN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+    pub(super) static SENDER: AtomicI32 = AtomicI32::new(0);
+
+    fn before(n: usize, signal: libc::c_int, info: *mut libc::siginfo_t, of: *mut libc::c_void) {
+        RAN[n].fetch_add(1, Ordering::SeqCst);
+        let handler = BEFORE[n].load(Ordering::SeqCst);
+        // SAFETY: the address of the handler that was there before, called by its flags.
+        unsafe {
+            if INFORMED[n].load(Ordering::SeqCst) {
+                std::mem::transmute::<usize, Informed>(handler)(signal, info, of);
+            } else {
+                std::mem::transmute::<usize, extern "C" fn(libc::c_int)>(handler)(signal);
+            }
+            *errno() = 5;
+        }
     }
+
+    extern "C" fn plain(signal: libc::c_int) {
+        before(0, signal, std::ptr::null_mut(), std::ptr::null_mut());
+    }
+
+    extern "C" fn informed(signal: libc::c_int, info: *mut libc::siginfo_t, of: *mut libc::c_void) {
+        // SAFETY: the system's, or handed on.
+        SENDER.store(unsafe { (*info).si_pid() }, Ordering::SeqCst);
+        before(1, signal, info, of);
+    }
+
+    /// 0 is a plain one, 1 one with extended information.
+    pub(super) fn install(n: usize) -> usize {
+        let mut new = action(
+            [
+                plain as extern "C" fn(libc::c_int) as usize,
+                informed as Informed as usize,
+            ][n],
+        );
+        if n == 1 {
+            new.sa_flags = libc::SA_SIGINFO;
+        }
+        let there = sigaction(libc::SIGINT, &new);
+        INFORMED[n].store(there.sa_flags & libc::SA_SIGINFO != 0, Ordering::SeqCst);
+        BEFORE[n].store(there.sa_sigaction, Ordering::SeqCst);
+        new.sa_sigaction
+    }
+}
+
+#[test]
+fn the_note_lies_over_every_handler_and_each_runs_once() {
+    use library::{RAN, SENDER, install};
+    // What lies on SIGINT before the loop, and what is put there while it drives: 0 and 1 are the
+    // library's, 2 is the program's language's, which calls nobody.
+    let orders: [(&[usize], &[usize]); 8] = [
+        (&[], &[0]),
+        (&[], &[1]),
+        (&[0], &[]),
+        (&[1], &[]),
+        (&[], &[0, 1]),
+        (&[1], &[2]),
+        (&[1], &[2, 0]),
+        (&[], &[1, 2]),
+    ];
+    for (first, later) in orders {
+        let ended = ended_by(|| {
+            install_programs();
+            without_a_watcher();
+            let mut calls = [0, 0];
+            let mut put = |n: &usize| match n {
+                2 => {
+                    install_programs();
+                    calls = [0, 0];
+                }
+                n => {
+                    install(*n);
+                    calls[*n] = 1;
+                }
+            };
+            first.iter().for_each(&mut put);
+            hold(true);
+            assert!(note_interrupts().is_none());
+            for n in later {
+                put(n);
+                assert!(note_interrupts().is_none());
+                assert!(is_note(current()));
+            }
+            let ran = || [&RAN[0], &RAN[1], &PROGRAMS].map(|ran| ran.swap(0, Ordering::SeqCst));
+            for _ in 0..2 {
+                raise(libc::SIGINT);
+                assert_eq!(ran(), [calls[0], calls[1], 1], "{first:?} {later:?}");
+                assert!(note_interrupts().is_some());
+            }
+            if calls[1] == 1 {
+                // SAFETY: a plain libc call.
+                assert_eq!(SENDER.load(Ordering::SeqCst), unsafe { libc::getpid() });
+            }
+            hold(false);
+            assert!(!is_note(current()));
+            raise(libc::SIGINT);
+            assert_eq!(ran(), [calls[0], calls[1], 1], "over: {first:?} {later:?}");
+        });
+        assert_eq!(ended, None, "{first:?} {later:?}");
+    }
+}
+
+#[test]
+fn a_call_of_the_note_that_begins_as_another_takes_its_place_hands_on() {
     let ended = ended_by(|| {
         install_programs();
         without_a_watcher();
-        let drivers = action(a_drivers as extern "C" fn(libc::c_int) as usize);
-        for came in 1..3 {
-            hold(true);
-            assert!(note_interrupts().is_none());
-            if came == 1 {
-                let there = sigaction(libc::SIGINT, &drivers);
-                BEFORE.store(there.sa_sigaction, Ordering::SeqCst);
-            }
+        hold(true);
+        assert!(note_interrupts().is_none());
+        let begun = |place: libc::sighandler_t| {
+            // SAFETY: the note's function, which the system had begun to call.
+            unsafe { std::mem::transmute::<usize, extern "C" fn(libc::c_int)>(place)(libc::SIGINT) }
+        };
+        let place = current();
+        // As the language's `signal` does, before the note is put back.
+        install_programs();
+        begun(place);
+        assert_eq!(PROGRAMS.load(Ordering::SeqCst), 1);
+        assert!(note_interrupts().is_some());
+        hold(false);
+        assert_eq!(current(), programs());
+        begun(place);
+        assert_eq!(PROGRAMS.load(Ordering::SeqCst), 2);
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn a_library_that_puts_back_the_place_it_found_is_not_called_any_more() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        // Over the note, and over ours while a run is there.
+        for runs in [false, true] {
+            let noted = super::super::note_for_a_run();
+            note_interrupts();
+            let run =
+                runs.then(|| super::super::enter_robot(Default::default(), Default::default()));
+            let there = sigaction(libc::SIGINT, std::ptr::null());
+            library::install(0);
+            note_interrupts();
+            sigaction(libc::SIGINT, &there);
+            raise(libc::SIGINT);
+            act();
+            drop(run);
+            until_the_program_had(1);
+            assert_eq!(library::RAN[0].load(Ordering::SeqCst), 0);
+            drop(noted);
+            assert_eq!(current(), programs());
+            PROGRAMS.store(0, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn a_serve_that_waits_for_an_interrupt_and_the_loops_guard_both_hear_of_it() {
+    install_programs();
+    without_a_watcher();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    hold(true);
+    for guard_first in [false, true] {
+        let heard = runtime.block_on(async {
+            // One from before is not its own.
             assert!(note_interrupts().is_none());
             raise(libc::SIGINT);
+            let mut serve = std::pin::pin!(super::super::interrupted());
             assert!(note_interrupts().is_some());
-            hold(false);
-            let ran = [&RAN, &PROGRAMS].map(|ran| ran.load(Ordering::SeqCst));
+            assert!(futures::poll!(serve.as_mut()).is_pending());
+            raise(libc::SIGINT);
+            let before = guard_first.then(note_interrupts).flatten();
+            serve.await;
+            before.or_else(note_interrupts)
+        });
+        assert!(heard.is_some());
+    }
+    hold(false);
+    assert_eq!(current(), programs());
+    sigaction(libc::SIGINT, &action(libc::SIG_DFL));
+}
+
+#[test]
+fn a_second_serve_takes_an_interrupt_with_the_default_action_too() {
+    use super::super::{enter_with, interrupts_by_default};
+    without_a_watcher();
+    let serves = [(); 2].map(|()| {
+        assert!(interrupts_by_default());
+        let trigger = crate::lifecycle::ShutdownTrigger::new();
+        (enter_with(trigger.clone(), true), trigger)
+    });
+    raise(libc::SIGINT);
+    act();
+    assert!(
+        serves
+            .iter()
+            .all(|(_, trigger)| trigger.reason().as_deref() == Some("sigint"))
+    );
+    drop(serves);
+    assert_eq!(current(), libc::SIG_DFL);
+    install_programs();
+    assert!(!interrupts_by_default());
+    sigaction(libc::SIGINT, &action(libc::SIG_DFL));
+}
+
+#[test]
+fn a_run_beside_a_library_sends_its_interrupt_on_once_and_as_of_when_it_came() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        for n in [0, 1] {
+            // The run's own handler lies over the note, and the library's over that.
+            let noted = super::super::note_for_a_run();
+            note_interrupts();
+            let run = super::super::enter_robot(Default::default(), Default::default());
+            library::install(n);
+            assert!(note_interrupts().is_none());
+            raise(libc::SIGINT);
+            assert_eq!(PROGRAMS.load(Ordering::SeqCst), 0);
+            assert!(note_interrupts().is_some());
+            act();
+            let ended = now_ns();
+            drop(run);
+            until_the_program_had(1);
+            assert!(LAST_AT.load(Ordering::SeqCst) < ended);
+            drop(noted);
+            raise(libc::SIGINT);
+            until_the_program_had(2);
+            PROGRAMS.store(0, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn an_interrupt_after_one_that_was_sent_on_to_the_program_alone_has_its_own_time() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        for run_again in [false, true] {
+            let run = super::super::enter_robot(Default::default(), Default::default());
+            raise(libc::SIGINT);
+            act();
+            // Nothing is there that would note it.
+            drop(run);
+            until_the_program_had(1);
+            assert_ne!(SENT_ON.load(Ordering::SeqCst), 0);
+            let began = now_ns();
+            if run_again {
+                let run = super::super::enter_robot(Default::default(), Default::default());
+                SENT_AT.store(0, Ordering::SeqCst);
+                raise(libc::SIGINT);
+                assert!(HEARD_AT.load(Ordering::SeqCst) > began);
+                act();
+                drop(run);
+                until_the_program_had(2);
+            } else {
+                hold(true);
+                note_interrupts();
+                raise(libc::SIGINT);
+                assert!(LAST_AT.load(Ordering::SeqCst) > began);
+                hold(false);
+            }
+            PROGRAMS.store(0, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn a_run_that_is_set_up_beside_another_hears_of_the_interrupt_that_ends_that_one() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        let first = super::super::enter_robot(Default::default(), Default::default());
+        // Ours lies over it, so there is nothing to note it yet.
+        let second = super::super::note_for_a_run();
+        assert!(note_interrupts().is_none());
+        assert_eq!(current(), ours());
+        let began = now_ns();
+        raise(libc::SIGINT);
+        act();
+        drop(first);
+        until_the_program_had(1);
+        assert!(note_interrupts().is_some());
+        assert!(LAST_AT.load(Ordering::SeqCst) > began);
+        drop(second);
+        assert_eq!(current(), programs());
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn a_note_that_a_library_lies_over_stays_and_hands_on() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        hold(true);
+        assert!(note_interrupts().is_none());
+        let theirs = library::install(1);
+        hold(false);
+        assert_eq!(current(), theirs);
+        for came in 1..3 {
+            raise(libc::SIGINT);
+            let ran = [&library::RAN[1], &PROGRAMS].map(|ran| ran.load(Ordering::SeqCst));
             assert_eq!(ran, [came, came]);
         }
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn an_ignored_interrupt_stays_ignored_and_one_with_the_default_action_is_the_loops() {
+    let ended = ended_by(|| {
+        without_a_watcher();
+        for (handler, takes) in [(libc::SIG_IGN, None), (libc::SIG_DFL, Some(libc::SIGINT))] {
+            sigaction(libc::SIGINT, &action(handler));
+            hold(true);
+            assert!(note_interrupts().is_none());
+            raise(libc::SIGINT);
+            assert!(note_interrupts().is_none());
+            assert_eq!(taken(), takes);
+            end_at_next();
+        }
+        raise(libc::SIGINT);
+    });
+    assert_eq!(ended, Some(libc::SIGINT), "the second one ends it at once");
+}
+
+#[test]
+fn a_new_handler_of_the_language_leaves_the_librarys_and_the_note_in_place() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        library::install(1);
+        for held in [false, true] {
+            hold(held);
+            note_interrupts();
+            let there = current();
+            keep_the_native(|| {
+                install_programs();
+                raise(libc::SIGINT);
+            });
+            assert_eq!(current(), there);
+            raise(libc::SIGINT);
+            let ran = [&library::RAN[1], &PROGRAMS].map(|ran| ran.swap(0, Ordering::SeqCst));
+            assert_eq!(ran, [1, 2]);
+        }
+        // Over ours it goes, for a block of the main thread's own.
+        hold(true);
+        take_for_loops(libc::SIGINT);
+        assert_eq!(current(), ours());
+        keep_the_native(install_programs);
+        assert!(is_note(current()));
+        // Where the program had none, the language's stays.
+        hold(false);
+        sigaction(libc::SIGINT, &action(libc::SIG_DFL));
+        keep_the_native(install_programs);
+        assert_eq!(current(), programs());
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn the_note_keeps_errno_and_ends_a_circle_for_each_thread_by_itself() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        hold(true);
+        assert!(note_interrupts().is_none());
+        library::install(0);
+        assert!(note_interrupts().is_none());
+        std::thread::scope(|threads| {
+            for _ in 0..4 {
+                threads.spawn(|| {
+                    for _ in 0..200 {
+                        // SAFETY: this thread's own `errno`.
+                        unsafe { *errno() = 77 };
+                        note::<1>(libc::SIGINT);
+                        assert_eq!(unsafe { *errno() }, 77);
+                    }
+                });
+            }
+        });
+        let ran = [&library::RAN[0], &PROGRAMS].map(|ran| ran.load(Ordering::SeqCst));
+        assert_eq!(ran, [800, 800]);
     });
     assert_eq!(ended, None);
 }

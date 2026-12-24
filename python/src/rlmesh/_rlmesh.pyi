@@ -112,6 +112,7 @@ __all__ = [
     "eval_report",
     "hold_signals",
     "identity_key",
+    "keep_the_native",
     "launch_identity",
     "launched_address",
     "load_run_result",
@@ -1214,6 +1215,12 @@ def hold_signals(held: builtins.bool) -> None:
 def identity_key(identity: builtins.str) -> builtins.str:
     r"""
     The address key of a host identity.
+    """
+
+def keep_the_native(set: typing.Any) -> typing.Any:
+    r"""
+    Call `set`, which sets a Python handler for SIGINT, and keep the native ones that lie over
+    Python's: `signal.signal` takes them off.
     """
 
 def launch_identity() -> tuple[builtins.str, builtins.str]:
