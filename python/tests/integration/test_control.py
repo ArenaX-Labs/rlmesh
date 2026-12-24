@@ -1451,8 +1451,12 @@ def waits():
 
 @pytest.mark.parametrize(
     "waits",
-    ["waits()", "asyncio.run(sleeps())", "rlmesh.EnvServer(Env(), ':0').serve()"],
-    ids=["Python's handler", "asyncio's", "a serve's"],
+    [
+        *("waits()", "asyncio.run(sleeps())", "rlmesh.EnvServer(Env(), ':0').serve()"),
+        # One call that begins before the loop, and runs no Python code meanwhile.
+        *("time.sleep(60)", "asyncio.run(asyncio.sleep(60))"),
+    ],
+    ids=["Python's handler", "asyncio's", "a serve's", "asleep", "asleep in asyncio"],
 )
 @pytest.mark.parametrize("first", ["loop", "main"])
 def test_a_ctrl_c_that_the_main_thread_swallows_ends_the_loop_and_it_may_start_again(
@@ -1551,6 +1555,45 @@ threading.Thread(target=lambda: (away.wait(), os.kill(os.getpid(), signal.SIGINT
     assert cart.end() == -INT, cart.errors
     stopped = ["right stop", "right stopped", "left stop", "left stopped"]
     assert cart.after_the_last_turn()[:4] == stopped, cart.lines[-9:]
+
+
+@pytest.mark.parametrize("waits", ["waits()", "time.sleep(60)"], ids=["", "asleep"])
+def test_a_ctrl_c_ends_no_loop_that_began_after_it_and_leaves_the_handlers_as_they_were(
+    program: Callable[..., Program], waits: str
+) -> None:
+    run = f"""
+van = rlmesh.numpy.Robot("van", session=sys.argv[1])
+van.add("wheel", WHEEL)
+def loop():
+    l, r = Motor("left"), Motor("right")
+    with cart.control({{"right": r.stop, "left": l.stop}}) as ticks:
+        for commands in ticks:
+            play(commands, {{"left": l, "right": r}})
+            if turns == 10: say("here")
+def after():
+    with van.control({{"wheel": lambda: None}}) as ticks:
+        for tick, commands in enumerate(ticks):
+            if tick > 60: say("it drove on"); break
+threading.excepthook = lambda error: None
+van.connect(); cart.connect().arm()
+first = threading.Thread(target=loop); second = threading.Thread(target=after)
+first.start()
+with Swallows(): {waits}
+second.start(); first.join(); second.join()
+def interrupted():
+    try:
+        os.kill(os.getpid(), signal.SIGINT); time.sleep(5)
+    except KeyboardInterrupt: return signal.getsignal(signal.SIGINT) is signal.default_int_handler
+say("handlers", interrupted())
+child = os.fork()
+if not child: os._exit(0 if interrupted() else 1)
+say("child", os.waitpid(child, 0)[1])
+"""
+    cart = program("pass", setup=SWALLOWS, run=run)
+    cart.until("here")
+    cart.process.send_signal(INT)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-3:] == ["it drove on", "handlers True", "child 0"], cart.errors
 
 
 def test_a_loop_drives_through_a_ctrl_c_that_the_program_has_a_handler_for(

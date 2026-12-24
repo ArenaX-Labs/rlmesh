@@ -124,6 +124,7 @@ __all__ = [
     "names_revision_mismatch",
     "nested_predict",
     "normalize_connect_address",
+    "note_interrupts",
     "pair_suites",
     "parse_address",
     "predict_seed",
@@ -1244,6 +1245,12 @@ def normalize_connect_address(address: typing.Optional[builtins.str] = None) -> 
     The participant address ``address`` stands for.
     """
 
+def note_interrupts() -> typing.Optional[builtins.float]:
+    r"""
+    Note every SIGINT while the signals are held, beside the handler that gets it. The seconds since
+    the last one, if one came since the last call.
+    """
+
 def pair_suites(names: typing.Optional[typing.Sequence[builtins.str]] = None) -> builtins.list[builtins.str]:
     r"""
     The crypto suites `names` lists, or without it those a server in this process allows
@@ -1336,10 +1343,10 @@ def validate_workflow_edition(edition: builtins.str) -> builtins.str:
     The edition, trimmed; raises for one this build does not know.
     """
 
-def wait_for_the_robots(limit_s: builtins.float, stops: builtins.bool) -> None:
+def wait_for_the_robots(limit_s: builtins.float, stops: typing.Optional[builtins.float] = None) -> None:
     r"""
     Wait until every run on a robot that a signal stopped has given it back, `limit_s` at most.
-    `stops` every such run first.
+    Stop first every such run that began before a time `stops` seconds ago.
     """
 
 def waits_for_poll() -> builtins.bool:

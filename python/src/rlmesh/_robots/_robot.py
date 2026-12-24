@@ -352,6 +352,8 @@ class Robot(Generic[ArrayT]):
         on, as long as the main thread runs. A thread that opens one block
         after the other by itself, and catches that error, goes on so too.
         To drive through a Ctrl-C, install a SIGINT handler of your own.
+        For up to 0.1 s after you change it while a loop runs, a Ctrl-C may
+        still miss the loop or end it by the old handler.
         A run of a model on a robot ends in the same way. If the main thread
         waits in one long call such as ``time.sleep``, or in ``asyncio.run``,
         when a SIGTERM comes, it ends as for Ctrl-C.

@@ -169,9 +169,15 @@ pub fn end_at_next_signal() {
 }
 
 /// Waits until every run on a robot that something stopped has given it back, for `limit` at most.
-/// `stops` them all first.
-pub fn wait_for_the_robots(limit: std::time::Duration, stops: bool) {
+/// It stops first those that began before a time as long ago as `stops`.
+pub fn wait_for_the_robots(limit: std::time::Duration, stops: Option<std::time::Duration>) {
     crate::env::signals::wait_for_the_robots(limit, stops);
+}
+
+/// Notes every SIGINT while a robot loop holds the signals, beside the handler that gets it, and
+/// says how long ago the last one came since this was asked before.
+pub fn note_interrupts() -> Option<std::time::Duration> {
+    crate::env::signals::note_interrupts()
 }
 
 pub fn default_signal(signal: i32) {
