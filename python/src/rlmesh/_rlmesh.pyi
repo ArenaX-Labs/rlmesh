@@ -112,6 +112,7 @@ __all__ = [
     "eval_report",
     "hold_signals",
     "identity_key",
+    "keep_the_native",
     "launch_identity",
     "launched_address",
     "load_run_result",
@@ -1028,6 +1029,16 @@ class V2Robot:
         still stands, on a closed robot too, and in an e-stop, after
         `reports_safe(True)`, each whose safe function has not worked since.
         """
+    def counts(self, path: builtins.str) -> builtins.bool:
+        r"""
+        Whether the command of the last `due` for the group of `path` may
+        still go to its motor: no stop has come since, and its lease stands.
+        """
+    def take_back(self, path: builtins.str) -> None:
+        r"""
+        The command of the last `due` for the group of `path` did not go to
+        its motor. A hold then repeats the one before it.
+        """
     def reports_safe(self, reports: builtins.bool) -> None:
         r"""
         A control loop begins or ends that says with `made_safe` whether each
@@ -1214,6 +1225,12 @@ def hold_signals(held: builtins.bool) -> None:
 def identity_key(identity: builtins.str) -> builtins.str:
     r"""
     The address key of a host identity.
+    """
+
+def keep_the_native(set: typing.Any) -> typing.Any:
+    r"""
+    Call `set`, which sets a Python handler for SIGINT, and keep the native ones that lie over
+    Python's: `signal.signal` takes them off.
     """
 
 def launch_identity() -> tuple[builtins.str, builtins.str]:

@@ -285,7 +285,7 @@ class Robot(Generic[ArrayT]):
         return cast("list[Held]", self._live.held)
 
     def control(self, safe: Mapping[str, Callable[[], object]]) -> Control:
-        """Run the robot's control loop, and leave no part on its last command.
+        """Run the robot's control loop, and make its parts safe when commands stop or it ends.
 
         ::
 
@@ -308,6 +308,17 @@ class Robot(Generic[ArrayT]):
         at the highest control rate of the commanded parts, and a late one
         skips those it missed. In asyncio, write ``async for`` in the same
         plain ``with``.
+
+        **Use the commands only within their own tick, and write them in the
+        loop.** A program that keeps them, copies them or gives them to another
+        thread can leave a motor on after an e-stop.
+
+        **Look for each command right before you write it,** as above, or loop
+        over ``commands.items()``. A stop may come while an earlier write of the
+        same tick is under way. When you then look, the part is no longer there,
+        and its safe function has run. Taking its command without looking raises
+        ``KeyError``, which ends the block. Once the loop goes on to its next
+        tick or ends, the commands of the last one are empty.
 
         ``safe`` has one function for each commanded part: what does its
         declared ``safe`` behaviour. It runs once each time commands stop (a
@@ -352,10 +363,36 @@ class Robot(Generic[ArrayT]):
         the parts if the loop was there before the server, and else it ends the
         program with a motor on its last command.
 
+        **A signal handler of your own that ends the program has to end the loop
+        too,** or the loop's thread has to be a daemon. Python waits for every
+        other thread. If the handler only ends the main thread, as with
+        ``sys.exit``, the loop drives on until the next signal. Let one flag end
+        both, as the guide "Drive a robot" shows.
+
+        A loop in a daemon thread ends when Python ends the program. Python
+        first waits for the workers of a ``ThreadPoolExecutor``, and the loop
+        drives until they are done. An exit hook that you register with
+        ``atexit`` while a loop drives can run before its motors are stopped.
+        Close your driver after the loop, not in an exit hook. RLMesh wakes the
+        main thread at the program's end, and that can interrupt system calls
+        of the driver's C library there.
+
+        To drive the robot home at the end, do it after the loop and before the
+        program ends, in a ``finally``. A block that an exit hook enters ends at
+        once.
+
+        If the program gave SIGINT its default action, as Qt programs often do,
+        a Ctrl-C ends it like SIGTERM: the parts are made safe first.
+
         **Press Ctrl-C once, and wait.** A second signal while the motors are
         being stopped can end the program with a motor on: the loop may be
         inside a write that lands after the stop. A motor that has to stop in
         every case needs a stop of its own, outside this program.
+
+        **A write to the driver that takes longer than 1 s** may still land after
+        the last stop when the program ends with its loop in a daemon thread,
+        for which Python does not wait. Drive from an ordinary thread, or give
+        the driver a shorter timeout.
 
         **Run the loop in the main thread if you can.** In another one, a
         Ctrl-C ends the loop at once, its parts safe, and the loop raises a
@@ -376,10 +413,12 @@ class Robot(Generic[ArrayT]):
         ``Thread.join()`` or on a lock without a timeout, or once it is over.
         Let it wait in steps: ``while thread.is_alive(): thread.join(0.1)``.
 
-        Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``, a
-        crash in native code or a power loss, while the process is frozen, or
-        while a driver written in C hangs holding Python's lock. That takes a
-        hardware watchdog.
+        Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``,
+        ``os.execv``, a crash in native code or a power loss, while the process
+        is frozen, or while a driver written in C hangs holding Python's lock.
+        That takes a hardware watchdog. A ``multiprocessing`` child started by
+        fork ends like ``os._exit`` up to Python 3.12: end its loop before it
+        returns.
         """
         return Control(
             self, safe, self._commanded, lambda due: Tick(due, self._bridge).value
@@ -403,7 +442,13 @@ class Robot(Generic[ArrayT]):
         self._live.rearm(robot)
 
     def disarm(self) -> None:
-        """Back to DISARMED."""
+        """Back to DISARMED: nobody commands any more, and each part does its safe behaviour.
+
+        A position part first holds its last target for its ``hold_max_ms``.
+        This returns once the session's host has disarmed. A robot that hears
+        nothing from the host at that moment follows its model until its lease
+        runs out, up to 250 ms later by default.
+        """
         self._live.disarm()
 
     def keep(self, label: str = "keep") -> None:

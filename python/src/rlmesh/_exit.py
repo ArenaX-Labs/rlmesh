@@ -87,7 +87,10 @@ def _at_exit() -> None:
             left = _close_bindings(left)
         for model in serving_models:
             with contextlib.suppress(BaseException):
+                model._call_gate.close_within(left)  # pyright: ignore[reportPrivateUsage]
                 model.close()
+                if model._call_gate.gave_up:  # pyright: ignore[reportPrivateUsage]
+                    say("a model is still in a predict; the program ends without it")
         for server in env_servers:
             # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
             held = server._finalizer.detach()  # pyright: ignore[reportPrivateUsage]
@@ -116,7 +119,7 @@ def _close_bindings(limit: float) -> float:
         for binding in bindings
     ]
     if not all(closed):
-        _say(f"a binding did not close within {limit:g} s; the program ends without it")
+        say(f"a binding did not close within {limit:g} s; the program ends without it")
     return max(0.0, ends - time.monotonic())
 
 
@@ -133,7 +136,7 @@ def _leave_python(native: Any, limit: float) -> bool:
             return False
         if waited > _TELL_S and not told and (what := _what_runs(threads)):
             told = True
-            _say(
+            say(
                 f"waiting up to {limit:.0f} s for {what} to return "
                 "before Python exits; Ctrl-C ends the wait"
             )
@@ -141,7 +144,7 @@ def _leave_python(native: Any, limit: float) -> bool:
     return True
 
 
-def _say(text: str) -> None:
+def say(text: str) -> None:
     with contextlib.suppress(Exception):
         print(f"rlmesh: {text}", file=sys.stderr, flush=True)
 

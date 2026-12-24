@@ -222,6 +222,43 @@ def test_ctrl_c_stops_every_foreground_serve_and_the_env_still_closes(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="SIGINT delivery is POSIX-only")
+@pytest.mark.parametrize(
+    "handler",
+    ["signal.default_int_handler", "lambda *_: print('OWN')", "signal.SIG_DFL"],
+    ids=["Python's", "the program's own", "the default action"],
+)
+def test_one_ctrl_c_ends_every_serve_in_another_thread(
+    tmp_path: Path, handler: str
+) -> None:
+    result = _run_child(
+        tmp_path,
+        "import os, signal, threading, time\n"
+        f"signal.signal(signal.SIGINT, {handler})\n"
+        "ready = threading.Semaphore(0)\n"
+        "rlmesh._rlmesh.set_ready_hook(lambda _: ready.release())\n"
+        "def model():\n"
+        '    try: rlmesh.Model(lambda _: 0).serve("127.0.0.1:0", name="model")\n'
+        "    except KeyboardInterrupt: pass\n"
+        '    print("MODEL OVER", flush=True)\n'
+        "def env():\n"
+        '    try: rlmesh.EnvServer(TinyEnv(), "127.0.0.1:0/env").serve()\n'
+        "    except (KeyboardInterrupt, rlmesh.RLMeshException): pass\n"
+        '    print("ENV OVER", flush=True)\n'
+        "serves = [threading.Thread(target=each) for each in (model, env)]\n"
+        "for each in serves: each.start(); assert ready.acquire(timeout=20)\n"
+        "try: os.kill(os.getpid(), signal.SIGINT); time.sleep(0.5)\n"
+        "except KeyboardInterrupt: pass\n"
+        "for each in serves: each.join(20)\n"
+        'print("BOTH OVER" if not any(e.is_alive() for e in serves) else "ONE GOES ON", flush=True)\n'
+        "os._exit(0)\n",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "BOTH OVER" in result.stdout, result.stdout
+    assert result.stdout.count("CLOSE_CALLED") == 1, result.stdout
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGINT delivery is POSIX-only")
 def test_a_second_ctrl_c_interrupts_an_env_call_that_never_returns(
     tmp_path: Path,
 ) -> None:

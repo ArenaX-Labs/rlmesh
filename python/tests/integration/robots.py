@@ -24,7 +24,7 @@ def connect(
 
 @contextmanager
 def driving(
-    robot: str, action: list[float], *actuators: Actuator, **run: Any
+    robot: str, action: Any, *actuators: Actuator, **run: Any
 ) -> Iterator[Future[rlmesh.RunResult]]:
     ended = threading.Event()
 
@@ -39,7 +39,9 @@ def driving(
         native_chunk = 100
 
         def predict_chunk(self, observation: Any, horizon: int) -> Any:
-            return np.tile(np.array(action, np.float32), (100, 1))
+            return np.broadcast_to(
+                np.array(action, np.float32), (100, np.shape(action)[-1])
+            )
 
     model = Constant()
     clock = rlmesh.Clock.wall(tick_hz=50, replan_every=5)

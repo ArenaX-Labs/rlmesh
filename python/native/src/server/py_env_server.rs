@@ -277,19 +277,31 @@ impl PyEnvServer {
     }
 }
 
-async fn shutdown_signal() -> &'static str {
-    tokio::signal::ctrl_c()
-        .await
-        .expect("install Ctrl+C handler");
-    tracing::info!(pid = std::process::id(), "shutdown requested via SIGINT");
-    "sigint"
+#[cfg(unix)]
+use rlmesh::binding::interrupted;
+
+#[cfg(not(unix))]
+async fn interrupted() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
-pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) {
+/// Ends the serve at a Ctrl-C, whoever handles it, until the result is dropped.
+#[must_use]
+pub(crate) fn spawn_signal_shutdown(shutdown: ShutdownTrigger) -> tokio_util::sync::DropGuard {
+    let over = tokio_util::sync::CancellationToken::new();
+    let serve = over.clone();
+    // From before the serve can be reached.
+    let interrupted = interrupted();
     tokio::spawn(async move {
-        let reason = shutdown_signal().await;
-        shutdown.trigger(reason);
+        tokio::select! {
+            () = interrupted => {
+                tracing::info!(pid = std::process::id(), "shutdown requested via SIGINT");
+                shutdown.trigger("sigint");
+            }
+            () = serve.cancelled() => {}
+        }
     });
+    over.drop_guard()
 }
 
 impl PyEnvServer {
@@ -503,9 +515,7 @@ fn run_marked(
                 "EnvService serving on {}",
                 rlmesh_session::address::redact(&address)
             );
-            if foreground {
-                spawn_signal_shutdown(shutdown.clone());
-            }
+            let _interrupts = foreground.then(|| spawn_signal_shutdown(shutdown.clone()));
             match env {
                 PyServerEnv::Lanes(lanes) => {
                     let lanes = WireLaneAdapter::new(lanes).map_err(|err| err.to_string())?;

@@ -176,6 +176,23 @@ impl PyRobot {
             .map_or_else(|_| self.parting.standing(), |robot| robot.standing())
     }
 
+    /// Whether the command of the last `due` for the group of `path` may
+    /// still go to its motor: no stop has come since, and its lease stands.
+    fn counts(&self, path: &str) -> PyResult<bool> {
+        match &*sdk::current(&self.robot) {
+            Some(robot) => robot.counts(path).map_err(session_err),
+            None => Ok(false),
+        }
+    }
+
+    /// The command of the last `due` for the group of `path` did not go to
+    /// its motor. A hold then repeats the one before it.
+    fn take_back(&self, path: &str) -> PyResult<()> {
+        let robot = sdk::current(&self.robot);
+        let robot = robot.as_ref();
+        robot.map_or(Ok(()), |robot| robot.take_back(path).map_err(session_err))
+    }
+
     /// A control loop begins or ends that says with `made_safe` whether each
     /// part's safe function worked, which an e-stop then waits for.
     fn reports_safe(&self, reports: bool) {

@@ -47,6 +47,8 @@ Driving a robot is Experimental. [`shadow_first.py`](../../examples/python/robot
 - Use it only where you can stop the robot by other means. It must never be the only thing between a robot and a person.
 - It checks what you state. It cannot check whether what you state is true.
 - It limits each command. It does not limit speed or force. Set those in the robot's own controller.
+- Its e-stop is software, and does not replace one that cuts the motors' power. A robot whose network is down hears neither an e-stop nor a disarm from another computer. It drives on until its lease runs out, up to 250 ms by default, and then does its safe behaviour.
+- In the robot's own program, use the commands of `robot.control()` only within their own tick, and write them in the loop. A program that keeps them, copies them or gives them to another thread can leave a motor on after an e-stop.
 - It cannot stop a motor when the computer hangs, crashes or loses power. A motor that keeps its last velocity or torque needs a hardware watchdog. That is a timer in the motor controller that stops the motor when commands stop.
 - It has not been tried on motors, over a real network, or on a computer that was really suspended.
 
@@ -167,6 +169,41 @@ On Linux, a robot whose computer slept makes its parts safe as soon as it wakes.
 RLMesh cannot see this on other systems. The robot may go on by itself there, so keep the computer awake.
 
 A program that only stopped for a moment goes on by itself.
+
+### End the robot's program with a signal handler of your own
+
+A signal handler of your own replaces what `robot.control()` does with that signal. The loop then drives on until your program ends it. Python waits for the loop's thread, so a handler that only calls `sys.exit` does not stop the robot.
+
+Let one flag end the loop and the main thread:
+
+```python
+import signal
+import threading
+
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
+
+def drive(robot, bus):
+    with robot.control({"arm": bus.hold}) as ticks:
+        for commands in ticks:
+            if stop.is_set():
+                break
+            if "arm" in commands:
+                bus.write_arm(commands["arm"])
+
+
+def main(robot, bus):
+    loop = threading.Thread(target=drive, args=(robot, bus))
+    loop.start()
+    while loop.is_alive() and not stop.wait(0.1):
+        pass
+    loop.join()
+```
+
+The arm is made safe when the loop leaves its block. To drive it home before the program ends, do that after `loop.join()`, in a `finally`. RLMesh ends a loop that an `atexit` hook starts at once.
+
+End the loop before `os._exit` or `os.execv` too. Both replace or end the program without stopping a motor.
 
 ## Take over and hand back
 

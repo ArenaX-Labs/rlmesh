@@ -8,17 +8,27 @@ import atexit
 import contextlib
 import inspect
 import logging
+import math
 import os
 import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    ItemsView,
+    Iterable,
+    Iterator,
+    KeysView,
+    Mapping,
+    Sequence,
+    ValuesView,
+)
 from functools import partial
 from types import CodeType, FrameType, TracebackType
 from typing import TYPE_CHECKING, Any
 
-from ._exit import raise_after_hook
+from ._exit import raise_after_hook, say
 from ._rlmesh import (
     RLMeshException,
     SessionException,
@@ -27,6 +37,7 @@ from ._rlmesh import (
     end_at_next_signal,
     end_by_signal,
     hold_signals,
+    keep_the_native,
     note_interrupts,
     raise_at_poll,
     stop_serves,
@@ -45,10 +56,15 @@ _log = logging.getLogger("rlmesh")
 
 #: How long a safe function may take.
 _LIMIT_S = 1.0
+#: How long the program may take from `in` to the lookup: a thread that waits for Python's lock does.
+_FOUND_S = 0.02
+_GUARD = "rlmesh-guard"
 #: How often the guard looks whether the program is over.
 _LOOK_S = 0.1
 #: How long the end of the program waits for a loop that does not leave its block.
 _CLOSE_S = 5.0
+#: How long it waits for the guards, whatever holds them up.
+_EXIT_S = 60.0
 
 
 class UnsafeError(RLMeshException):
@@ -153,6 +169,8 @@ class _Signals:
         #: What the program ends with, and whether the main thread knows.
         self.status: int | None = None
         self.told = threading.Event()
+        #: Whether the program's exit has begun, and whether it has done all it can for the loops.
+        self.exits = self.ended = False
         self._noted = False
         #: The program's handlers of each signal, the newest last.
         self._handlers: dict[int, list[Any]] = {}
@@ -162,7 +180,9 @@ class _Signals:
         #: The last uncaught error before a Ctrl-C that Python's own handler took.
         self.error_before: tuple[BaseException | None] | None = None
         #: When the last of them came, and when a guard last acted on one.
-        self._ctrl_c_at = self._guard_acted = 0.0
+        self._ctrl_c_at = self._guard_acted = self._woken_at = 0.0
+        #: Whether the last look at the note found no handler of the program's own.
+        self._was_pythons = False
         #: Held from taking the note of one until `_ctrl_c_at` tells of it.
         self._noting = threading.RLock()
         #: What an `UnsafeError` came out in place of: the next block raises it.
@@ -178,7 +198,7 @@ class _Signals:
         with self._lock:
             if control not in self._loops:
                 if not self._loops:
-                    self._kept = None
+                    self._kept, self._was_pythons = None, False
                 self._refuse("no control loop starts")
                 if main and control not in self._open:
                     # First, or a signal in between would have no loop to hand it on.
@@ -191,7 +211,8 @@ class _Signals:
                 self._noted = True
                 _log.warning(
                     "robot.control() runs outside the main thread: Ctrl-C, SIGTERM and "
-                    "SIGHUP end this loop too, unless the program has a handler of its own"
+                    "SIGHUP end this loop too, unless the program has a handler of its own. "
+                    "Such a handler has to end this loop as well, or its thread has to be a daemon"
                 )
             # The main thread may wait in one call for long, and `_install` with it.
             self._heed_the_note()
@@ -213,6 +234,9 @@ class _Signals:
             if self.told.is_set() and not self._loops and self.unheeded is None:
                 self.status = None
             return
+        if self.exits and what is not None:
+            _log.warning("%s: the program is ending", what)
+            raise SystemExit
         status = self.status
         # What began after a Ctrl-C that the program caught goes on when the main thread returns.
         starts = what is not None
@@ -238,12 +262,16 @@ class _Signals:
         def look(starts: bool, interrupted: bool = False) -> None:
             if not main:
                 self._heed_the_note(for_a_run=True)
+                self.wake_the_exit()
             if starts:
                 with self._lock:
                     self._refuse("no run on a robot starts")
+                _come_first_at_exit()
                 if main:
                     self.heed()
             elif not main:
+                if self.exits:
+                    raise SystemExit
                 self._refuse(None)
                 if interrupted or self.came_since(began):
                     raise KeyboardInterrupt
@@ -268,13 +296,19 @@ class _Signals:
             )
             if handler == self._on_signal:
                 if self._open:  # A guard may have put the native one over it.
-                    signal.signal(signum, handler)
-            elif over or (handler is signal.SIG_DFL and signum != signal.SIGINT):
+                    self._put(signum, handler)
+            elif over or handler is signal.SIG_DFL:
                 known = self._handlers.setdefault(signum, [])
                 if handler in known:
                     known.remove(handler)
                 known.append(handler)
-                signal.signal(signum, self._on_signal)
+                self._put(signum, self._on_signal)
+
+    def _put(self, signum: int, handler: Any) -> Any:
+        """Set a handler, and keep a library's native one, which `signal.signal` would take off."""
+        if signum == signal.SIGINT and callable(handler):
+            return keep_the_native(partial(signal.signal, signum, handler))
+        return signal.signal(signum, handler)
 
     def _driving(self) -> list[Control]:
         """The loops whose parts a signal still has to make safe."""
@@ -429,7 +463,7 @@ class _Signals:
             if default:
                 _run_handlers()
             for signum, handler in before.items():
-                signal.signal(signum, handler)
+                self._put(signum, handler)
         finally:
             if signal.SIGINT in signums:
                 # A serve may have them by now. No call in between, for a Ctrl-C may cut it.
@@ -516,8 +550,6 @@ class _Signals:
                 stop_serves(signal.Signals(signum).name.lower())
             if callable(handler):
                 _handled(handler, signum, frame)
-            elif signum == signal.SIGINT:
-                raise KeyboardInterrupt
             else:
                 raise SystemExit(128 + signum)
         finally:
@@ -554,6 +586,20 @@ class _Signals:
         if threading.current_thread() is not main and main.is_alive():
             ask_thread(main.ident or 0)
 
+    def wake_the_exit(self) -> None:
+        """Have the main thread hear of a signal while it waits for threads at the program's end.
+
+        The system may give one to any thread, and Python's handler runs only in the main one,
+        which would sleep on.
+        """
+        ident = threading.main_thread().ident or 0
+        waits = _is_inside(sys._current_frames().get(ident), _SHUTDOWN)  # pyright: ignore[reportPrivateUsage]
+        now = time.monotonic()
+        if waits and now > self._woken_at + _LOOK_S and os.name == "posix":
+            self._woken_at = now
+            if signal.getsignal(signal.SIGURG) in (signal.SIG_DFL, None):
+                ask_thread(ident)
+
     def came_since(self, began: float) -> bool:
         """Whether such a Ctrl-C came after that time."""
         with self._noting:
@@ -568,7 +614,7 @@ class _Signals:
 
     def goes_over(self, handler: Callable[[int, FrameType | None], None]) -> Any:
         """Put a serve's handler of SIGINT on, under this module's where a loop drives."""
-        before = signal.signal(signal.SIGINT, handler)
+        before = self._put(signal.SIGINT, handler)
         self._install()
         return before
 
@@ -580,10 +626,11 @@ class _Signals:
     ) -> bool:
         """What that handler asks as it begins: whether this module has acted, and called it.
 
-        A loop may have begun since, and this module's is not over it yet. No
-        signal may cut the stops, nor wait for them in the middle of them.
+        A loop may have begun since, and this module's is not over it yet, or
+        only since Python chose which handler to call. No signal may cut the
+        stops, nor wait for them in the middle of them.
         """
-        if signal.getsignal(signum) != handler:
+        if self._running.get(signum) == handler:
             return False
         self._install()
         if signal.getsignal(signum) == handler:
@@ -596,7 +643,7 @@ class _Signals:
         known = self._handlers.get(signal.SIGINT, [])
         if handler in known:
             known.remove(handler)
-        signal.signal(signal.SIGINT, before)
+        self._put(signal.SIGINT, before)
         self._install()
 
     def _end_loops(self, signum: int) -> None:
@@ -613,6 +660,15 @@ class _Signals:
         if unheeded is not None:
             raise unheeded
 
+    def _programs_interrupt(self) -> Any:
+        """The handler of SIGINT that lies under this module's, if that is on."""
+        handler = signal.getsignal(signal.SIGINT)
+        if handler != self._on_signal:
+            return handler
+        known = (self._handlers[signal.SIGINT] or [None])[-1]
+        # While it runs, `_forward` has it off the list.
+        return self._running.get(signal.SIGINT, known)
+
     def _heed_the_note(self, *, for_a_run: bool = False) -> None:
         """Have every Ctrl-C noted, and act on one that the main thread may never tell of.
 
@@ -621,19 +677,25 @@ class _Signals:
         others = for_a_run or any(control not in self._open for control in self._loops)
         if not others:
             return
-        handler = signal.getsignal(signal.SIGINT)
-        if handler == self._on_signal:
-            known = (self._handlers[signal.SIGINT] or [None])[-1]
-            # While it runs, `_forward` has it off the list.
-            handler = self._running.get(signal.SIGINT, known)
-        if not _is_pythons(handler):
-            note_interrupts()
+        handler = self._programs_interrupt()
+        # The program may have set its own only after the Ctrl-C.
+        now = handler is None or _is_pythons(handler)
+        pythons, self._was_pythons = now or self._was_pythons, now
+        if not pythons:
+            if note_interrupts() is not None:
+                # The system may have given it to any thread, and the main one sleeps on.
+                ask_thread(threading.main_thread().ident or 0)
         elif (ago := self._noted_ago()) is not None:
             self._guard_acted = time.monotonic()
             self.ctrl_c(ago)
 
+    def main_lives(self) -> bool:
+        """Whether the main thread is at the program. A signal can cut the exit short that marks it as over."""
+        return threading.main_thread().is_alive() and not self.exits
+
     def look(self) -> None:
         """End the program for a signal nothing else handles, from a guard's thread."""
+        self.wake_the_exit()
         main = threading.main_thread()
         interrupt = signal.getsignal(signal.SIGINT)
         self._heed_the_note()
@@ -644,7 +706,7 @@ class _Signals:
             if not self._open:
                 # Only the main thread runs Python's handlers, and it may be long in one native
                 # call. The program may also have put a handler on and taken it off again.
-                for signum in filter(self._is_ours, _ENDING):
+                for signum in filter(self._is_ours, _SIGNALS):
                     take_signal(signum)
                     if not self._is_ours(signum) and main.ident is not None:
                         # The program put a handler on meanwhile, which lies under it now.
@@ -660,7 +722,8 @@ class _Signals:
                 # A loop may hang in its driver for good, and the main thread anywhere.
                 self._holds, self._ends = False, True
                 end_at_next_signal()
-        ident = main.ident if main.is_alive() else None
+        # Past the program's end too: Python waits there for every thread that is no daemon.
+        ident = None if self.exits else main.ident
         if ident is None:
             self.told.set()
         else:
@@ -679,7 +742,7 @@ class _Signals:
             return
         # The main thread waits in one call that only a signal of Python's own ends.
         self.told.set()
-        if callable(interrupt):
+        if _is_pythons(self._programs_interrupt()):
             _thread.interrupt_main()
             ask_thread(ident)
         else:
@@ -758,6 +821,94 @@ _stopping = threading.local()
 _unsafe: dict[str, _Unsafe] = {}
 
 
+class _Commands(dict[str, Any]):
+    """The commands of one tick, each checked again as the program takes it.
+
+    Another part's driver may have been at work since the tick, and a stop has
+    come. Such a command is gone, and its part is safe.
+    """
+
+    def __init__(self, control: Control, commands: dict[str, Any]) -> None:
+        super().__init__(commands)
+        self._control = control
+        self._given = frozenset(commands)
+        #: When each was found to count, until one is taken: a yes holds for the lookup after it.
+        self._found = dict.fromkeys(commands, time.monotonic())
+        self.taken: set[str] = set()
+
+    def lose(self, path: str) -> None:
+        super().pop(path, None)
+
+    def renew(self, commands: dict[str, Any]) -> None:
+        super().update(commands)
+
+    def __contains__(self, path: object) -> bool:
+        if not super().__contains__(path):
+            return False
+        self._control._check(self, str(path))  # pyright: ignore[reportPrivateUsage]
+        found = super().__contains__(path)
+        if found:
+            self._found[str(path)] = time.monotonic()
+        return found
+
+    def __getitem__(self, path: str) -> Any:
+        if time.monotonic() - self._found.get(path, -1.0) > _FOUND_S:
+            _ = path in self
+        value = super().get(path, self)
+        if value is self and path in self._given:
+            raise KeyError(
+                f"the command for {path} no longer counts: its part was stopped and is safe, "
+                f'or the loop has gone on. Ask with `if "{path}" in commands` or '
+                f'`commands.get("{path}")` right before each write'
+            )
+        self._found.clear()
+        self.taken.add(path)
+        return super().__getitem__(path) if value is self else value
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def __iter__(self) -> Iterator[str]:
+        return (path for path in [*super().__iter__()] if path in self)
+
+    def get(self, path: str, default: Any = None) -> Any:
+        return self[path] if path in self else default
+
+    def __reversed__(self) -> Iterator[str]:
+        return (path for path in [*super().__reversed__()] if path in self)
+
+    def setdefault(self, path: str, default: Any = None) -> Any:
+        return self[path] if path in self else super().setdefault(path, default)
+
+    def pop(self, path: str, *default: Any) -> Any:
+        if path in self:
+            _ = self[path]
+        return super().pop(path, *default)
+
+    def popitem(self) -> tuple[str, Any]:
+        for path in self:
+            return path, self.pop(path)
+        raise KeyError("no command is left in this tick")
+
+    def copy(self) -> dict[str, Any]:
+        return dict(self.items())
+
+    def __or__(self, other: Any) -> Any:
+        return self.copy() | other
+
+    def __ror__(self, other: Any) -> Any:
+        return other | self.copy()
+
+    def keys(self) -> Any:
+        return KeysView(self)
+
+    def items(self) -> Any:
+        return ItemsView(self)
+
+    def values(self) -> Any:
+        return ValuesView(self)
+
+
 class Control:
     """What ``Robot.control`` returns: ``with`` it, and loop over it."""
 
@@ -804,7 +955,12 @@ class Control:
         self._told = 0
         self._still = _unsafe.setdefault(robot.name, _Unsafe())
         self._stopped = self._idle = False
+        self._stopped_at = math.inf
         self._period = 0.0
+        #: The last tick's commands, and which there were.
+        self._handed: _Commands | None = None
+        self._given: tuple[str, ...] = ()
+        self._handovers: list[tuple[str, tuple[str, str, str]]] = []
         #: Whether a Ctrl-C came meanwhile that the program has no handler for.
         self._interrupted = False
         #: Whether what stood on a command from before is safe, or failed to be.
@@ -847,11 +1003,12 @@ class Control:
                 self._began = True
             if self._unsafe:
                 raise self._error() from next(iter(self._unsafe.values()))
+            _come_first_at_exit()
             # Not a daemon: Python waits for it, so a program that ends some other way is covered.
             threading.Thread(
                 target=self._guard,
                 args=(self._over,),
-                name="rlmesh-guard",
+                name=_GUARD,
                 daemon=False,
             ).start()
             _signals.deliver()
@@ -895,7 +1052,7 @@ class Control:
         assert self._over is not None
         other = self._robot._control  # pyright: ignore[reportPrivateUsage]
         if other is not None and other is not self and not other._ended():
-            self._stopped = True  # What stands is that block's.
+            self._mark_stopped()  # What stands is that block's.
         else:
             self._robot._control = self  # pyright: ignore[reportPrivateUsage]
         with self._turn:
@@ -904,7 +1061,7 @@ class Control:
                     standing = {*self._native.owed(), *self._still.errors}
                     self._make_safe(standing - self._unsafe.keys())
                 self._native.reports_safe(False)
-                self._stopped = True
+                self._mark_stopped()
             # Last: until then no other block of this robot begins, whose parts this would stop.
             self._over.set()
 
@@ -919,6 +1076,7 @@ class Control:
             self._exit()
             raise StopIteration
         _outside(time.sleep, self._wait_s())
+        self._look()
         return self._tick()
 
     async def __anext__(self) -> dict[str, Any]:
@@ -926,7 +1084,13 @@ class Control:
             self._exit()
             raise StopAsyncIteration
         await asyncio.sleep(self._wait_s())
+        self._look()
         return self._tick()
+
+    def _look(self) -> None:
+        """Look for a noted Ctrl-C at each tick, so that a new handler hides one no longer than that."""
+        if self._thread is not threading.main_thread():
+            _signals._heed_the_note()  # pyright: ignore[reportPrivateUsage]
 
     def __exit__(
         self,
@@ -935,6 +1099,7 @@ class Control:
         tb: TracebackType | None,
     ) -> None:
         main = threading.current_thread() is threading.main_thread()
+        self._end_tick()
         if main:
             _signals.take(self)
         came = exc
@@ -981,7 +1146,25 @@ class Control:
             self._make_safe([*standing, *self._unsafe], back=True)
             if last:
                 self._native.reports_safe(False)
-            self._stopped = True
+            self._mark_stopped()
+
+    def _mark_stopped(self) -> None:
+        if not self._stopped:
+            self._stopped, self._stopped_at = True, time.monotonic()
+
+    def _lives(self) -> bool:
+        """Whether the loop's thread runs. Up to Python 3.12 an interrupted ``join`` of it hides that."""
+        if self._thread is threading.main_thread():
+            return _signals.main_lives()
+        return self._thread in threading.enumerate()
+
+    def _may_still_write(self) -> bool:
+        """Whether a write that was under way as the parts stopped may land after that.
+
+        A loop that is not back in time may never be.
+        """
+        away = self._lives() and not self._out.is_set()
+        return away and time.monotonic() < self._stopped_at + _LIMIT_S
 
     def _disown(self) -> None:
         """Make this block do nothing more, in a forked child: a lock may be held for ever there."""
@@ -994,7 +1177,8 @@ class Control:
         """End the loop from another thread. It makes its parts safe itself, if it comes back."""
         assert self._over is not None
         self._over.set()
-        self._out.wait(_LOOK_S)
+        if self._thread is not threading.current_thread():
+            self._out.wait(_LOOK_S)
         self._finish(again=False)
 
     def _robot_closed(self) -> None:
@@ -1005,9 +1189,7 @@ class Control:
 
     def _see_the_loop_out(self) -> None:
         # The loop hears of it at its next tick, and leaves its block at the one after.
-        comes_back = not self._thread.is_alive() or self._out.wait(
-            _LIMIT_S + 2 * self._period
-        )
+        comes_back = not self._lives() or self._out.wait(_LIMIT_S + 2 * self._period)
         self._finish(again=False)
         if not comes_back:
             self._warn("the robot was closed, and its control loop does not come back")
@@ -1058,30 +1240,19 @@ class Control:
 
     def _tick(self) -> dict[str, Any]:
         commands: dict[str, Any] = {}
-        handovers: list[tuple[str, tuple[str, str, str]]] = []
         native = self._native
+        self._end_tick()
         with self._turn:
             if self._ended():
                 return commands
-            standing = native.standing()
             late, away = sorted(self._late), time.monotonic() - self._expected
             if late:
                 self._late.clear()
                 # What the loop did last, after the guard's stop, may have been a command.
-                self._make_safe([*standing, *self._unsafe], back=True)
-            for members in self._groups.values() if not self._unsafe else ():
-                due = native.due(members[0])
-                if due is None:
-                    continue
-                if due.handover is not None:
-                    self._make_safe([due.handover[1]])
-                    handovers.append((members[0], due.handover))
-                elif due.safe is not None:
-                    # An e-stop is for every part, also one that no command moved.
-                    stop = {*standing, *native.standing()}
-                    self._make_safe(path for path in members if path in stop)
-                elif due.fields is not None:
-                    commands[due.path] = self._read(due)
+                self._make_safe([*native.standing(), *self._unsafe], back=True)
+            if not self._unsafe:
+                self._ask([*self._groups.values()], commands)
+            handovers, self._handovers = self._handovers, []
             self._expected = time.monotonic()
         for member, handover in handovers:
             on_handover = self._robot._on_handover  # pyright: ignore[reportPrivateUsage]
@@ -1102,7 +1273,72 @@ class Control:
         if self._late:
             return {}  # A handover took so long that the guard made parts safe meanwhile.
         self._expected = time.monotonic()
-        return commands
+        self._given = tuple(commands)
+        self._handed = _Commands(self, commands)
+        return self._handed
+
+    def _end_tick(self) -> None:
+        """Empty the last tick's commands: whoever kept them, in any thread, has nothing to write."""
+        handed, self._handed = self._handed, None
+        if handed is not None:
+            handed.clear()
+
+    def _ask(self, groups: list[list[str]], commands: dict[str, Any]) -> None:
+        """Put into ``commands`` what ``groups`` are to do now, and make safe what is to stop.
+
+        A stop may come after one of them has answered with a command. That one
+        is asked again before any safe function runs, so that they keep their order.
+        """
+        native, stops = self._native, set[str]()
+        while groups:
+            standing = native.standing()
+            for members in groups:
+                for path in members:
+                    commands.pop(path, None)
+                due = native.due(members[0])
+                if due is None:
+                    continue
+                if due.handover is not None:
+                    stops.add(due.handover[1])
+                    self._handovers.append((members[0], due.handover))
+                elif due.safe is not None:
+                    # An e-stop is for every part, also one that no command moved.
+                    stop = {*standing, *native.standing()}
+                    stops.update(path for path in members if path in stop)
+                elif due.fields is not None:
+                    commands[due.path] = self._read(due)
+            groups = self._outdated(commands) if stops else []
+            for members in groups:
+                native.take_back(members[0])
+        if stops:
+            self._make_safe(stops)
+
+    def _outdated(self, commands: Iterable[str]) -> list[list[str]]:
+        """The groups of those ``commands`` that no longer count."""
+        gone = {path for path in commands if not self._native.counts(path)}
+        return [g for g in self._groups.values() if not gone.isdisjoint(g)]
+
+    def _check(self, commands: _Commands, path: str) -> None:
+        """Take ``path`` out of ``commands`` if it no longer counts, and make safe what has to stop."""
+        if commands is not self._handed:
+            commands.lose(path)
+        if commands is not self._handed or getattr(_stopping, "here", False):
+            return
+        native = self._native
+        with self._turn:
+            if self._ended() or self._unsafe or path in self._late:
+                commands.lose(path)
+            elif not native.counts(path):
+                now = dict.fromkeys(self._given)
+                outdated = self._outdated(now)
+                for members in outdated:
+                    if commands.taken.isdisjoint(members):
+                        native.take_back(members[0])
+                self._ask(outdated, now)
+                commands.lose(path)
+                commands.renew({p: now[p] for p in now if now[p] is not None})
+        if _signals._pending:  # pyright: ignore[reportPrivateUsage]
+            _signals.deliver()
 
     def _make_safe(self, paths: Iterable[str], *, back: bool = False) -> None:
         """Run the safe functions of ``paths`` in the order they were given, and failed ones again.
@@ -1193,9 +1429,12 @@ class Control:
             and (
                 _signals.status is not None
                 or self._interrupted
-                or not (main.is_alive() and self._thread.is_alive())
+                or not (_signals.main_lives() and self._thread.is_alive())
             )
-            and (self._out.is_set() or time.monotonic() < began + _CLOSE_S)
+            and (
+                (self._out.is_set() and not _signals.exits)
+                or time.monotonic() < began + _CLOSE_S
+            )
         ):
             if not (warned or self._out.is_set()) and time.monotonic() > began + 1:
                 warned = True
@@ -1206,35 +1445,60 @@ class Control:
             if not self._out.is_set():
                 with self._turn:
                     self._stop_late()
+            _signals.wake_the_exit()
             time.sleep(0.01)
 
     def _watch(self, over: threading.Event) -> None:
         """Make safe what the loop left standing: when it is not back in time, or is gone."""
-        wait = 0.0
+        wait, alone_since, told = 0.0, math.inf, False
         while not over.wait(wait):
             if self._gone():
                 self._leave()
+                self._see_it_back()
+                if self._lives():
+                    self._stop_once_more()
                 _signals.look()
                 _signals.give_back(self)
                 self._warn("the program ended inside its control loop")
                 return
             wait = self._look_after(over)
+            if not (told or _signals.main_lives()):
+                alone_since = min(alone_since, time.monotonic())
+                if time.monotonic() > alone_since + _LIMIT_S:
+                    told = True
+                    self._warn(
+                        f"the main thread is over, and the control loop of {self._robot.name} "
+                        "drives on until it ends by itself or the next signal comes"
+                    )
         # The loop may still be at its stops, and Python waits for no daemon thread.
         self._leave()
-        main, wait = threading.main_thread(), 0.0
+        wait = 0.0
         # A loop that somebody else ended still holds the signals, and may command a part, until
         # it is back.
-        while main.is_alive() and self._thread.is_alive():
+        while _signals.main_lives() and self._lives():
             if self._out.wait(wait):
                 break
             wait = self._look_after(self._out)
+        self._see_it_back()
         if not self._out.is_set():
-            with self._turn:
-                self._make_safe(self._native.standing())
+            self._stop_once_more()
             _signals.look()
             _signals.give_back(self)
-        if self._unsafe and self._thread.daemon and not main.is_alive():
+        if self._unsafe and self._thread.daemon and not _signals.main_lives():
             self._warn("the program ended with its control loop", _LIMIT_S)
+
+    def _see_it_back(self) -> None:
+        """Hold the program up for a loop that is away: Python waits for no daemon thread.
+
+        One that comes back stops its parts once more itself.
+        """
+        while self._may_still_write() and not self._out.wait(0.01):
+            pass
+
+    def _stop_once_more(self) -> None:
+        with self._turn:
+            if not self._out.is_set():
+                self._make_safe(self._native.standing())
 
     def _look_after(self, over: threading.Event) -> float:
         """Make safe what the loop left alone for too long, unless it is over, and say when to look again."""
@@ -1264,25 +1528,77 @@ class Control:
         """Log beside the guard, which a blocked terminal must not stop."""
         if self._unsafe:
             message = f"{message}; {self._error()}"
-        with contextlib.suppress(RuntimeError):
-            writer = threading.Thread(target=_log.warning, args=(message,), daemon=True)
-            writer.start()
-            writer.join(patience_s)
+        _beside(_log.warning, message, patience_s)
 
     def _gone(self) -> bool:
         """Whether the program is over although nothing left the block."""
-        if threading.main_thread().is_alive():
-            return not self._thread.is_alive()
-        # Python waits for a thread that is no daemon, but whoever pressed Ctrl-C means the loop too.
-        ctrl_c = self._interrupted or _was_interrupted()
-        return self._thread.daemon or ctrl_c or not self._thread.is_alive()
+        if _signals.main_lives():
+            return not self._lives()
+        # Until its exit Python waits for a thread that is no daemon, but whoever pressed Ctrl-C means
+        # the loop too.
+        ends = _signals.exits or self._interrupted or _was_interrupted()
+        return self._thread.daemon or ends or not self._thread.is_alive()
 
 
-@atexit.register
-def _give_the_robots_back() -> None:  # pyright: ignore[reportUnusedFunction]
-    """End the runs in daemon threads, which Python does not wait for, when a signal ends the program."""
-    ends = _signals.status is not None or _was_interrupted()
-    wait_for_the_robots(2.0, 0.0 if ends else None)
+def _end_the_loops_and_runs() -> None:
+    """Make every robot safe at the program's exit: Python waits for no thread any more.
+
+    The motors first. No loop gets a command after this has begun.
+    """
+    if _signals.ended:
+        return
+    _signals.exits = True
+    # A run may not have looked yet since a Ctrl-C that the program caught.
+    _signals._heed_the_note(for_a_run=True)  # pyright: ignore[reportPrivateUsage]
+    for control in _signals._driving():  # pyright: ignore[reportPrivateUsage]
+        control._leave()  # pyright: ignore[reportPrivateUsage]
+    wait_for_the_robots(2.0, 0.0)
+    began, late, told = time.monotonic(), False, False
+    # A guard stops the parts once more after a write that lands late.
+    while any(thread.name == _GUARD for thread in threading.enumerate()):
+        waited = time.monotonic() - began
+        if waited > _EXIT_S:
+            break
+        left = list(_signals._loops)  # pyright: ignore[reportPrivateUsage]
+        if waited > 2 * _LIMIT_S and not late:
+            late = True
+            for control in left:
+                control._stop_once_more()  # pyright: ignore[reportPrivateUsage]
+        if waited > _CLOSE_S + _LIMIT_S and not told:
+            told = True
+            names = ", ".join(control._robot.name for control in left)  # pyright: ignore[reportPrivateUsage]
+            _beside(
+                say,
+                f"waiting up to {_EXIT_S:.0f} s for the control loop of {names or 'a robot'} "
+                "before the program ends; its parts were made safe",
+            )
+        time.sleep(0.01)
+    _signals.ended = True
+
+
+# For good: up to Python 3.12 a hook that is registered while the exit hooks run is not called.
+atexit.register(_end_the_loops_and_runs)
+
+
+def _end_them_first() -> None:
+    _end_the_loops_and_runs()
+
+
+def _come_first_at_exit() -> None:
+    """Before the program's own exit hooks, which may take long or close a driver."""
+    if not _signals.exits:
+        atexit.unregister(_end_them_first)
+        atexit.register(_end_them_first)
+
+
+def _beside(
+    write: Callable[[str], None], message: str, patience_s: float = 0.1
+) -> None:
+    """Write it in a thread of its own, for the output may be blocked."""
+    with contextlib.suppress(RuntimeError):
+        writer = threading.Thread(target=write, args=(message,), daemon=True)
+        writer.start()
+        writer.join(patience_s)
 
 
 def _what_ends(first: BaseException | None, later: BaseException) -> BaseException:
