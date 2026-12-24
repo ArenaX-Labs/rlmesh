@@ -831,7 +831,7 @@ def test_the_parts_are_stopped_before_the_exit_waits_for_a_run_in_the_program(
     program: Callable[..., Program],
 ) -> None:
     setup = """
-import gymnasium as gym
+import contextlib, gymnasium as gym
 from rlmesh import _exit
 class Env(gym.Env):
     observation_space = action_space = gym.spaces.Discrete(2)
@@ -844,7 +844,10 @@ leave_python = _exit._leave_python
 _exit._leave_python = lambda *args: (say("exit waits"), leave_python(*args))
 stepping = threading.Event()
 model = rlmesh.Model(lambda _: 0)
-endless = lambda: model.run(Env(), max_episode_steps=10**9)
+def endless():
+    # The exit may end the env first, and then the run says so.
+    with contextlib.suppress(ConnectionError):
+        model.run(Env(), max_episode_steps=10**9)
 threading.Thread(target=endless, daemon=True).start()
 assert stepping.wait(20)
 """
