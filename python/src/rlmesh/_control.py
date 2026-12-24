@@ -817,16 +817,18 @@ class _Commands(dict[str, Any]):
         return found
 
     def __getitem__(self, path: str) -> Any:
-        found = time.monotonic() - self._found.get(path, -1.0) < _FOUND_S
-        if not found and path not in self and path in self._given:
+        if time.monotonic() - self._found.get(path, -1.0) > _FOUND_S:
+            _ = path in self
+        value = super().get(path, self)
+        if value is self and path in self._given:
             raise KeyError(
-                f"the command for {path} no longer counts: the part was stopped after this "
-                f'tick began, and is safe. Ask with `if "{path}" in commands` or '
+                f"the command for {path} no longer counts: its part was stopped and is safe, "
+                f'or the loop has gone on. Ask with `if "{path}" in commands` or '
                 f'`commands.get("{path}")` right before each write'
             )
         self._found.clear()
         self.taken.add(path)
-        return super().__getitem__(path)
+        return super().__getitem__(path) if value is self else value
 
     def __len__(self) -> int:
         return sum(1 for _ in self)
@@ -1061,7 +1063,7 @@ class Control:
         tb: TracebackType | None,
     ) -> None:
         main = threading.current_thread() is threading.main_thread()
-        self._handed = None
+        self._end_tick()
         if main:
             _signals.take(self)
         came = exc
@@ -1198,7 +1200,8 @@ class Control:
 
     def _tick(self) -> dict[str, Any]:
         commands: dict[str, Any] = {}
-        native, self._handed = self._native, None
+        native = self._native
+        self._end_tick()
         with self._turn:
             if self._ended():
                 return commands
@@ -1233,6 +1236,12 @@ class Control:
         self._given = tuple(commands)
         self._handed = _Commands(self, commands)
         return self._handed
+
+    def _end_tick(self) -> None:
+        """Empty the last tick's commands: whoever kept them, in any thread, has nothing to write."""
+        handed, self._handed = self._handed, None
+        if handed is not None:
+            handed.clear()
 
     def _ask(self, groups: list[list[str]], commands: dict[str, Any]) -> None:
         """Put into ``commands`` what ``groups`` are to do now, and make safe what is to stop.
@@ -1271,6 +1280,8 @@ class Control:
 
     def _check(self, commands: _Commands, path: str) -> None:
         """Take ``path`` out of ``commands`` if it no longer counts, and make safe what has to stop."""
+        if commands is not self._handed:
+            commands.lose(path)
         if commands is not self._handed or getattr(_stopping, "here", False):
             return
         native = self._native
