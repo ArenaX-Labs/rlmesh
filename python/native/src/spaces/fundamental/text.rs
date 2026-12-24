@@ -1,3 +1,4 @@
+use crate::types::if_there;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict};
 use rlmesh_spaces::spaces::*;
@@ -48,37 +49,25 @@ pub fn parse_text<'py>(space: &Bound<'py, PyAny>) -> PyResult<SpaceSpec> {
 }
 
 fn text_charset(space: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(value) = space.getattr("characters")
-        && let Ok(characters) = value.extract::<String>()
-    {
+    let read = |name| if_there(space.py(), space.getattr(name));
+    let text = |value: &Bound<'_, PyAny>| value.extract::<String>().ok();
+    if let Some(characters) = read("characters")?.as_ref().and_then(text) {
         return Ok(characters);
     }
-
-    if let Ok(value) = space.getattr("character_list")
-        && let Some(characters) = iterable_text_charset(&value, false)?
-    {
-        return Ok(characters);
-    }
-
-    if let Ok(value) = space.getattr("character_set")
-        && let Some(characters) = iterable_text_charset(&value, true)?
-    {
-        return Ok(characters);
-    }
-
-    if let Ok(value) = space.getattr("charset") {
-        if value.is_none() {
-            return Ok(String::new());
-        }
-        if let Ok(characters) = value.extract::<String>() {
-            return Ok(characters);
-        }
-        if let Some(characters) = iterable_text_charset(&value, true)? {
+    for (name, sort) in [("character_list", false), ("character_set", true)] {
+        if let Some(value) = read(name)?
+            && let Some(characters) = iterable_text_charset(&value, sort)?
+        {
             return Ok(characters);
         }
     }
-
-    Ok(String::new())
+    let Some(value) = read("charset")?.filter(|value| !value.is_none()) else {
+        return Ok(String::new());
+    };
+    match text(&value) {
+        Some(characters) => Ok(characters),
+        None => Ok(iterable_text_charset(&value, true)?.unwrap_or_default()),
+    }
 }
 
 fn iterable_text_charset(value: &Bound<'_, PyAny>, sort: bool) -> PyResult<Option<String>> {

@@ -248,6 +248,18 @@ def test_an_error_goes_on_past_a_server_that_it_drops() -> None:
         _ = [_native_server(), int("no number")]
 
 
+def test_an_exit_in_a_server_that_another_thread_drops_stays_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    servers = [_native_server()]
+    monkeypatch.setattr(Raises, "place", "close")
+    thread = threading.Thread(target=servers.clear)
+    thread.start()
+    thread.join()
+    for _ in range(100):
+        pass
+
+
 SIGNALLED = """
 import os, signal, sys, threading
 import gymnasium as gym, rlmesh
@@ -389,3 +401,89 @@ def test_an_exit_in_a_users_code_ends_the_program_with_its_code(
         [sys.executable, "-c", PROGRAM, how], capture_output=True, text=True, timeout=60
     )
     assert (ended.returncode, ended.stdout) == (5, ""), ended.stderr
+
+
+class Spaces(Env):
+    observation_space = gym.spaces.Dict(
+        {
+            "box": gym.spaces.Box(-1, 1, (2,), np.float32),
+            "discrete": gym.spaces.Discrete(3),
+            "text": gym.spaces.Text(4),
+        }
+    )
+
+
+def _make_and_stop() -> None:
+    rlmesh.EnvServer(Spaces(), ":0").shutdown()
+
+
+def _bind_and_close() -> None:
+    Model().bind(Spaces()).close()
+
+
+# Python only prints what is raised in a weak reference's callback.
+ONLY_PRINTED = ("weakref.py", "_weakrefset.py", "<frozen importlib._bootstrap>")
+
+
+def _raise_at(line: int, use: Callable[[], None]) -> tuple[str, bool]:
+    """Raises at the ``line``-th line of Python that ``use`` runs: where that is, and if it came out."""
+    seen, where = 0, ""
+
+    def trace(frame: Any, event: str, _: Any) -> Any:
+        nonlocal seen, where
+        seen += event == "line"
+        if seen == line and not where:
+            where = f"{frame.f_code.co_filename}:{frame.f_lineno}"
+            sys.settrace(None)
+            raise Ends
+        return trace
+
+    traced = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        use()
+    except Ends:
+        return where, True
+    finally:
+        sys.settrace(traced)
+    return where, False
+
+
+@pytest.mark.parametrize("use", [_make_and_stop, _bind_and_close])
+def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:
+    use()  # What only a first use imports is not looked at.
+    lost: list[str] = []
+    for line in range(1, 10_000):
+        where, came_out = _raise_at(line, use)
+        if not where:
+            break
+        if not came_out and not where.split(":")[0].endswith(ONLY_PRINTED):
+            lost.append(where)
+    assert line > 100
+    assert lost == []
+
+
+EXITS_AS_IT_ENDS = """
+import sys
+import gymnasium as gym, rlmesh
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(2)
+    def reset(self, **_): return 0, {}
+    def close(self):
+        print("closed", flush=True)
+        sys.exit(7)
+
+bound = rlmesh.Model(lambda _: 0).bind(Env(), close_env=True)
+servers = [rlmesh.EnvServer(Env(), ":0") for _ in range(2)]
+"""
+
+
+def test_an_exit_in_one_envs_close_at_the_end_leaves_no_other_open() -> None:
+    ran = subprocess.run(
+        [sys.executable, "-c", EXITS_AS_IT_ENDS],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout.split() == ["closed"] * 3, ran.stderr

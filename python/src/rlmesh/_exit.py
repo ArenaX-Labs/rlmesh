@@ -53,24 +53,24 @@ _PYTHON_STOPS_THREADS = sys.version_info >= (3, 14)
 def _at_exit() -> None:
     left = _LIMIT_S
     try:
-        # A Ctrl-C ends one of these waits, and the next thing still closes.
+        # A Ctrl-C or an env's own exit ends one of these waits, and the next thing still closes.
         # A binding may drive a model or an env that this process serves.
-        with contextlib.suppress(KeyboardInterrupt):
+        with contextlib.suppress(BaseException):
             left = _close_bindings(left)
         for model in list(serving_models.values()):
-            with contextlib.suppress(Exception, KeyboardInterrupt):
+            with contextlib.suppress(BaseException):
                 model.close()
         for server in list(env_servers):
             # Called through `detach`, as `weakref` ends its finalizers in an exit hook of its own.
             held = server._finalizer.detach()  # pyright: ignore[reportPrivateUsage]
             if held is not None:
-                with contextlib.suppress(Exception, KeyboardInterrupt):
+                with contextlib.suppress(BaseException):
                     held[1](*held[2], at_exit=True)
     finally:
         native = sys.modules.get("rlmesh._rlmesh")
         if os.name == "posix" and native is not None:
             try:
-                with contextlib.suppress(KeyboardInterrupt):
+                with contextlib.suppress(BaseException):
                     _leave_python(native, left)
             finally:
                 native.close_gate(sealed=True, last=True)
@@ -145,9 +145,11 @@ def _before_fork() -> None:
 
 
 def _after_fork() -> None:
-    if threading.current_thread() is threading.main_thread():
-        while _raised:
-            raise_after_hook(_raised.pop(0))
+    if _raised and threading.current_thread() is threading.main_thread():
+        exits = [raised for raised in _raised if isinstance(raised, SystemExit)]
+        first = (exits or _raised)[0]
+        _raised.clear()
+        raise_after_hook(first)
 
 
 def raise_after_hook(raised: BaseException) -> None:
@@ -169,7 +171,13 @@ def raise_after_hook(raised: BaseException) -> None:
             frame = frame.f_back
         return frame is not None
 
+    over, told = threading.Event(), threading.Event()
+
     def tell(*_: object) -> None:
+        # Another thread of ours may send the same signal, also while the hook still runs.
+        if not over.is_set() or told.is_set():
+            return
+        told.set()
         if urgent is not None:
             signal.signal(urgent, before)
         raise raised
@@ -177,10 +185,13 @@ def raise_after_hook(raised: BaseException) -> None:
     def ask() -> None:
         while in_the_hook():
             time.sleep(0.001)
-        if urgent is not None:
-            signal.pthread_kill(main, urgent)
-        else:
+        over.set()
+        if urgent is None:
             sys.modules["rlmesh._rlmesh"].ask_thread(main, tell)
+            return
+        signal.pthread_kill(main, urgent)
+        while not told.wait(0.02):
+            signal.pthread_kill(main, urgent)
 
     # A signal also ends a call that the main thread waits in. Windows has none to spare.
     urgent = getattr(signal, "SIGURG", None)

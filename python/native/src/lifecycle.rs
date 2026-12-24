@@ -271,9 +271,11 @@ pub fn ask_thread(ident: u64, ask: Option<Py<PyAny>>) {
     rlmesh::binding::wake_thread(ident);
 }
 
-/// Have the main thread raise `err` when it next runs Python code, for one that can't be raised here.
+/// Closes what Python drops. It also does that while it raises an error, which `close` would clear.
+/// What `close` returns ends the program: the main thread raises it when it next runs Python code,
+/// and another thread's goes no further.
 #[allow(unsafe_code)]
-pub(crate) fn raise_in_main(py: Python<'_>, err: PyErr) {
+pub(crate) fn close_dropped(py: Python<'_>, close: impl FnOnce() -> Option<PyErr>) {
     extern "C" fn raise(err: *mut std::ffi::c_void) -> std::ffi::c_int {
         crate::gate::attach(|py| {
             // SAFETY: the reference given away below, taken back once.
@@ -282,8 +284,21 @@ pub(crate) fn raise_in_main(py: Python<'_>, err: PyErr) {
         });
         -1
     }
-    // SAFETY: as in `ask_thread`.
-    unsafe { pyo3::ffi::Py_AddPendingCall(Some(raise), err.into_value(py).into_ptr().cast()) };
+    let raised = PyErr::take(py);
+    let in_main = || -> PyResult<bool> {
+        let threading = py.import("threading")?;
+        let this = threading.call_method0("current_thread")?;
+        Ok(this.is(&threading.call_method0("main_thread")?))
+    };
+    if let Some(err) = close()
+        && in_main().unwrap_or(false)
+    {
+        // SAFETY: as in `ask_thread`.
+        unsafe { pyo3::ffi::Py_AddPendingCall(Some(raise), err.into_value(py).into_ptr().cast()) };
+    }
+    if let Some(raised) = raised {
+        raised.restore(py);
+    }
 }
 
 /// Call `hook` with `{kind, participant, address, port, pid}` as each env or model of this
