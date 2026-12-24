@@ -54,8 +54,8 @@ _log = logging.getLogger("rlmesh")
 
 #: How long a safe function may take.
 _LIMIT_S = 1.0
-#: How long after a look at a command it may be taken without another.
-_TAKEN_S = 0.001
+#: How long the program may take from `in` to the lookup: a thread that waits for Python's lock does.
+_FOUND_S = 0.02
 #: How often the guard looks whether the program is over.
 _LOOK_S = 0.1
 #: How long the end of the program waits for a loop that does not leave its block.
@@ -779,24 +779,28 @@ class _Commands(dict[str, Any]):
     def __init__(self, control: Control, commands: dict[str, Any]) -> None:
         super().__init__(commands)
         self._control = control
-        self._checked = dict.fromkeys(commands, time.monotonic())
+        self._given = frozenset(commands)
+        #: When each was found to count, until one is taken: a yes holds for the lookup after it.
+        self._found = dict.fromkeys(commands, time.monotonic())
 
     def __contains__(self, path: object) -> bool:
         if not super().__contains__(path):
             return False
         self._control._check(self, str(path))  # pyright: ignore[reportPrivateUsage]
-        self._checked[str(path)] = time.monotonic()
-        return super().__contains__(path)
+        found = super().__contains__(path)
+        if found:
+            self._found[str(path)] = time.monotonic()
+        return found
 
     def __getitem__(self, path: str) -> Any:
-        # So that `in` holds for the lookup right after it.
-        if time.monotonic() - self._checked.get(path, 0.0) > _TAKEN_S:
-            _ = path in self
-        if path in self._checked and not super().__contains__(path):
+        found = time.monotonic() - self._found.get(path, -1.0) < _FOUND_S
+        if not found and path not in self and path in self._given:
             raise KeyError(
-                f"{path} was stopped after this tick began, and has no command any more: "
-                f'look with `if "{path}" in commands` right before each write'
+                f"the command for {path} no longer counts: the part was stopped after this "
+                f'tick began, and is safe. Ask with `if "{path}" in commands` or '
+                f'`commands.get("{path}")` right before each write'
             )
+        self._found.clear()
         return super().__getitem__(path)
 
     def __len__(self) -> int:
@@ -816,6 +820,7 @@ class _Commands(dict[str, Any]):
 
     def pop(self, path: str, *default: Any) -> Any:
         _ = path in self
+        self._found.clear()
         return super().pop(path, *default)
 
     def popitem(self) -> tuple[str, Any]:

@@ -47,6 +47,7 @@ Driving a robot is Experimental. [`shadow_first.py`](../../examples/python/robot
 - Use it only where you can stop the robot by other means. It must never be the only thing between a robot and a person.
 - It checks what you state. It cannot check whether what you state is true.
 - It limits each command. It does not limit speed or force. Set those in the robot's own controller.
+- Its e-stop is software, and does not replace one that cuts the motors' power. A robot whose network is down hears neither an e-stop nor a disarm from another computer. It drives on until its lease runs out, up to 250 ms by default, and then does its safe behaviour.
 - It cannot stop a motor when the computer hangs, crashes or loses power. A motor that keeps its last velocity or torque needs a hardware watchdog. That is a timer in the motor controller that stops the motor when commands stop.
 - It has not been tried on motors, over a real network, or on a computer that was really suspended.
 

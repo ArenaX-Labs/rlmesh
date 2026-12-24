@@ -2424,6 +2424,22 @@ def test_a_stop_during_a_handover_keeps_the_commands_of_its_tick_back(
         robot.arm()
 
 
+class Stops:
+    """In place of a loop: from the `at`th look on, every part is stopped."""
+
+    def __init__(self, at: int = 1) -> None:
+        self.at = at
+
+    def _check(self, commands: dict[str, Any], path: str) -> None:
+        self.at -= 1
+        if self.at <= 0:
+            dict.pop(commands, path, None)
+
+
+def commands_of_a_tick(loop: Stops) -> dict[str, Any]:
+    return _control._Commands(cast("Any", loop), {"left": 3.0, "right": 3.0})  # pyright: ignore[reportPrivateUsage]
+
+
 @pytest.mark.parametrize(
     "take",
     [
@@ -2446,20 +2462,30 @@ def test_a_stop_during_a_handover_keeps_the_commands_of_its_tick_back(
 def test_no_way_to_take_a_command_passes_a_stop_by(
     take: Callable[[dict[str, Any]], Any],
 ) -> None:
-    class Stopped:
-        def _check(self, commands: dict[str, Any], path: str) -> None:
-            dict.pop(commands, path, None)
-
-    def commands() -> dict[str, Any]:
-        return _control._Commands(cast("Any", Stopped()), {"left": 3.0, "right": 3.0})  # pyright: ignore[reportPrivateUsage]
-
-    assert not take(commands())
+    commands = commands_of_a_tick(Stops())
+    assert not take(commands)
     with pytest.raises(KeyError, match="no command is left"):
-        commands().popitem()
-    late = commands()
-    assert "left" not in late
-    with pytest.raises(KeyError, match="left was stopped after this tick began"):
-        late["left"]
+        commands.popitem()
+
+
+def test_a_yes_to_in_holds_for_the_lookup_right_after_it_and_no_longer() -> None:
+    stops = Stops(at=2)
+    commands = commands_of_a_tick(stops)
+    assert "left" in commands
+    stops.at = 0
+    assert commands["left"] == 3.0
+    with pytest.raises(KeyError, match=r"command for left no longer counts.*is safe"):
+        commands["left"]
+
+    stops = Stops(at=3)
+    commands = commands_of_a_tick(stops)
+    assert "left" in commands
+    assert "right" in commands
+    assert commands["left"] == 3.0
+    stops.at = 0  # As a slow write of `left` ends.
+    with pytest.raises(KeyError, match="command for right no longer counts"):
+        commands["right"]
+    assert commands.get("right") is None
 
 
 def test_an_e_stop_stops_a_part_that_no_command_moved_too(host: rlmesh.Host) -> None:

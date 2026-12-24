@@ -314,8 +314,8 @@ class Robot(Generic[ArrayT]):
         same tick is under way. The commands know that: a part that was stopped
         is no longer in them, and its safe function has run. Taking such a
         command without looking raises ``KeyError``, which ends the block. If
-        you take all commands out first and write them afterwards, a motor can
-        get an old command after an e-stop.
+        you take all commands out first and write them afterwards, as with
+        ``dict(commands)``, a motor can get an old command after an e-stop.
 
         ``safe`` has one function for each commanded part: what does its
         declared ``safe`` behaviour. It runs once each time commands stop (a
@@ -411,7 +411,13 @@ class Robot(Generic[ArrayT]):
         self._live.rearm(robot)
 
     def disarm(self) -> None:
-        """Back to DISARMED."""
+        """Back to DISARMED: nobody commands any more, and each part does its safe behaviour.
+
+        A position part first holds its last target for its ``hold_max_ms``.
+        This returns once the session's host has disarmed. A robot that hears
+        nothing from the host at that moment follows its model until its lease
+        runs out, up to 250 ms later by default.
+        """
         self._live.disarm()
 
     def keep(self, label: str = "keep") -> None:
