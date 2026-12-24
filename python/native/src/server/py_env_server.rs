@@ -334,17 +334,13 @@ impl Drop for PyEnvServer {
 
             if let ServerState::Ready(resources) = previous {
                 crate::gate::attach(|py| {
-                    // Python also drops a server while it raises an error, which closing would clear.
-                    let raised = PyErr::take(py);
-                    let closed = crate::gate::detach(py, || cleanup_ready_resources(*resources));
-                    if let Err(err) = closed
-                        && crate::types::ends_program(py, &err)
-                    {
-                        crate::lifecycle::raise_in_main(py, err);
-                    }
-                    if let Some(raised) = raised {
-                        raised.restore(py);
-                    }
+                    crate::lifecycle::close_dropped(py, || {
+                        let closed =
+                            crate::gate::detach(py, || cleanup_ready_resources(*resources));
+                        closed
+                            .err()
+                            .filter(|err| crate::types::ends_program(py, err))
+                    });
                 });
             }
         }

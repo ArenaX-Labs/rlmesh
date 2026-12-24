@@ -99,7 +99,9 @@ def _run_handlers() -> None:
     try:
         signal.raise_signal(signal.SIGURG)
     finally:
-        signal.signal(signal.SIGURG, signal.SIG_DFL if before is None else before)
+        # One of those handlers may have put its own on, for what it has yet to raise.
+        if signal.getsignal(signal.SIGURG) is nothing:
+            signal.signal(signal.SIGURG, signal.SIG_DFL if before is None else before)
 
 
 def _is_inside(frame: FrameType | None, code: CodeType | None) -> bool:

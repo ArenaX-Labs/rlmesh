@@ -1,3 +1,4 @@
+use crate::types::if_there;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyTuple};
 use rlmesh_spaces::DType;
@@ -16,10 +17,12 @@ pub fn extract_shape<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Vec<usize>> {
 }
 
 pub fn extract_dtype<'py>(obj: &Bound<'py, PyAny>) -> PyResult<DType> {
-    let name = if let Ok(n) = obj.getattr("name").and_then(|x| x.extract::<String>()) {
-        n
-    } else {
-        obj.str()?.to_string()
+    let name = obj
+        .getattr("name")
+        .and_then(|name| name.extract::<String>());
+    let name = match if_there(obj.py(), name)? {
+        Some(name) => name,
+        None => obj.str()?.to_string(),
     };
     let norm = name.to_lowercase();
     DType::from_name(&norm).ok_or_else(|| {
