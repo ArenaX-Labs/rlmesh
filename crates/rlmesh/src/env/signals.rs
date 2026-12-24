@@ -229,8 +229,8 @@ pub(crate) fn keep_the_native<R>(set: impl FnOnce() -> R) -> R {
 #[cfg(unix)]
 pub(crate) fn interrupted() -> impl Future<Output = ()> + Send + 'static {
     let noted = note_for_a_run();
-    unix::last_noted();
     let began = unix::now_ns();
+    unix::last_noted();
     async move {
         let _noted = noted;
         while unix::last_noted() < began {
@@ -697,13 +697,24 @@ mod unix {
                 _ => under.swap(libc::SIG_DFL, Ordering::SeqCst),
             };
             if ![libc::SIG_DFL, libc::SIG_IGN].contains(&handler) {
-                // SAFETY: the address of a handler that takes the signal alone, as it was installed.
-                let call: extern "C" fn(libc::c_int) = unsafe { std::mem::transmute(handler) };
-                call(signal);
+                let informed = notes().iter().any(|[_, informed]| *informed == handler);
+                // SAFETY: the address of a handler that takes the signal alone, or of a note that
+                // does without the rest.
+                unsafe {
+                    if informed {
+                        let (info, context) = (std::ptr::null_mut(), std::ptr::null_mut());
+                        std::mem::transmute::<usize, Informed>(handler)(signal, info, context);
+                    } else {
+                        std::mem::transmute::<usize, extern "C" fn(libc::c_int)>(handler)(signal);
+                    }
+                }
                 under.store(handler, Ordering::SeqCst);
                 return;
             }
             if left.swap(0, Ordering::SeqCst) > now_ns() {
+                if signal == libc::SIGINT {
+                    HEARD_AT.store(came_at(), Ordering::SeqCst);
+                }
                 // Also when it was taken again since: then it counts for whoever has it now.
                 send(signal);
                 return;
@@ -1051,11 +1062,16 @@ mod unix {
 
     const SENT_NS: i64 = 200_000_000;
 
-    /// The threads that are inside [`note`], and which of [`UNDER`] each has called, by bit.
-    static INSIDE: [(AtomicUsize, AtomicUsize); 8] =
-        [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 8];
+    /// The threads that are inside [`note`], which of [`UNDER`] each has called, by bit, and since
+    /// when. A handler that leaves by `siglongjmp` never comes back there: a mark is void after
+    /// [`ROUND_NS`].
+    static INSIDE: [(AtomicUsize, AtomicUsize, AtomicI64); 8] =
+        [const { (AtomicUsize::new(0), AtomicUsize::new(0), AtomicI64::new(0)) }; 8];
 
-    /// Only what a signal handler may do: atomics, `clock_gettime` and `pthread_self`.
+    const ROUND_NS: i64 = 100_000_000;
+
+    /// Only what a signal handler may do: atomics, `clock_gettime` and `pthread_self`. `info` is null
+    /// where the caller has none.
     fn note_and_hand_on(
         place: usize,
         signal: libc::c_int,
@@ -1065,42 +1081,46 @@ mod unix {
         let errno = errno();
         // SAFETY: plain libc calls; `errno` is this thread's own.
         let (kept, me) = unsafe { (*errno, libc::pthread_self() as usize) };
-        let again = INSIDE
-            .iter()
-            .find(|(thread, _)| thread.load(Ordering::SeqCst) == me);
-        let inside = again.or_else(|| {
+        let (order, now) = (Ordering::SeqCst, now_ns());
+        let marked = INSIDE.iter().find(|(thread, ..)| thread.load(order) == me);
+        let begins = marked.is_none_or(|(.., since)| now > since.load(order) + ROUND_NS);
+        if begins {
             let at = came_at();
-            NOTED_AT.store(at, Ordering::SeqCst);
-            LAST_AT.fetch_max(at, Ordering::SeqCst);
-            INSIDE.iter().find(|(thread, called)| {
-                let (from, to) = (Ordering::SeqCst, Ordering::SeqCst);
-                let free = thread.compare_exchange(0, me, from, to).is_ok();
-                if free {
-                    called.store(0, Ordering::SeqCst);
-                }
-                free
-            })
+            NOTED_AT.store(at, order);
+            LAST_AT.fetch_max(at, order);
+        }
+        let inside = marked.or_else(|| {
+            let mut all = INSIDE.iter();
+            all.find(|(thread, ..)| thread.compare_exchange(0, me, order, order).is_ok())
         });
-        let called = inside.map_or(0, |(_, called)| called.load(Ordering::SeqCst));
+        if let (true, Some((_, called, since))) = (begins, inside) {
+            called.store(0, order);
+            since.store(now, order);
+        }
+        let called = inside.map_or(0, |(_, called, _)| called.load(order));
         // A library that put its own over this one again has them call each other: each once.
         let next = (0..=place).rev().find(|at| called & (1 << at) == 0);
         if let Some(next) = next {
-            if let Some((_, called)) = inside {
-                called.fetch_or(1 << next, Ordering::SeqCst);
+            if let Some((_, called, _)) = inside {
+                called.fetch_or(1 << next, order);
             }
-            let handler = UNDER[next].0.load(Ordering::SeqCst);
+            let handler = UNDER[next].0.load(order);
             // SAFETY: the address of a handler that was installed as one with or without these
-            // arguments. Whoever called this one gave it them if it hands on to such a one.
+            // arguments. One that reads `info` finds the signal there, and no sender.
             unsafe {
-                if UNDER[next].1.load(Ordering::SeqCst) {
+                if UNDER[next].1.load(order) {
+                    let mut alone: libc::siginfo_t = std::mem::zeroed();
+                    alone.si_signo = signal;
+                    let info = if info.is_null() { &raw mut alone } else { info };
                     std::mem::transmute::<usize, Informed>(handler)(signal, info, context);
                 } else {
                     std::mem::transmute::<usize, extern "C" fn(libc::c_int)>(handler)(signal);
                 }
             }
         }
-        if let (None, Some((thread, _))) = (again, inside) {
-            thread.store(0, Ordering::SeqCst);
+        if let (true, Some((thread, ..))) = (begins, inside) {
+            // It may be another thread's by now.
+            let _ = thread.compare_exchange(me, 0, order, order);
         }
         // SAFETY: as above.
         unsafe { *errno = kept };

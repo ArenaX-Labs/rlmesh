@@ -1145,3 +1145,83 @@ fn the_note_keeps_errno_and_ends_a_circle_for_each_thread_by_itself() {
     });
     assert_eq!(ended, None);
 }
+
+#[test]
+fn a_library_that_asks_who_sent_it_is_told_the_signal_where_nobody_knows() {
+    use library::{RAN, SENDER, install};
+    // A second library over ours beside a run that ends, and one that puts its own there twice.
+    for (beside_a_run, still_noted) in [(true, true), (true, false), (false, true)] {
+        let ended = ended_by(|| {
+            install_programs();
+            without_a_watcher();
+            install(1);
+            let noted = super::super::note_for_a_run();
+            note_interrupts();
+            if beside_a_run {
+                let run = super::super::enter_robot(Default::default(), Default::default());
+                install(0);
+                drop(run);
+            } else {
+                install(0);
+                note_interrupts();
+                install(0);
+            }
+            note_interrupts();
+            let _noted = still_noted.then_some(noted);
+            for _ in 0..2 {
+                raise(libc::SIGINT);
+                let ran = [&RAN[0], &RAN[1], &PROGRAMS].map(|ran| ran.swap(0, Ordering::SeqCst));
+                assert_eq!(ran, [1, 1, 1]);
+                assert_eq!(SENDER.load(Ordering::SeqCst), 0);
+                assert_eq!(note_interrupts().is_some(), still_noted);
+            }
+        });
+        assert_eq!(ended, None, "{beside_a_run} {still_noted}");
+    }
+}
+
+#[test]
+fn a_handler_that_never_came_back_hides_no_later_interrupt() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        hold(true);
+        note_interrupts();
+        // SAFETY: a plain libc call.
+        let me = unsafe { libc::pthread_self() } as usize;
+        // As `siglongjmp` out of the handler below leaves it.
+        INSIDE[0].0.store(me, Ordering::SeqCst);
+        INSIDE[0].1.store(usize::MAX, Ordering::SeqCst);
+        INSIDE[0].2.store(now_ns() - ROUND_NS - 1, Ordering::SeqCst);
+        for n in 1..=2 {
+            raise(libc::SIGINT);
+            assert_eq!(PROGRAMS.load(Ordering::SeqCst), n);
+            assert!(note_interrupts().is_some());
+            assert_eq!(INSIDE[0].0.load(Ordering::SeqCst), 0);
+        }
+    });
+    assert_eq!(ended, None);
+}
+
+#[test]
+fn a_call_of_ours_that_counts_only_after_the_run_is_noted_with_its_own_time() {
+    let ended = ended_by(|| {
+        install_programs();
+        without_a_watcher();
+        let first = super::super::enter_robot(Default::default(), Default::default());
+        raise(libc::SIGINT);
+        act();
+        drop(first);
+        until_the_program_had(1);
+        let _noted = super::super::note_for_a_run();
+        note_interrupts();
+        let second = super::super::enter_robot(Default::default(), Default::default());
+        let began = now_ns();
+        drop(second);
+        // The system had begun to call it before the run ended.
+        on_signal(libc::SIGINT);
+        until_the_program_had(2);
+        assert!(LAST_AT.load(Ordering::SeqCst) > began);
+    });
+    assert_eq!(ended, None);
+}
