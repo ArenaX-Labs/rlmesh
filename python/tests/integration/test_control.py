@@ -1462,12 +1462,9 @@ def waits():
 def test_a_ctrl_c_that_the_main_thread_swallows_ends_the_loop_and_it_may_start_again(
     program: Callable[..., Program], waits: str, first: str
 ) -> None:
-    start = "threading.Thread(target=loop).start()"
-    begins = (
-        f"{start}; up.wait()"
-        if first == "loop"
-        else "threading.Timer(0.3, loop).start()"
-    )
+    begins, says = "threading.Thread(target=loop).start(); up.wait(); say('here')", ""
+    if first == "main":
+        begins, says = "threading.Timer(0.3, loop).start()", "say('here')"
     run = f"""
 up, ended, again = [threading.Event() for _ in range(3)]
 def loop():
@@ -1477,12 +1474,11 @@ def loop():
             for commands in ticks:
                 play(commands, {{"left": l, "right": r}})
                 if turns >= 10 and again.is_set(): break
-                if turns >= 10 and not up.is_set(): up.set(); say("here")
+                if turns >= 10 and not up.is_set(): up.set(); {says}
     except KeyboardInterrupt as error: say("ended:", error)
     ended.set()
 cart.connect().arm()
-{begins}
-with Swallows(): {waits}
+with Swallows(): {begins}; {waits}
 ended.wait(); say("goes on"); again.set(); turns = 0
 again_too = threading.Thread(target=loop); again_too.start(); again_too.join()
 """
@@ -1523,8 +1519,8 @@ if not SET_UP:
 def begins(self, observation, horizon):
     driving.set(); return np.ones((10, 1), np.float32)
 Turn.predict_chunk = begins
-running = threading.Thread(target=again_and_again); running.start(); driving.wait(); say("here")
-with Swallows(): waits()
+running = threading.Thread(target=again_and_again); running.start()
+with Swallows(): driving.wait(); say("here"); waits()
 running.join()
 """
     run = run.replace("SET_UP", str(set_up))
@@ -1577,8 +1573,7 @@ def after():
 threading.excepthook = lambda error: None
 van.connect(); cart.connect().arm()
 first = threading.Thread(target=loop); second = threading.Thread(target=after)
-first.start()
-with Swallows(): {waits}
+with Swallows(): first.start(); {waits}
 second.start(); first.join(); second.join()
 def interrupted():
     try:
@@ -1628,8 +1623,7 @@ def tells(what):
 up = threading.Event()
 cart.connect().arm()
 threads = [threading.Thread(target=tells, args=(what,)) for what in [loops, runs][:{1 if of == "loop" else 2}]]
-for thread in threads: thread.start()
-with Swallows(): {waits}
+with Swallows(): [thread.start() for thread in threads]; {waits}
 for thread in threads: thread.join()
 say("goes on")
 """
@@ -1655,6 +1649,35 @@ heard.wait(); say("heard"); turns = 10
     cart.process.send_signal(INT)
     assert cart.end() == 0, cart.errors
     assert "left turn" in cart.lines[cart.lines.index("heard") :], cart.lines[-9:]
+
+
+def test_a_loop_drives_on_while_the_programs_handler_takes_its_time(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+van = rlmesh.numpy.Robot("van", session=sys.argv[1])
+van.add("wheel", WHEEL)
+handled, looks, still, looked = False, rlmesh._control._Signals._heed_the_note, threading.Event(), []
+def look(signals):
+    looks(signals)
+    if still.is_set() and threading.current_thread() is not threading.main_thread(): looked.append(1)
+rlmesh._control._Signals._heed_the_note = look
+def slow(*_):
+    global handled
+    still.set()
+    while len(looked) < 4: time.sleep(0.001)
+    say("handled"); handled = True
+with van.connect(), van.control({"wheel": lambda: None}) as own:
+    next(own); signal.signal(signal.SIGINT, slow)
+    loop = threading.Thread(target=main); loop.start()
+    while turns < 10: next(own)
+    os.kill(os.getpid(), signal.SIGINT)
+    while loop.is_alive(): next(own)
+"""
+    ending = "if not handled: turns = 10\nelif turns > 20: break"
+    cart = program(ending, run=run)
+    assert cart.end() == 0, cart.errors
+    assert "left turn" in cart.lines[cart.lines.index("handled") :], cart.lines[-9:]
 
 
 def test_a_driver_closes_when_ctrl_c_interrupted_an_earlier_join_of_its_thread(

@@ -606,7 +606,9 @@ class _Signals:
             return
         handler = signal.getsignal(signal.SIGINT)
         if handler == self._on_signal:
-            handler = (self._handlers[signal.SIGINT] or [None])[-1]
+            known = (self._handlers[signal.SIGINT] or [None])[-1]
+            # While it runs, `_forward` has it off the list.
+            handler = self._running.get(signal.SIGINT, known)
         if not _is_pythons(handler):
             note_interrupts()
         elif (ago := self._noted_ago()) is not None:
