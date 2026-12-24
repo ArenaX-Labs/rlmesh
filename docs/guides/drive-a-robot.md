@@ -205,6 +205,32 @@ The arm is made safe when the loop leaves its block. To drive it home before the
 
 End the loop before `os._exit` or `os.execv` too. Both replace or end the program without stopping a motor.
 
+### End your runs after a Ctrl-C that you catch
+
+A program that catches a Ctrl-C and goes on has to end its runs on a robot itself. The runs can miss that Ctrl-C if one is just beginning, or if you change the handler while a run gives its robot back.
+
+In one shape this is the rule: a program that calls `asyncio.run` a second time, while another thread makes one run on a robot after the other. There the runs went on after the Ctrl-C in 59 of 60 programs, until they were told to end.
+
+Set a flag where you catch the Ctrl-C, and look at it between two runs:
+
+```python
+stop = threading.Event()
+
+
+def runs(model, robot):
+    while not stop.is_set():
+        model.run(robot.address, clock=rlmesh.Clock.wall(), duration=10)
+
+
+threading.Thread(target=runs, args=(model, robot)).start()
+try:
+    asyncio.run(main())
+except KeyboardInterrupt:
+    stop.set()
+```
+
+The run that is under way ends after its `duration` at the latest.
+
 ### When a program does not end
 
 The motors are safe in each of these cases.
