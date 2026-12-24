@@ -2564,6 +2564,40 @@ def beside():
 """
 
 
+@pytest.mark.parametrize("what", ["run", "loop"])
+def test_what_begins_after_a_caught_ctrl_c_goes_on_when_the_main_thread_returns(
+    program: Callable[..., Program], what: str
+) -> None:
+    run = f"""
+safe = {{"right": lambda: None, "left": lambda: None}}
+first, second = threading.Event(), threading.Event()
+def ended():
+    with cart.control(safe) as ticks:
+        for _ in ticks: first.set()
+class Outlives(rlmesh.RunHooks):
+    def on_step(self, event):
+        global turns
+        second.set(); threading.main_thread().join(); turns += 1
+        if turns > 5: raise rlmesh.StopRun
+def run():
+    Turn().run(f"{{sys.argv[1]}}/cart", clock=clock, mode="shadow", hooks=Outlives()); say("went on")
+def loop():
+    with cart.control(safe) as ticks:
+        for tick, _ in enumerate(ticks):
+            second.set(); threading.main_thread().join()
+            if tick > 20: break
+    say("went on")
+threading.excepthook = lambda error: None
+cart.connect().arm(); before = threading.Thread(target=ended); before.start(); first.wait()
+try: os.kill(os.getpid(), signal.SIGINT); time.sleep(30)
+except KeyboardInterrupt: say("caught")
+before.join(); threading.Thread(target={what}).start(); second.wait()
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    assert cart.end() == 0, cart.errors
+    assert cart.lines[-2:] == ["caught", "went on"], cart.errors
+
+
 @pytest.mark.parametrize("lasts", [0.05, 60], ids=["between two runs", "in a run"])
 @pytest.mark.parametrize("sent", [TERM, HUP, INT], ids=lambda sent: sent.name)
 def test_no_run_on_a_robot_goes_on_or_starts_once_a_signal_ends_the_program(

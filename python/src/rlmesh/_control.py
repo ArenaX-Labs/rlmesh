@@ -214,7 +214,9 @@ class _Signals:
                 self.status = None
             return
         status = self.status
-        ctrl_c = self.error_before is not None or _was_interrupted()
+        # What began after a Ctrl-C that the program caught goes on when the main thread returns.
+        starts = what is not None
+        ctrl_c = (starts and self.error_before is not None) or _was_interrupted()
         if status is None and not main.is_alive() and ctrl_c:
             status = 128 + signal.SIGINT
         if status is None:
