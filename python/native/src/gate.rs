@@ -64,14 +64,28 @@ fn threads() -> MutexGuard<'static, Vec<Weak<Entrant>>> {
     (threads.entrants.lock()).unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What `threading.get_ident()` gives in this thread.
 #[allow(unsafe_code)]
-fn register() -> Arc<Entrant> {
-    unsafe extern "C" {
-        fn PyThread_get_thread_ident() -> c_ulong;
+fn ident() -> c_ulong {
+    // Python's function asks the system for this. The Windows wheel links no library that has it.
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetCurrentThreadId"]
+        fn this_thread() -> c_ulong;
     }
+    #[cfg(not(windows))]
+    unsafe extern "C" {
+        #[link_name = "PyThread_get_thread_ident"]
+        fn this_thread() -> c_ulong;
+    }
+    // SAFETY: it needs neither Python's lock nor a thread state.
+    unsafe { this_thread() }
+}
+
+fn register() -> Arc<Entrant> {
     let this = Arc::new(Entrant {
-        // SAFETY: it needs neither Python's lock nor a thread state.
-        ident: unsafe { PyThread_get_thread_ident() },
+        ident: ident(),
         depth: AtomicUsize::new(0),
         arrives: AtomicBool::new(false),
     });
