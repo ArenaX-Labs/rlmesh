@@ -10,6 +10,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1010,6 +1011,52 @@ threading.Thread(target=main).start(); up.wait()
 threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
 """
     cart = program(ending, setup=setup, run=run)
+    cart.end()
+    stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert stops[-2:] == STOPPED, cart.lines[-6:]
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_that_another_thread_gets_reaches_the_programs_handler_at_its_end(
+    program: Callable[..., Program], sent: signal.Signals
+) -> None:
+    run = f"""
+threading.excepthook = lambda _: None
+def leaves(*_): say("handler"); sys.exit(3)
+signal.signal({int(sent)}, leaves); up = threading.Event()
+threading.Thread(target=main).start(); up.wait()
+# As the system does now and then: it gives the signal to a thread that Python runs no handler in.
+signal.pthread_sigmask(signal.SIG_BLOCK, [{int(sent)}])
+threading.Timer(0.3, os.kill, (os.getpid(), {int(sent)})).start()
+"""
+    cart = program("up.set()", run=run)
+    cart.end()
+    assert "handler" in cart.lines
+    stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert stops[-2:] == STOPPED, cart.lines[-6:]
+
+
+def test_a_loop_that_begins_while_the_exit_hooks_run_does_not_take_its_end_away(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+import atexit
+threading.excepthook = lambda _: None
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(3)); up, hook = threading.Event(), threading.Event()
+def again():
+    l, r = Motor("left"), Motor("right"); cart.connect().arm()
+    while True:
+        n = 0
+        with cart.control({"right": r.stop, "left": l.stop}) as ticks:
+            for commands in ticks:
+                play(commands, {"left": l, "right": r}); n += len(commands)
+                if n > 5: up.set()
+                if n > 5 and hook.is_set(): break
+threading.Thread(target=again).start(); up.wait()
+atexit.register(lambda: (hook.set(), time.sleep(1)))
+threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+"""
+    cart = program("pass", run=run)
     cart.end()
     stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
     assert stops[-2:] == STOPPED, cart.lines[-6:]

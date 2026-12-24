@@ -169,7 +169,8 @@ class _Signals:
         #: What the program ends with, and whether the main thread knows.
         self.status: int | None = None
         self.told = threading.Event()
-        self.exits = False
+        #: Whether the program's exit has begun, and whether it has done all it can for the loops.
+        self.exits = self.ended = False
         self._noted = False
         #: The program's handlers of each signal, the newest last.
         self._handlers: dict[int, list[Any]] = {}
@@ -179,7 +180,7 @@ class _Signals:
         #: The last uncaught error before a Ctrl-C that Python's own handler took.
         self.error_before: tuple[BaseException | None] | None = None
         #: When the last of them came, and when a guard last acted on one.
-        self._ctrl_c_at = self._guard_acted = 0.0
+        self._ctrl_c_at = self._guard_acted = self._woken_at = 0.0
         #: Whether the last look at the note found no handler of the program's own.
         self._was_pythons = False
         #: Held from taking the note of one until `_ctrl_c_at` tells of it.
@@ -582,6 +583,20 @@ class _Signals:
         if threading.current_thread() is not main and main.is_alive():
             ask_thread(main.ident or 0)
 
+    def wake_the_exit(self) -> None:
+        """Have the main thread hear of a signal while it waits for threads at the program's end.
+
+        The system may give one to any thread, and Python's handler runs only in the main one,
+        which would sleep on.
+        """
+        ident = threading.main_thread().ident or 0
+        waits = _is_inside(sys._current_frames().get(ident), _SHUTDOWN)  # pyright: ignore[reportPrivateUsage]
+        now = time.monotonic()
+        if waits and now > self._woken_at + _LOOK_S and os.name == "posix":
+            self._woken_at = now
+            if signal.getsignal(signal.SIGURG) in (signal.SIG_DFL, None):
+                signal.pthread_kill(ident, signal.SIGURG)
+
     def came_since(self, began: float) -> bool:
         """Whether such a Ctrl-C came after that time."""
         with self._noting:
@@ -664,7 +679,9 @@ class _Signals:
         now = handler is None or _is_pythons(handler)
         pythons, self._was_pythons = now or self._was_pythons, now
         if not pythons:
-            note_interrupts()
+            if note_interrupts() is not None:
+                # The system may have given it to any thread, and the main one sleeps on.
+                ask_thread(threading.main_thread().ident or 0)
         elif (ago := self._noted_ago()) is not None:
             self._guard_acted = time.monotonic()
             self.ctrl_c(ago)
@@ -675,6 +692,7 @@ class _Signals:
 
     def look(self) -> None:
         """End the program for a signal nothing else handles, from a guard's thread."""
+        self.wake_the_exit()
         main = threading.main_thread()
         interrupt = signal.getsignal(signal.SIGINT)
         self._heed_the_note()
@@ -1424,11 +1442,12 @@ class Control:
             if not self._out.is_set():
                 with self._turn:
                     self._stop_late()
+            _signals.wake_the_exit()
             time.sleep(0.01)
 
     def _watch(self, over: threading.Event) -> None:
         """Make safe what the loop left standing: when it is not back in time, or is gone."""
-        wait = 0.0
+        wait, alone_since, told = 0.0, math.inf, False
         while not over.wait(wait):
             if self._gone():
                 self._leave()
@@ -1440,6 +1459,14 @@ class Control:
                 self._warn("the program ended inside its control loop")
                 return
             wait = self._look_after(over)
+            if not (told or _signals.main_lives()):
+                alone_since = min(alone_since, time.monotonic())
+                if time.monotonic() > alone_since + _LIMIT_S:
+                    told = True
+                    self._warn(
+                        f"the main thread is over, and the control loop of {self._robot.name} "
+                        "drives on until it ends by itself or the next signal comes"
+                    )
         # The loop may still be at its stops, and Python waits for no daemon thread.
         self._leave()
         wait = 0.0
@@ -1498,10 +1525,7 @@ class Control:
         """Log beside the guard, which a blocked terminal must not stop."""
         if self._unsafe:
             message = f"{message}; {self._error()}"
-        with contextlib.suppress(RuntimeError):
-            writer = threading.Thread(target=_log.warning, args=(message,), daemon=True)
-            writer.start()
-            writer.join(patience_s)
+        _beside(_log.warning, message, patience_s)
 
     def _gone(self) -> bool:
         """Whether the program is over although nothing left the block."""
@@ -1518,6 +1542,8 @@ def _end_the_loops_and_runs() -> None:
 
     The motors first. No loop gets a command after this has begun.
     """
+    if _signals.ended:
+        return
     _signals.exits = True
     # A run may not have looked yet since a Ctrl-C that the program caught.
     _signals._heed_the_note(for_a_run=True)  # pyright: ignore[reportPrivateUsage]
@@ -1538,18 +1564,38 @@ def _end_the_loops_and_runs() -> None:
         if waited > _CLOSE_S + _LIMIT_S and not told:
             told = True
             names = ", ".join(control._robot.name for control in left)  # pyright: ignore[reportPrivateUsage]
-            say(
+            _beside(
+                say,
                 f"waiting up to {_EXIT_S:.0f} s for the control loop of {names or 'a robot'} "
-                "before the program ends; its parts were made safe"
+                "before the program ends; its parts were made safe",
             )
         time.sleep(0.01)
+    _signals.ended = True
+
+
+# For good: up to Python 3.12 a hook that is registered while the exit hooks run is not called.
+atexit.register(_end_the_loops_and_runs)
+
+
+def _end_them_first() -> None:
+    _end_the_loops_and_runs()
 
 
 def _come_first_at_exit() -> None:
     """Before the program's own exit hooks, which may take long or close a driver."""
     if not _signals.exits:
-        atexit.unregister(_end_the_loops_and_runs)
-        atexit.register(_end_the_loops_and_runs)
+        atexit.unregister(_end_them_first)
+        atexit.register(_end_them_first)
+
+
+def _beside(
+    write: Callable[[str], None], message: str, patience_s: float = 0.1
+) -> None:
+    """Write it in a thread of its own, for the output may be blocked."""
+    with contextlib.suppress(RuntimeError):
+        writer = threading.Thread(target=write, args=(message,), daemon=True)
+        writer.start()
+        writer.join(patience_s)
 
 
 def _what_ends(first: BaseException | None, later: BaseException) -> BaseException:

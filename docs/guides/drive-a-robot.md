@@ -201,7 +201,9 @@ def main(robot, bus):
     loop.join()
 ```
 
-The arm is made safe when the loop leaves its block.
+The arm is made safe when the loop leaves its block. To drive it home before the program ends, do that after `loop.join()`, in a `finally`. RLMesh ends a loop that an `atexit` hook starts at once.
+
+End the loop before `os._exit` or `os.execv` too. Both replace or end the program without stopping a motor.
 
 ## Take over and hand back
 

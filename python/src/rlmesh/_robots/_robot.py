@@ -374,6 +374,10 @@ class Robot(Generic[ArrayT]):
         drives until they are done. An exit hook that you register with
         ``atexit`` while a loop drives can run before its motors are stopped.
 
+        To drive the robot home at the end, do it after the loop and before the
+        program ends, in a ``finally``. A block that an exit hook enters ends at
+        once.
+
         If the program gave SIGINT its default action, as Qt programs often do,
         a Ctrl-C ends it like SIGTERM: the parts are made safe first.
 
@@ -406,10 +410,12 @@ class Robot(Generic[ArrayT]):
         ``Thread.join()`` or on a lock without a timeout, or once it is over.
         Let it wait in steps: ``while thread.is_alive(): thread.join(0.1)``.
 
-        Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``, a
-        crash in native code or a power loss, while the process is frozen, or
-        while a driver written in C hangs holding Python's lock. That takes a
-        hardware watchdog.
+        Nothing here can stop a motor after SIGKILL, SIGQUIT, ``os._exit``,
+        ``os.execv``, a crash in native code or a power loss, while the process
+        is frozen, or while a driver written in C hangs holding Python's lock.
+        That takes a hardware watchdog. A ``multiprocessing`` child started by
+        fork ends like ``os._exit`` up to Python 3.12: end its loop before it
+        returns.
         """
         return Control(
             self, safe, self._commanded, lambda due: Tick(due, self._bridge).value
