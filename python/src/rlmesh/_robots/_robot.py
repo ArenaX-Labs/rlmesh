@@ -309,6 +309,14 @@ class Robot(Generic[ArrayT]):
         skips those it missed. In asyncio, write ``async for`` in the same
         plain ``with``.
 
+        **Look for each command right before you write it,** as above, or loop
+        over ``commands.items()``. A stop may come while an earlier write of the
+        same tick is under way. The commands know that: a part that was stopped
+        is no longer in them, and its safe function has run. Taking such a
+        command without looking raises ``KeyError``, which ends the block. If
+        you take all commands out first and write them afterwards, a motor can
+        get an old command after an e-stop.
+
         ``safe`` has one function for each commanded part: what does its
         declared ``safe`` behaviour. It runs once each time commands stop (a
         disarm, a lost host), after which the loop goes on, and

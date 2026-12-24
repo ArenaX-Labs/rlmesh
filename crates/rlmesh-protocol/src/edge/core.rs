@@ -251,6 +251,24 @@ pub enum Rest {
     Safe,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Under {
+    epoch: Epoch,
+    lease: Option<LeaseToken>,
+    /// A loop that catches up may hold under a lease that has lapsed.
+    lapsed: bool,
+}
+
+impl Under {
+    fn of(epoch: Epoch, lease: Option<LeaseView>, now_ns: i64) -> Self {
+        Self {
+            epoch,
+            lease: lease.map(|l| l.token),
+            lapsed: lease.is_some_and(|l| l.expires_ns.is_none_or(|expires| now_ns > expires)),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct EdgeCore {
     me: ParticipantId,
@@ -265,6 +283,8 @@ pub struct EdgeCore {
     accepted: u64,
     rejected: [u64; Rejection::ALL.len()],
     safe_reports: u64,
+    /// What the last tick's command was given under.
+    given_under: Option<Under>,
     unjudged: Option<Unjudged>,
     clamped: u64,
     handovers: u64,
@@ -359,6 +379,7 @@ impl EdgeCore {
             accepted: 0,
             rejected: [0; Rejection::ALL.len()],
             safe_reports: 0,
+            given_under: None,
             unjudged: None,
             clamped: 0,
             handovers: 0,
@@ -494,6 +515,20 @@ impl EdgeCore {
     /// someone has to re-arm the robot.
     pub fn woke(&mut self) {
         self.fallback.wake();
+    }
+
+    /// Whether the last tick's command may still go to a motor: nothing has stopped since, and the
+    /// lease it was given under stands.
+    pub fn counts<V: AuthorityView + ?Sized>(
+        &self,
+        now_ns: i64,
+        view: Option<&V>,
+        observed_local_ns: i64,
+    ) -> bool {
+        let Some(view) = view else { return false };
+        let lease = self.lease_view(view, observed_local_ns);
+        let stops = self.fallback.stops() || matches!(view.mode(), Mode::Safe | Mode::Estop);
+        !stops && self.given_under == Some(Under::of(view.epoch(), lease, now_ns))
     }
 
     pub fn owes_safe(&self) -> bool {
@@ -784,6 +819,9 @@ impl EdgeCore {
         }
         let stopped = self.fallback.mode() == EdgeMode::Estop;
         let decision = self.fallback.tick(now_ns, tick_view, &mut self.queues);
+        self.given_under = tick_view
+            .filter(|_| decision.action.is_some())
+            .map(|v| Under::of(v.epoch, v.lease, now_ns));
         for (i, member) in self.members.iter_mut().enumerate() {
             if decision.mode == EdgeMode::Estop && !stopped {
                 member.asked();

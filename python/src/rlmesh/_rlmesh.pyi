@@ -1028,6 +1028,11 @@ class V2Robot:
         still stands, on a closed robot too, and in an e-stop, after
         `reports_safe(True)`, each whose safe function has not worked since.
         """
+    def counts(self, path: builtins.str) -> builtins.bool:
+        r"""
+        Whether the command of the last `due` for the group of `path` may
+        still go to its motor: no stop has come since, and its lease stands.
+        """
     def reports_safe(self, reports: builtins.bool) -> None:
         r"""
         A control loop begins or ends that says with `made_safe` whether each

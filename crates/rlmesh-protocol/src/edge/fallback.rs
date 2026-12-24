@@ -211,6 +211,11 @@ impl Fallback {
         self.latch
     }
 
+    /// Whether the next tick is no command, whatever the host says.
+    pub fn stops(&self) -> bool {
+        self.latch.is_some() || self.stopped || self.owed || self.retired || self.woken
+    }
+
     pub fn stats(&self) -> Vec<(EdgeMode, ModeStats)> {
         EdgeMode::ALL
             .iter()

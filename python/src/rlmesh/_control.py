@@ -13,7 +13,16 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    ItemsView,
+    Iterable,
+    Iterator,
+    KeysView,
+    Mapping,
+    Sequence,
+    ValuesView,
+)
 from functools import partial
 from types import CodeType, FrameType, TracebackType
 from typing import TYPE_CHECKING, Any
@@ -45,6 +54,8 @@ _log = logging.getLogger("rlmesh")
 
 #: How long a safe function may take.
 _LIMIT_S = 1.0
+#: How long after a look at a command it may be taken without another.
+_TAKEN_S = 0.001
 #: How often the guard looks whether the program is over.
 _LOOK_S = 0.1
 #: How long the end of the program waits for a loop that does not leave its block.
@@ -758,6 +769,79 @@ _stopping = threading.local()
 _unsafe: dict[str, _Unsafe] = {}
 
 
+class _Commands(dict[str, Any]):
+    """The commands of one tick, each checked again as the program takes it.
+
+    Another part's driver may have been at work since the tick, and a stop has
+    come. Such a command is gone, and its part is safe.
+    """
+
+    def __init__(self, control: Control, commands: dict[str, Any]) -> None:
+        super().__init__(commands)
+        self._control = control
+        self._checked = dict.fromkeys(commands, time.monotonic())
+
+    def __contains__(self, path: object) -> bool:
+        if not super().__contains__(path):
+            return False
+        self._control._check(self, str(path))  # pyright: ignore[reportPrivateUsage]
+        self._checked[str(path)] = time.monotonic()
+        return super().__contains__(path)
+
+    def __getitem__(self, path: str) -> Any:
+        # So that `in` holds for the lookup right after it.
+        if time.monotonic() - self._checked.get(path, 0.0) > _TAKEN_S:
+            _ = path in self
+        if path in self._checked and not super().__contains__(path):
+            raise KeyError(
+                f"{path} was stopped after this tick began, and has no command any more: "
+                f'look with `if "{path}" in commands` right before each write'
+            )
+        return super().__getitem__(path)
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def __iter__(self) -> Iterator[str]:
+        return (path for path in [*super().__iter__()] if path in self)
+
+    def get(self, path: str, default: Any = None) -> Any:
+        return self[path] if path in self else default
+
+    def __reversed__(self) -> Iterator[str]:
+        return (path for path in [*super().__reversed__()] if path in self)
+
+    def setdefault(self, path: str, default: Any = None) -> Any:
+        return self[path] if path in self else super().setdefault(path, default)
+
+    def pop(self, path: str, *default: Any) -> Any:
+        _ = path in self
+        return super().pop(path, *default)
+
+    def popitem(self) -> tuple[str, Any]:
+        for path in self:
+            return path, super().pop(path)
+        raise KeyError("no command is left in this tick")
+
+    def copy(self) -> dict[str, Any]:
+        return dict(self.items())
+
+    def __or__(self, other: Any) -> Any:
+        return self.copy() | other
+
+    def __ror__(self, other: Any) -> Any:
+        return other | self.copy()
+
+    def keys(self) -> Any:
+        return KeysView(self)
+
+    def items(self) -> Any:
+        return ItemsView(self)
+
+    def values(self) -> Any:
+        return ValuesView(self)
+
+
 class Control:
     """What ``Robot.control`` returns: ``with`` it, and loop over it."""
 
@@ -805,6 +889,10 @@ class Control:
         self._still = _unsafe.setdefault(robot.name, _Unsafe())
         self._stopped = self._idle = False
         self._period = 0.0
+        #: The last tick's commands, and which there were.
+        self._handed: _Commands | None = None
+        self._given: tuple[str, ...] = ()
+        self._handovers: list[tuple[str, tuple[str, str, str]]] = []
         #: Whether a Ctrl-C came meanwhile that the program has no handler for.
         self._interrupted = False
         #: Whether what stood on a command from before is safe, or failed to be.
@@ -935,6 +1023,7 @@ class Control:
         tb: TracebackType | None,
     ) -> None:
         main = threading.current_thread() is threading.main_thread()
+        self._handed = None
         if main:
             _signals.take(self)
         came = exc
@@ -1058,30 +1147,18 @@ class Control:
 
     def _tick(self) -> dict[str, Any]:
         commands: dict[str, Any] = {}
-        handovers: list[tuple[str, tuple[str, str, str]]] = []
-        native = self._native
+        native, self._handed = self._native, None
         with self._turn:
             if self._ended():
                 return commands
-            standing = native.standing()
             late, away = sorted(self._late), time.monotonic() - self._expected
             if late:
                 self._late.clear()
                 # What the loop did last, after the guard's stop, may have been a command.
-                self._make_safe([*standing, *self._unsafe], back=True)
-            for members in self._groups.values() if not self._unsafe else ():
-                due = native.due(members[0])
-                if due is None:
-                    continue
-                if due.handover is not None:
-                    self._make_safe([due.handover[1]])
-                    handovers.append((members[0], due.handover))
-                elif due.safe is not None:
-                    # An e-stop is for every part, also one that no command moved.
-                    stop = {*standing, *native.standing()}
-                    self._make_safe(path for path in members if path in stop)
-                elif due.fields is not None:
-                    commands[due.path] = self._read(due)
+                self._make_safe([*native.standing(), *self._unsafe], back=True)
+            if not self._unsafe:
+                self._ask([*self._groups.values()], commands)
+            handovers, self._handovers = self._handovers, []
             self._expected = time.monotonic()
         for member, handover in handovers:
             on_handover = self._robot._on_handover  # pyright: ignore[reportPrivateUsage]
@@ -1102,7 +1179,57 @@ class Control:
         if self._late:
             return {}  # A handover took so long that the guard made parts safe meanwhile.
         self._expected = time.monotonic()
-        return commands
+        self._given = tuple(commands)
+        self._handed = _Commands(self, commands)
+        return self._handed
+
+    def _ask(self, groups: list[list[str]], commands: dict[str, Any]) -> None:
+        """Put into ``commands`` what ``groups`` are to do now, and make safe what is to stop.
+
+        A stop may come after one of them has answered with a command. That one
+        is asked again before any safe function runs, so that they keep their order.
+        """
+        native, stops = self._native, set[str]()
+        while groups:
+            standing = native.standing()
+            for members in groups:
+                for path in members:
+                    commands.pop(path, None)
+                due = native.due(members[0])
+                if due is None:
+                    continue
+                if due.handover is not None:
+                    stops.add(due.handover[1])
+                    self._handovers.append((members[0], due.handover))
+                elif due.safe is not None:
+                    # An e-stop is for every part, also one that no command moved.
+                    stop = {*standing, *native.standing()}
+                    stops.update(path for path in members if path in stop)
+                elif due.fields is not None:
+                    commands[due.path] = self._read(due)
+            groups = self._outdated(commands) if stops else []
+        if stops:
+            self._make_safe(stops)
+
+    def _outdated(self, commands: Iterable[str]) -> list[list[str]]:
+        """The groups of those ``commands`` that no longer count."""
+        gone = {path for path in commands if not self._native.counts(path)}
+        return [g for g in self._groups.values() if not gone.isdisjoint(g)]
+
+    def _check(self, commands: _Commands, path: str) -> None:
+        """Take ``path`` out of ``commands`` if it no longer counts, and make safe what has to stop."""
+        if commands is not self._handed or getattr(_stopping, "here", False):
+            return
+        with self._turn:
+            if self._ended() or self._unsafe or path in self._late:
+                dict.pop(commands, path, None)
+            elif not self._native.counts(path):
+                now = dict.fromkeys(self._given)
+                self._ask(self._outdated(now), now)
+                dict.pop(commands, path, None)
+                dict.update(commands, {p: now[p] for p in now if now[p] is not None})
+        if _signals._pending:  # pyright: ignore[reportPrivateUsage]
+            _signals.deliver()
 
     def _make_safe(self, paths: Iterable[str], *, back: bool = False) -> None:
         """Run the safe functions of ``paths`` in the order they were given, and failed ones again.
