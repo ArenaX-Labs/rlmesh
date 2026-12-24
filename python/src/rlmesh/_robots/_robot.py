@@ -374,8 +374,8 @@ class Robot(Generic[ArrayT]):
         drives until they are done. An exit hook that you register with
         ``atexit`` while a loop drives can run before its motors are stopped.
         Close your driver after the loop, not in an exit hook. RLMesh wakes the
-        main thread at the program's end, and that can interrupt a system call
-        of the driver's C library there once.
+        main thread at the program's end, and that can interrupt system calls
+        of the driver's C library there.
 
         To drive the robot home at the end, do it after the loop and before the
         program ends, in a ``finally``. A block that an exit hook enters ends at

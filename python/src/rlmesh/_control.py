@@ -270,6 +270,8 @@ class _Signals:
                 if main:
                     self.heed()
             elif not main:
+                if self.exits:
+                    raise SystemExit
                 self._refuse(None)
                 if interrupted or self.came_since(began):
                     raise KeyboardInterrupt

@@ -1063,6 +1063,28 @@ threading.Timer(0.3, os.kill, (os.getpid(), {int(sent)})).start()
     assert "handler" in cart.lines
 
 
+def test_a_run_that_is_set_up_as_the_exit_begins_does_not_drive_through_it(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+import atexit
+atexit.register(lambda: (time.sleep(0.7), say("half"), time.sleep(0.7), say("saved")))
+first = rlmesh._control._come_first_at_exit
+def begins():
+    first(); os.kill(os.getpid(), signal.SIGTERM); time.sleep(0.1)
+rlmesh._control._come_first_at_exit = begins
+class Steps(rlmesh.RunHooks):
+    def on_step(self, event): say("step")
+threading.excepthook = lambda _: None
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(3)); cart.connect().arm()
+def drives(): time.sleep(0.3); Turn().run(f"{sys.argv[1]}/cart", clock=clock, mode="shadow", hooks=Steps())
+threading.Thread(target=drives).start()
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    cart.end()
+    assert cart.lines[cart.lines.index("half") :] == ["half", "saved"]
+
+
 @pytest.mark.parametrize("drives", ["main", "drives"], ids=["a loop", "runs"])
 @pytest.mark.parametrize("where", ["the program", "its own exit hook"])
 def test_nothing_interrupts_a_system_call_of_the_programs_own(
