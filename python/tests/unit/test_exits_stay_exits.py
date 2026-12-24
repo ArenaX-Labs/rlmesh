@@ -486,8 +486,7 @@ def _raise_at(line: int, use: Callable[[], None]) -> tuple[str, bool]:
     return where, False
 
 
-@pytest.mark.parametrize("use", [_make_and_stop, _bind_and_close])
-def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:
+def lost_lines(use: Callable[[], None]) -> list[str]:
     use()  # What only a first use imports is not looked at.
     lost: list[str] = []
     for line in range(1, 10_000):
@@ -497,7 +496,25 @@ def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> Non
         if not came_out and not where.split(":")[0].endswith(ONLY_PRINTED):
             lost.append(where)
     assert line > 100
-    assert lost == []
+    return lost
+
+
+@pytest.mark.parametrize("use", [_make_and_stop, _bind_and_close])
+def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:
+    # In a process of its own, as one that comes in a `finally` leaves its work undone.
+    tests = os.path.splitext(os.path.basename(__file__))[0]
+    ran = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import {tests} as t; print(t.lost_lines(t.{use.__name__}))",
+        ],
+        cwd=os.path.dirname(__file__),
+        capture_output=True,
+        text=True,
+        timeout=100,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "[]\n"), ran.stderr
 
 
 EXITS_AS_IT_ENDS = """
