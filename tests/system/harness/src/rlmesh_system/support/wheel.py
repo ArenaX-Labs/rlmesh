@@ -6,7 +6,9 @@ the sources it is built from."""
 
 from __future__ import annotations
 
+import platform
 import subprocess
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,10 +21,32 @@ def wheel_tag_prefix(python_version: str) -> str:
     return "cp310" if python_version == "3.10" else "cp311"
 
 
-def select_wheel(wheel_dir: Path, python_version: str) -> Path | None:
+def host_platform() -> tuple[str, str]:
+    """The kind of wheel platform tag this host installs, and its architecture."""
+    system = {"linux": "manylinux", "darwin": "macosx", "win32": "win"}[sys.platform]
+    if system == "manylinux" and platform.libc_ver()[0] != "glibc":
+        system = "musllinux"
+    machine = platform.machine().lower()
+    return system, {"amd64": "x86_64"}.get(machine, machine)
+
+
+def runs_on(wheel: Path, system: str, machine: str) -> bool:
+    tag = wheel.stem.rsplit("-", 1)[-1]
+    if system == "win":
+        return tag == {"x86_64": "win_amd64"}.get(machine, f"win_{machine}")
+    local = tag.startswith("linux_") and system != "macosx"
+    return (tag.startswith(system) or local) and tag.endswith(f"_{machine}")
+
+
+def select_wheel(
+    wheel_dir: Path, python_version: str, host: tuple[str, str] | None = None
+) -> Path | None:
     prefix = wheel_tag_prefix(python_version)
+    system, machine = host or host_platform()
     candidates = [
-        wheel for wheel in wheel_dir.glob("rlmesh-*.whl") if prefix in wheel.name
+        wheel
+        for wheel in wheel_dir.glob("rlmesh-*.whl")
+        if prefix in wheel.name and runs_on(wheel, system, machine)
     ]
     if not candidates:
         return None

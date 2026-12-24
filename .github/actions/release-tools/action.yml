@@ -1,0 +1,40 @@
+name: Release tools
+description: Install only the tools a release job uses, downloaded and checked against mise.lock
+
+inputs:
+  tools:
+    description: Names from mise.toml, separated by spaces
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Scope mise to repository config
+      shell: bash
+      run: |
+        echo "MISE_IGNORED_CONFIG_PATHS=$HOME/.config/mise/config.toml" >> "$GITHUB_ENV"
+        # `mise exec` would otherwise install every other tool of mise.toml too.
+        echo "MISE_EXEC_AUTO_INSTALL=false" >> "$GITHUB_ENV"
+
+    # No cache: another ref's run can write one, and mise does not check what it restores.
+    - name: Install mise
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      with:
+        version: 2026.10.2
+        install: false
+        cache: false
+        env: false
+
+    - name: Install tools
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: bash tools/release/install-tools.sh $TOOLS
+
+    # mise.toml's environment names the installed Python, so it can be exported only now.
+    - name: Export their environment to the later steps
+      uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      with:
+        version: 2026.10.2
+        install: false
+        cache: false
