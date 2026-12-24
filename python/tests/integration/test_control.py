@@ -2975,8 +2975,18 @@ threading.Thread(target=main).start(); asyncio.run(asyncio.sleep(3600))
 
 
 @pytest.mark.parametrize("sent", [INT, TERM, None], ids=str)
+@pytest.mark.parametrize(
+    "waits",
+    [
+        "time.sleep(30)",
+        # Up to Python 3.12 this marks the thread as over, though it runs on.
+        "loop.join()",
+        "[t.join() for t in threading.enumerate() if not t.daemon and t is not me]",
+    ],
+    ids=["sleeps", "joins the loop", "joins the guard"],
+)
 def test_a_write_of_a_daemons_loop_that_lands_as_the_program_ends_is_stopped(
-    program: Callable[..., Program], sent: signal.Signals | None
+    program: Callable[..., Program], sent: signal.Signals | None, waits: str
 ) -> None:
     setup = """
 rlmesh._control._LIMIT_S = 30
@@ -2987,10 +2997,11 @@ def STOPPING(name): name == "left" and stopped.set()
 up.set(); say("here"); stopped.wait(); threading.main_thread().join()
 time.sleep(0.3); l.turn(3.0); say("landed"); turns = -10**9
 """
-    ends = f"os.kill(os.getpid(), {int(sent)}); time.sleep(30)" if sent else "pass"
+    kill = f"threading.Timer(0.2, os.kill, (os.getpid(), {int(sent or 0)})).start()"
+    ends = f"{kill}; {waits}" if sent else "pass"
     run = f"""
-up = threading.Event()
-threading.Thread(target=main, daemon=True).start(); up.wait()
+up, me = threading.Event(), threading.main_thread()
+loop = threading.Thread(target=main, daemon=True); loop.start(); up.wait()
 try: {ends}
 except KeyboardInterrupt: pass
 """
@@ -2998,6 +3009,25 @@ except KeyboardInterrupt: pass
     cart.end()
     after = cart.lines[cart.lines.index("landed") :]
     assert after.count("left stop") == 1, (cart.lines[-9:], cart.errors)
+
+
+def test_a_loop_drives_on_when_the_programs_own_handler_interrupts_a_join_of_it(
+    program: Callable[..., Program],
+) -> None:
+    run = """
+class Cut(Exception): pass
+def cuts(*_): raise Cut
+signal.signal(signal.SIGINT, cuts); up = threading.Event()
+loop = threading.Thread(target=main); loop.start(); up.wait()
+threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT)).start()
+try: loop.join()
+except Cut: say("cut")
+time.sleep(0.5); before = turns; time.sleep(0.5); say("went on", turns > before); turns = -10**9
+"""
+    cart = program("up.set()", run=run)
+    cart.end()
+    said = [line for line in cart.lines if line.startswith(("cut", "went"))]
+    assert said == ["cut", "went on True"], cart.lines[-9:]
 
 
 def test_one_ctrl_c_ends_a_run_that_is_set_up_beside_one_in_the_main_thread(

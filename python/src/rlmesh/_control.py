@@ -58,6 +58,7 @@ _log = logging.getLogger("rlmesh")
 _LIMIT_S = 1.0
 #: How long the program may take from `in` to the lookup: a thread that waits for Python's lock does.
 _FOUND_S = 0.02
+_GUARD = "rlmesh-guard"
 #: How often the guard looks whether the program is over.
 _LOOK_S = 0.1
 #: How long the end of the program waits for a loop that does not leave its block.
@@ -972,7 +973,7 @@ class Control:
             threading.Thread(
                 target=self._guard,
                 args=(self._over,),
-                name="rlmesh-guard",
+                name=_GUARD,
                 daemon=False,
             ).start()
             _signals.deliver()
@@ -1116,12 +1117,18 @@ class Control:
         if not self._stopped:
             self._stopped, self._stopped_at = True, time.monotonic()
 
+    def _lives(self) -> bool:
+        """Whether the loop's thread runs. Up to Python 3.12 an interrupted ``join`` of it hides that."""
+        if self._thread is threading.main_thread():
+            return self._thread.is_alive()
+        return self._thread in threading.enumerate()
+
     def _may_still_write(self) -> bool:
         """Whether a write that was under way as the parts stopped may land after that.
 
         A loop that is not back in time may never be.
         """
-        away = self._thread.is_alive() and not self._out.is_set()
+        away = self._lives() and not self._out.is_set()
         return away and time.monotonic() < self._stopped_at + _LIMIT_S
 
     def _disown(self) -> None:
@@ -1147,9 +1154,7 @@ class Control:
 
     def _see_the_loop_out(self) -> None:
         # The loop hears of it at its next tick, and leaves its block at the one after.
-        comes_back = not self._thread.is_alive() or self._out.wait(
-            _LIMIT_S + 2 * self._period
-        )
+        comes_back = not self._lives() or self._out.wait(_LIMIT_S + 2 * self._period)
         self._finish(again=False)
         if not comes_back:
             self._warn("the robot was closed, and its control loop does not come back")
@@ -1411,7 +1416,7 @@ class Control:
             if self._gone():
                 self._leave()
                 self._see_it_back()
-                if self._thread.is_alive():
+                if self._lives():
                     self._stop_once_more()
                 _signals.look()
                 _signals.give_back(self)
@@ -1423,7 +1428,7 @@ class Control:
         main, wait = threading.main_thread(), 0.0
         # A loop that somebody else ended still holds the signals, and may command a part, until
         # it is back.
-        while main.is_alive() and self._thread.is_alive():
+        while main.is_alive() and self._lives():
             if self._out.wait(wait):
                 break
             wait = self._look_after(self._out)
@@ -1484,7 +1489,7 @@ class Control:
     def _gone(self) -> bool:
         """Whether the program is over although nothing left the block."""
         if threading.main_thread().is_alive():
-            return not self._thread.is_alive()
+            return not self._lives()
         # Python waits for a thread that is no daemon, but whoever pressed Ctrl-C means the loop too.
         ctrl_c = self._interrupted or _was_interrupted()
         return self._thread.daemon or ctrl_c or not self._thread.is_alive()
@@ -1497,6 +1502,9 @@ def _give_the_robots_back() -> None:  # pyright: ignore[reportUnusedFunction]
     _signals._heed_the_note(for_a_run=True)  # pyright: ignore[reportPrivateUsage]
     ends = _signals.status is not None or _was_interrupted()
     wait_for_the_robots(2.0, 0.0 if ends else None)
+    # Up to Python 3.12 Python does not wait for a guard either, once a `join` of that was interrupted.
+    while any(thread.name == _GUARD for thread in threading.enumerate()):
+        time.sleep(0.01)
 
 
 def _what_ends(first: BaseException | None, later: BaseException) -> BaseException:
