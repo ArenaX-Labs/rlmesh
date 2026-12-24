@@ -920,6 +920,96 @@ threading.Timer(0.5, os.kill, (os.getpid(), {int(sent)})).start()
     assert stops[-2:] == STOPPED, cart.lines[-6:]
 
 
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("waits", ["", "ThreadPoolExecutor().submit(time.sleep, 2)"])
+@pytest.mark.parametrize("does", ["sys.exit(3)", "raise ValueError"])
+def test_a_handler_of_the_programs_own_that_cuts_the_exit_ends_the_loop(
+    program: Callable[..., Program], sent: signal.Signals, waits: str, does: str
+) -> None:
+    run = f"""
+from concurrent.futures import ThreadPoolExecutor
+threading.excepthook = lambda _: None
+def leaves(*_): {does}
+signal.signal({int(sent)}, leaves); up = threading.Event()
+threading.Thread(target=main).start(); up.wait(); {waits}
+threading.Timer(0.5, os.kill, (os.getpid(), {int(sent)})).start()
+"""
+    cart = program("up.set()", run=run)
+    cart.end()
+    stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert stops[-2:] == STOPPED, cart.lines[-6:]
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize(
+    "ending", ["say('here'); break", "turns = -10**9; say('here')"]
+)
+@pytest.mark.parametrize("leaves", [False, True])
+def test_the_exit_waits_for_no_thread_that_goes_on_after_its_loop(
+    program: Callable[..., Program], leaves: bool, ending: str, sent: signal.Signals
+) -> None:
+    does = f"signal.signal({int(sent)}, leaves)" if leaves else ""
+    run = f"""
+threading.excepthook = lambda _: None
+def leaves(*_): sys.exit(3)
+def works_on():
+    try: main()
+    finally: time.sleep(600)
+{does}
+threading.Thread(target=works_on).start()
+"""
+    cart = program(ending, run=run)
+    cart.until("here")
+    cart.process.send_signal(sent)
+    cart.end()
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["after", "before"])
+def test_the_parts_are_safe_before_the_programs_own_exit_hooks_run(
+    program: Callable[..., Program], before: bool
+) -> None:
+    hook = "atexit.register(lambda: (say('hook'), time.sleep(1), say('hook over')))"
+    run = f"""
+import atexit
+threading.excepthook = lambda _: None
+def leaves(*_): sys.exit(3)
+signal.signal(signal.SIGTERM, leaves); up = threading.Event()
+{hook if before else ""}
+threading.Thread(target=main).start(); up.wait()
+{"" if before else hook}
+threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+"""
+    cart = program("up.set()", run=run)
+    cart.end()
+    stops = [n for n, line in enumerate(cart.lines) if line.endswith(" stop")]
+    if before:
+        assert stops[-1] < cart.lines.index("hook")
+    assert cart.lines[-1].endswith("closed") or stops
+
+
+@pytest.mark.parametrize("hangs", ["the guard", "the write"])
+def test_the_exit_makes_the_parts_safe_when_nothing_else_does(
+    program: Callable[..., Program], hangs: str
+) -> None:
+    setup = {
+        "the guard": "rlmesh._control.Control._watch = lambda *_: time.sleep(600)",
+        "the write": "",
+    }[hangs]
+    ending = "up.set(); time.sleep(600)" if hangs == "the write" else "up.set()"
+    run = """
+rlmesh._control._EXIT_S = 4
+threading.excepthook = lambda _: None
+def leaves(*_): sys.exit(3)
+signal.signal(signal.SIGTERM, leaves); up = threading.Event()
+threading.Thread(target=main).start(); up.wait()
+threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
+"""
+    cart = program(ending, setup=setup, run=run)
+    cart.end()
+    stops = [line for line in cart.lines if line.endswith((" turn", " stop"))]
+    assert stops[-2:] == STOPPED, cart.lines[-6:]
+
+
 def test_a_second_signal_while_python_shuts_down_is_heeded_too(
     program: Callable[..., Program],
 ) -> None:

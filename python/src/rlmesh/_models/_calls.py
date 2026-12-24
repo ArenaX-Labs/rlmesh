@@ -31,6 +31,7 @@ class ModelCalls:
         self._closing_thread: int | None = None
         self._serves: dict[int, Callable[[], None]] = {}
         self._next_serve = 0
+        self._limit_s: float | None = None
         self._inside: Callable[[], bool] = lambda: False
         self.preprocess = threading.Lock()
 
@@ -137,13 +138,13 @@ class ModelCalls:
         return self._closing_thread == threading.get_ident()
 
     def begin_close(self) -> bool:
-        """``False`` when another close ran or is running, after waiting for it."""
+        """``False`` when another close ran or is running, after waiting for it, or at the exit's limit."""
         self.check_not_reentrant("close()")
         with self._state:
             if self._phase == "closed":
                 return False
             if self._phase == "closing":
-                self._state.wait_for(lambda: self._phase == "closed")
+                self._state.wait_for(lambda: self._phase == "closed", self._limit_s)
                 return False
             self._phase = "closing"
             admitted = self._next_ticket
@@ -152,10 +153,14 @@ class ModelCalls:
         for stop in stops:
             stop()
         with self._state:
-            self._state.wait_for(
-                lambda: not self._serves and self._serving_ticket == admitted
+            return self._state.wait_for(
+                lambda: not self._serves and self._serving_ticket == admitted,
+                self._limit_s,
             )
-        return True
+
+    def close_within(self, limit_s: float) -> None:
+        """For the program's exit: a close that waits longer for the calls in progress fires no hook."""
+        self._limit_s = limit_s
 
     def run_close_hook(self, hook: Callable[[], object]) -> None:
         self._owner = threading.get_ident()

@@ -28,7 +28,7 @@ from functools import partial
 from types import CodeType, FrameType, TracebackType
 from typing import TYPE_CHECKING, Any
 
-from ._exit import raise_after_hook
+from ._exit import raise_after_hook, say
 from ._rlmesh import (
     RLMeshException,
     SessionException,
@@ -63,6 +63,8 @@ _GUARD = "rlmesh-guard"
 _LOOK_S = 0.1
 #: How long the end of the program waits for a loop that does not leave its block.
 _CLOSE_S = 5.0
+#: How long it waits for the guards, whatever holds them up.
+_EXIT_S = 60.0
 
 
 class UnsafeError(RLMeshException):
@@ -230,6 +232,9 @@ class _Signals:
             if self.told.is_set() and not self._loops and self.unheeded is None:
                 self.status = None
             return
+        if self.exits and what is not None:
+            _log.warning("%s: the program is ending", what)
+            raise SystemExit
         status = self.status
         # What began after a Ctrl-C that the program caught goes on when the main thread returns.
         starts = what is not None
@@ -258,6 +263,7 @@ class _Signals:
             if starts:
                 with self._lock:
                     self._refuse("no run on a robot starts")
+                _come_first_at_exit()
                 if main:
                     self.heed()
             elif not main:
@@ -702,6 +708,10 @@ class _Signals:
             ask_thread(ident, partial(self._exit, 128 + signum))
         stop_serves(signal.Signals(signum).name.lower())
         if ident is None:
+            # Python waits for every thread that is no daemon, and one may work on after its loop.
+            if not self.exits and _is_pythons(self._programs_interrupt()):
+                _thread.interrupt_main()
+                ask_thread(main.ident or 0)
             return
         for _ in range(20):
             time.sleep(0.05)
@@ -974,6 +984,7 @@ class Control:
                 self._began = True
             if self._unsafe:
                 raise self._error() from next(iter(self._unsafe.values()))
+            _come_first_at_exit()
             # Not a daemon: Python waits for it, so a program that ends some other way is covered.
             threading.Thread(
                 target=self._guard,
@@ -1401,7 +1412,10 @@ class Control:
                 or self._interrupted
                 or not (_signals.main_lives() and self._thread.is_alive())
             )
-            and (self._out.is_set() or time.monotonic() < began + _CLOSE_S)
+            and (
+                (self._out.is_set() and not _signals.exits)
+                or time.monotonic() < began + _CLOSE_S
+            )
         ):
             if not (warned or self._out.is_set()) and time.monotonic() > began + 1:
                 warned = True
@@ -1495,22 +1509,49 @@ class Control:
         """Whether the program is over although nothing left the block."""
         if _signals.main_lives():
             return not self._lives()
-        # Python waits for a thread that is no daemon, but whoever pressed Ctrl-C means the loop too.
-        ctrl_c = self._interrupted or _was_interrupted()
-        return self._thread.daemon or ctrl_c or not self._thread.is_alive()
+        # Until its exit Python waits for a thread that is no daemon, but whoever pressed Ctrl-C means
+        # the loop too.
+        ends = _signals.exits or self._interrupted or _was_interrupted()
+        return self._thread.daemon or ends or not self._thread.is_alive()
 
 
-@atexit.register
-def _give_the_robots_back() -> None:  # pyright: ignore[reportUnusedFunction]
-    """End the runs in daemon threads, which Python does not wait for, when a signal ends the program."""
+def _end_the_loops_and_runs() -> None:
+    """Make every robot safe at the program's exit: Python waits for no thread any more.
+
+    The motors first. No loop gets a command after this has begun.
+    """
     _signals.exits = True
     # A run may not have looked yet since a Ctrl-C that the program caught.
     _signals._heed_the_note(for_a_run=True)  # pyright: ignore[reportPrivateUsage]
-    ends = _signals.status is not None or _was_interrupted()
-    wait_for_the_robots(2.0, 0.0 if ends else None)
-    # Up to Python 3.12 Python does not wait for a guard either, once a `join` of that was interrupted.
+    for control in _signals._driving():  # pyright: ignore[reportPrivateUsage]
+        control._leave()  # pyright: ignore[reportPrivateUsage]
+    wait_for_the_robots(2.0, 0.0)
+    began, late, told = time.monotonic(), False, False
+    # A guard stops the parts once more after a write that lands late.
     while any(thread.name == _GUARD for thread in threading.enumerate()):
+        waited = time.monotonic() - began
+        if waited > _EXIT_S:
+            break
+        left = list(_signals._loops)  # pyright: ignore[reportPrivateUsage]
+        if waited > 2 * _LIMIT_S and not late:
+            late = True
+            for control in left:
+                control._stop_once_more()  # pyright: ignore[reportPrivateUsage]
+        if waited > _CLOSE_S + _LIMIT_S and not told:
+            told = True
+            names = ", ".join(control._robot.name for control in left)  # pyright: ignore[reportPrivateUsage]
+            say(
+                f"waiting up to {_EXIT_S:.0f} s for the control loop of {names or 'a robot'} "
+                "before the program ends; its parts were made safe"
+            )
         time.sleep(0.01)
+
+
+def _come_first_at_exit() -> None:
+    """Before the program's own exit hooks, which may take long or close a driver."""
+    if not _signals.exits:
+        atexit.unregister(_end_the_loops_and_runs)
+        atexit.register(_end_the_loops_and_runs)
 
 
 def _what_ends(first: BaseException | None, later: BaseException) -> BaseException:
