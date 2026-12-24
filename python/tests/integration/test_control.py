@@ -1594,10 +1594,17 @@ say("child", os.waitpid(child, 0)[1])
 @pytest.mark.parametrize(
     "waits", ["waits()", "asyncio.run(sleeps())"], ids=["Python's handler", "asyncio's"]
 )
-@pytest.mark.parametrize("of", ["loop", "run"])
-def test_a_ctrl_c_that_comes_as_a_loop_or_a_run_ends_by_itself_comes_out_of_it(
-    program: Callable[..., Program], waits: str, of: str
+@pytest.mark.parametrize(
+    ("of", "at"),
+    [
+        *(("loop", "end"), ("loop and run", "end")),
+        *(("run", "end"), ("run", "start")),
+    ],
+)
+def test_a_ctrl_c_that_comes_as_a_loop_or_a_run_begins_or_ends_comes_out_of_it(
+    program: Callable[..., Program], waits: str, of: str, at: str
 ) -> None:
+    threads = {"loop": "loops,", "loop and run": "loops, runs", "run": "runs,"}[of]
     run = f"""
 def press(once=[1]):
     # To this thread: it is noted before the call returns.
@@ -1613,16 +1620,16 @@ def loops():
             if turns >= 10: up.set()
             if turns >= 10 and {of == "loop"}: break
 class Presses(rlmesh.RunHooks):
-    def on_run_end(self, result): press()
+    def on_run_{at}(self, _): press()
 def runs():
-    up.wait()
+    if {of != "run"}: up.wait()
     Turn().run(f"{{sys.argv[1]}}/cart", clock=clock, mode="shadow", duration=0.3, hooks=Presses())
 def tells(what):
     try: what(); say("not told")
     except KeyboardInterrupt: say("told")
 up = threading.Event()
 cart.connect().arm()
-threads = [threading.Thread(target=tells, args=(what,)) for what in [loops, runs][:{1 if of == "loop" else 2}]]
+threads = [threading.Thread(target=tells, args=(what,)) for what in ({threads})]
 with Swallows(): [thread.start() for thread in threads]; {waits}
 for thread in threads: thread.join()
 say("goes on")
@@ -1631,7 +1638,7 @@ say("goes on")
     cart = program("pass", setup=setup, run=run)
     assert cart.end() == 0, cart.errors
     told = [line for line in cart.lines if "told" in line or line == "goes on"]
-    assert told == ["told"] * (1 if of == "loop" else 2) + ["goes on"], cart.errors
+    assert told == ["told"] * (2 if "and" in of else 1) + ["goes on"], cart.errors
 
 
 def test_a_loop_drives_through_a_ctrl_c_that_the_program_has_a_handler_for(

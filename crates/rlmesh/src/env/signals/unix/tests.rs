@@ -694,6 +694,35 @@ fn the_end_of_the_process_waits_for_a_robot_that_is_being_given_back() {
 }
 
 #[test]
+fn an_interrupt_is_noted_for_a_run_in_another_thread_and_the_programs_handler_comes_back() {
+    install_programs();
+    without_a_watcher();
+    let robot =
+        || super::super::enter_robot(crate::lifecycle::ShutdownTrigger::new(), Default::default());
+    let noted = super::super::note_for_a_run();
+    assert!(note_interrupts().is_none());
+    raise(libc::SIGINT);
+    assert!(note_interrupts().is_some());
+    assert_eq!(PROGRAMS.swap(0, Ordering::SeqCst), 1);
+    let run = robot();
+    raise(libc::SIGINT);
+    assert!(run.end(false), "nothing had looked yet as it ended");
+    assert_eq!(PROGRAMS.swap(0, Ordering::SeqCst), 1);
+    assert!(!robot().end(false));
+    assert_eq!(current(), noting(), "it closes, or is set up");
+    assert!(note_interrupts().is_some());
+    hold(true);
+    hold(false);
+    assert_eq!(current(), noting(), "a loop beside it is over");
+    let main_threads = robot();
+    drop(noted);
+    drop(main_threads);
+    assert_eq!(current(), programs());
+    assert!(note_interrupts().is_none());
+    sigaction(libc::SIGINT, &action(libc::SIG_DFL));
+}
+
+#[test]
 fn an_interrupt_is_noted_for_the_loops_and_left_to_the_programs_handler() {
     install_programs();
     without_a_watcher();

@@ -114,6 +114,8 @@ impl PyModel {
         let parsed = self.run_options(options)?;
         let on_a_robot = matches!(parsed.options.clock, Some(rlmesh::Clock::Wall(_)));
         let refuse = options.get_item("refuse")?.filter(|_| on_a_robot);
+        // From before the run is set up until it has closed, when nothing else takes a Ctrl-C.
+        let _noted = refuse.as_ref().map(|_| rlmesh::binding::note_for_a_run());
         if let Some(refuse) = &refuse {
             refuse.call1((true,))?;
         }
@@ -151,7 +153,7 @@ impl PyModel {
                 Some(interrupt) => Err(interrupt),
                 None => {
                     if let Some(refuse) = ended {
-                        refuse.call1((false, true))?;
+                        refuse.call1((false, rlmesh::binding::run_was_interrupted()))?;
                     }
                     Ok(crate::facade::result_to_py(py, &result)?
                         .into_any()

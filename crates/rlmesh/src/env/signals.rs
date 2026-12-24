@@ -198,6 +198,22 @@ pub(crate) fn note_interrupts() -> Option<std::time::Duration> {
     None
 }
 
+/// While one lives, SIGINT is noted without a loop too: for a run on a robot in another thread.
+pub struct Noted(());
+
+pub(crate) fn note_for_a_run() -> Noted {
+    #[cfg(unix)]
+    unix::note_for_a_run(true);
+    Noted(())
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unix::note_for_a_run(false);
+    }
+}
+
 /// Has the next signal that the loops hold end the process by its default action: their parts are
 /// safe, and neither they nor the main thread may ever come back.
 pub(crate) fn end_at_next() {
@@ -361,6 +377,12 @@ mod unix {
             previous.is_some()
         }
 
+        /// Whether the signal came, and nothing has looked yet.
+        fn waits(&self) -> bool {
+            let now = self.seen.load(Ordering::SeqCst);
+            now < AT_REST && now != self.acted
+        }
+
         /// Whether the signal came since the last look.
         fn arrived(&mut self) -> bool {
             let now = self.seen.load(Ordering::SeqCst);
@@ -403,6 +425,8 @@ mod unix {
         term: Taken,
         hup: Taken,
         held: bool,
+        /// How many [`Noted`](super::Noted) live.
+        runs: usize,
         /// What [`note`] is over: see [`note_interrupts`].
         noted_over: Option<libc::sigaction>,
         /// Whether SIGINT is the loops' too: see [`take_for_loops`].
@@ -430,6 +454,7 @@ mod unix {
                 term: taken(libc::SIGTERM, &TERMINATIONS, &LEFT_TERM, &UNDER_TERM),
                 hup: taken(libc::SIGHUP, &HANGUPS, &LEFT_HUP, &UNDER_HUP),
                 held: false,
+                runs: 0,
                 noted_over: None,
                 held_int: false,
                 stop_watcher: None,
@@ -480,7 +505,7 @@ mod unix {
             std::mem::forget(std::mem::take(&mut self.servers));
             std::mem::forget(self.stop_watcher.take());
             self.note_no_more();
-            (self.held, self.held_int) = (false, false);
+            (self.held, self.held_int, self.runs) = (false, false, 0);
             HELD.store(false, Ordering::SeqCst);
             ENDS.store(false, Ordering::SeqCst);
             self.each().map(|taken| {
@@ -490,8 +515,12 @@ mod unix {
         }
 
         fn note_no_more(&mut self) {
-            if let Some(over) = self.noted_over.take() {
-                replace(libc::SIGINT, &over, |current| current == noting());
+            let Some(over) = self.noted_over.take() else {
+                return;
+            };
+            match &mut self.int.saved {
+                Some(saved) if saved.sa_sigaction == noting() => *saved = over,
+                _ => _ = replace(libc::SIGINT, &over, |current| current == noting()),
             }
         }
 
@@ -747,6 +776,10 @@ mod unix {
         let Some(mut ended) = registry.servers.remove(&id) else {
             return;
         };
+        if matches!(ended.stop, Stop::Robot(..)) && registry.int.waits() {
+            // It goes on to the program below, and the run says so too.
+            ended.interrupted.store(true, Ordering::SeqCst);
+        }
         if told && matches!(ended.stop, Stop::Serve(_)) {
             ended.owes[INT] = false;
         }
@@ -797,7 +830,9 @@ mod unix {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
         mind_forks();
         let registry = state.get_or_insert_with(Registry::default);
-        registry.note_no_more();
+        if registry.runs == 0 {
+            registry.note_no_more();
+        }
         // One that came just before is still the serves'.
         registry.act();
         let late = [
@@ -871,9 +906,26 @@ mod unix {
         note as extern "C" fn(libc::c_int) as usize
     }
 
+    pub(super) fn note_for_a_run(begins: bool) {
+        let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
+        mind_forks();
+        let registry = state.get_or_insert_with(Registry::default);
+        if begins {
+            registry.runs += 1;
+            return;
+        }
+        // In a forked child it is none already.
+        registry.runs = registry.runs.saturating_sub(1);
+        if registry.runs == 0 && !registry.held {
+            registry.note_no_more();
+        }
+    }
+
     pub(super) fn note_interrupts() -> Option<Duration> {
         let mut state = STATE.lock().unwrap_or_else(|err| err.into_inner());
-        let registry = state.as_mut().filter(|registry| registry.held)?;
+        let registry = state
+            .as_mut()
+            .filter(|registry| registry.held || registry.runs > 0)?;
         let there = sigaction(libc::SIGINT, std::ptr::null());
         let handler = there.sa_sigaction;
         let others = [libc::SIG_DFL, libc::SIG_IGN, noting(), ours()];

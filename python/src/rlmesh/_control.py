@@ -225,7 +225,7 @@ class _Signals:
         raise SystemExit(status)
 
     def look_of_a_run(self) -> Callable[..., None]:
-        """What a run on a robot calls as it ``starts``, while it goes on, and once it ``ended``.
+        """What a run on a robot calls as it ``starts``, while it goes on, and once it has ended.
 
         It raises when the run is to end. A signal that comes before the run is
         set up finds nothing yet that it could stop.
@@ -233,17 +233,17 @@ class _Signals:
         main = threading.current_thread() is threading.main_thread()
         began = time.monotonic()
 
-        def look(starts: bool, ended: bool = False) -> None:
+        def look(starts: bool, interrupted: bool = False) -> None:
+            if not main:
+                self._heed_the_note(for_a_run=True)
             if starts:
                 with self._lock:
                     self._refuse("no run on a robot starts")
                 if main:
                     self.heed()
             elif not main:
-                if ended:
-                    self._heed_the_note()
                 self._refuse(None)
-                if self.came_since(began):
+                if interrupted or self.came_since(began):
                     raise KeyboardInterrupt
 
         return look
@@ -601,9 +601,9 @@ class _Signals:
         if unheeded is not None:
             raise unheeded
 
-    def _heed_the_note(self) -> None:
+    def _heed_the_note(self, *, for_a_run: bool = False) -> None:
         """Have every Ctrl-C noted, and act on one that the main thread may never tell of."""
-        others = any(control not in self._open for control in self._loops)
+        others = for_a_run or any(control not in self._open for control in self._loops)
         if not (others and threading.main_thread().is_alive()):
             return
         handler = signal.getsignal(signal.SIGINT)
