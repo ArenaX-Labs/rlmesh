@@ -76,9 +76,18 @@ _TELL_S = 1.0
 _ARRIVE_S = 1.0
 _IMPORTS_S = 2.0
 _PYTHON_STOPS_THREADS = sys.version_info >= (3, 14)
+#: What a call says that the exit closes something under.
+_CLOSED_UNDER_IT = (
+    "the env stopped serving",
+    "zenoh: session closed",
+    "the model is closed",
+    "a binding operation is already in progress",
+    "Python is shutting down",
+)
 
 
 def _at_exit() -> None:
+    say_nothing_of_the_end()
     left = _LIMIT_S
     try:
         # A Ctrl-C or an env's own exit ends one of these waits, and the next thing still closes.
@@ -105,6 +114,37 @@ def _at_exit() -> None:
                     _leave_python(native, left)
             finally:
                 native.close_gate(sealed=True, last=True)
+
+
+def say_nothing_of_the_end() -> None:
+    # Python aborts when it shuts down while a thread prints its traceback.
+    before = threading.excepthook or threading.__excepthook__  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+    texts = _CLOSED_UNDER_IT
+    if len(serving_models) or any(
+        server._finalizer.alive  # pyright: ignore[reportPrivateUsage]
+        for server in env_servers
+    ):
+        # Of a server elsewhere that is lost, a call says the same.
+        texts += ("went away before it answered",)
+
+    def says(ended: threading.ExceptHookArgs) -> None:
+        if not _is_of_the_end(ended.exc_value, texts):
+            before(ended)
+
+    threading.excepthook = says
+
+
+def _is_of_the_end(error: BaseException | None, texts: tuple[str, ...]) -> bool:
+    frame = error and error.__traceback__
+    while frame and frame.tb_next:
+        frame = frame.tb_next
+    if not frame or not _is_ours(frame.tb_frame.f_globals.get("__name__")):
+        return False
+    # A run on a robot that the exit stops says why it was stopped.
+    if type(error).__name__ == "Interrupted":
+        return True
+    said = str(error)
+    return any(text in said for text in texts)
 
 
 def _close_bindings(limit: float) -> float:

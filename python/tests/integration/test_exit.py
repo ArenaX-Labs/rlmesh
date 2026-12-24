@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 import rlmesh
@@ -505,6 +506,227 @@ def test_a_step_that_waits_for_other_threads_of_rlmesh_is_given_up() -> None:
     assert ended.returncode == 0, ended.stderr
     # The inner run may still end with its env, and then the outer step's error is logged.
     assert "Traceback" not in ended.stderr or "the env stopped serving" in ended.stderr
+
+
+#: Each drives an env until something ends it.
+DRIVES = {
+    "a run": "Model().run(Quick(), max_episode_steps=10**9)",
+    "a run on a served env": "Model().run(server.address, max_episode_steps=10**9)",
+    "a run of a served model": "rlmesh.Model(policy).run(Quick(), max_episode_steps=10**9)",
+    "a remote env's steps": "remote = rlmesh.numpy.RemoteEnv(server.address)\n"
+    "            remote.reset()\n"
+    "            while True: remote.step(np.zeros(1, np.float32))",
+    "a binding that the exit has taken": "binding = Model().bind(Quick()); binding.reset()\n"
+    "            inside.set(); begun.wait()\n"
+    "            while True: gone.wait(); binding.step()",
+    "a binding's steps": "binding = Model().bind(Quick()); binding.reset()\n"
+    "            while True: binding.step()",
+}
+
+
+def _ends_beside(drive: str, fails: str = "pass") -> subprocess.CompletedProcess[str]:
+    # The exit waits for the thread once it has stopped the env, so that its end is always seen.
+    return _ends(
+        f"""
+        import atexit
+        begun, gone = threading.Event(), threading.Event()
+        atexit.register(begun.set)
+        class Quick(Env):
+            def step(self, action):
+                inside.set()
+                time.sleep(0.001)
+                if begun.is_set(): {fails}
+                return super().step(action)[0], 0.0, False, False, {{}}
+        server = rlmesh.EnvServer(Quick(), ":0/env")
+        server.start()
+        ports = []
+        native.set_ready_hook(
+            lambda ready: ready["kind"] == "model" and ports.append(ready["port"])
+        )
+        served = Model()
+        in_a_daemon(lambda: served.serve("127.0.0.1:0", name="policy"))
+        while not ports: time.sleep(0.01)
+        policy = f"127.0.0.1:{{ports[0]}}/policy"
+        class Fails(Model):
+            def predict(self, observation):
+                if begun.is_set(): raise RuntimeError("the model is closed")
+                return super().predict(observation)
+        def drives():
+            {drive}
+        thread = threading.Thread(target=drives, daemon=True)
+        thread.start()
+        assert inside.wait(20)
+        close_bindings, leave_python = _exit._close_bindings, _exit._leave_python
+        def closes(limit):
+            left = close_bindings(limit)
+            gone.set()
+            return left
+        _exit._close_bindings = closes
+        def leaves(*args):
+            thread.join(20)
+            print("thread ended:", not thread.is_alive(), flush=True)
+            leave_python(*args)
+        _exit._leave_python = leaves
+        """
+    )
+
+
+@pytest.mark.parametrize("drive", DRIVES)
+def test_a_thread_whose_run_the_exit_ends_says_nothing(drive: str) -> None:
+    ended = _ends_beside(DRIVES[drive])
+    assert (ended.returncode, ended.stdout) == (0, "thread ended: True\n"), ended.stderr
+    assert "Exception in thread" not in ended.stderr
+
+
+@pytest.mark.parametrize("error", ["ValueError", "ConnectionError"])
+@pytest.mark.parametrize("drive", ["a run", "a binding's steps"])
+def test_an_envs_own_error_is_still_said_while_the_program_ends(
+    drive: str, error: str
+) -> None:
+    ended = _ends_beside(DRIVES[drive], fails=f"raise {error}('of the env')")
+    assert ended.returncode == 0, ended.stderr
+    assert "Exception in thread" in ended.stderr
+    assert "of the env" in ended.stderr.rpartition("Exception in thread")[2]
+
+
+@pytest.mark.parametrize("drive", ["a run", "a binding's steps"])
+def test_a_models_own_error_is_still_said_while_the_program_ends(drive: str) -> None:
+    ended = _ends_beside(DRIVES[drive].replace("Model()", "Fails()"))
+    assert ended.returncode == 0, ended.stderr
+    assert "RuntimeError: the model is closed" in ended.stderr
+
+
+def test_a_hook_of_the_program_gets_each_other_error_once() -> None:
+    ended = _ends(
+        """
+        threading.excepthook = lambda ended: print("hook:", ended.exc_value, flush=True)
+        def fails(): raise ValueError("of the program")
+        def ends(): Model().run(Env())
+        _exit._at_exit()
+        for call in (fails, ends):
+            thread = threading.Thread(target=call, daemon=True)
+            thread.start()
+            thread.join(20)
+            assert not thread.is_alive()
+        """
+    )
+    assert (ended.returncode, ended.stdout) == (0, "hook: of the program\n"), (
+        ended.stderr
+    )
+
+
+@pytest.mark.parametrize("serves", [False, True])
+def test_a_server_elsewhere_that_is_lost_is_still_said_if_the_program_serves_none(
+    serves: bool,
+) -> None:
+    ended = _ends(
+        f"serves = {serves}\n"
+        + textwrap.dedent("""
+        if serves:
+            server = rlmesh.EnvServer(Env(), ":0/env")
+            server.start()
+        import subprocess
+        code = (
+            "import gymnasium as gym, rlmesh, time\\n"
+            "class Env(gym.Env):\\n"
+            "    observation_space = action_space = gym.spaces.Discrete(2)\\n"
+            "    def reset(self, **_): return 0, {}\\n"
+            "    def step(self, action): return 0, 0.0, False, False, {}\\n"
+            "server = rlmesh.EnvServer(Env(), ':0/env'); server.start()\\n"
+            "print(server.address, flush=True); time.sleep(60)"
+        )
+        other = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        address = other.stdout.readline().strip()
+        class Zero(rlmesh.numpy.Model):
+            def predict(self, observation): inside.set(); return 0
+        thread = threading.Thread(target=lambda: Zero().run(address, episodes=1), daemon=True)
+        thread.start()
+        assert inside.wait(20)
+        close_bindings = _exit._close_bindings
+        def closes(limit):
+            other.kill()
+            other.wait()
+            thread.join(20)
+            return close_bindings(limit)
+        _exit._close_bindings = closes
+        """)
+    )
+    assert ended.returncode == 0, ended.stderr
+    said = ended.stderr.rpartition("Exception in")[2]
+    assert ("went away before it answered" in said) is not serves, ended.stderr
+
+
+def test_a_run_on_a_robot_that_the_exit_stops_says_nothing() -> None:
+    ended = _ends(
+        f"sys.path[:0] = {[str(path) for path in Path(__file__).parents[:2]]}\n"
+        + textwrap.dedent("""
+        from test_wall_run import GRIPPER, Arm
+        def predict(observation): inside.set(); return np.array([1.0], np.float32)
+        model = rlmesh.numpy.Model(predict, spec=adapt.ModelSpec({}, adapt.Action(GRIPPER)))
+        host = rlmesh.Host().__enter__()
+        arm = Arm(host)
+        arm.robot.arm()
+        clock = rlmesh.Clock.wall(tick_hz=20)
+        thread = threading.Thread(
+            target=lambda: model.run(arm.robot.address, clock=clock, duration=60), daemon=True
+        )
+        thread.start()
+        assert inside.wait(20)
+        close_bindings = _exit._close_bindings
+        def closes(limit):
+            thread.join(20)
+            print("thread ended:", not thread.is_alive(), flush=True)
+            return close_bindings(limit)
+        _exit._close_bindings = closes
+        """)
+    )
+    assert (ended.returncode, ended.stdout) == (0, "thread ended: True\n"), ended.stderr
+    assert "Exception in thread" not in ended.stderr
+
+
+def test_an_error_is_still_said_where_the_program_has_set_no_hook() -> None:
+    ended = _ends(
+        """
+        threading.excepthook = None
+        def fails(): raise ValueError("of the program")
+        _exit._at_exit()
+        thread = threading.Thread(target=fails, daemon=True)
+        thread.start()
+        thread.join(20)
+        """
+    )
+    assert ended.returncode == 0, ended.stderr
+    assert ended.stderr.count("ValueError: of the program") == 1
+    assert "TypeError" not in ended.stderr
+
+
+def test_a_run_that_begins_too_late_says_nothing() -> None:
+    ended = _ends(
+        """
+        _exit._at_exit()
+        thread = threading.Thread(target=lambda: Model().run(Env()), daemon=True)
+        thread.start()
+        thread.join(20)
+        print("thread ended:", not thread.is_alive(), flush=True)
+        """
+    )
+    assert (ended.returncode, ended.stdout) == (0, "thread ended: True\n"), ended.stderr
+    assert "Exception in thread" not in ended.stderr
+
+
+def test_the_exit_begins_once_an_ordinary_thread_has_ended_its_run() -> None:
+    ended = _ends(
+        """
+        import atexit
+        begun = threading.Event()
+        atexit.register(begun.set)
+        def ordinary():
+            Model().run(Env(), episodes=1, max_episode_steps=50)
+            print("run ended, exit begun:", begun.is_set(), flush=True)
+        threading.Thread(target=ordinary).start()
+        """
+    )
+    assert (ended.returncode, ended.stdout) == (0, "run ended, exit begun: False\n")
 
 
 def test_what_could_never_end_is_refused_once_the_gate_is_closed() -> None:
