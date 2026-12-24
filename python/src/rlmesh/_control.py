@@ -262,6 +262,7 @@ class _Signals:
         def look(starts: bool, interrupted: bool = False) -> None:
             if not main:
                 self._heed_the_note(for_a_run=True)
+                self.wake_the_exit()
             if starts:
                 with self._lock:
                     self._refuse("no run on a robot starts")
@@ -595,7 +596,7 @@ class _Signals:
         if waits and now > self._woken_at + _LOOK_S and os.name == "posix":
             self._woken_at = now
             if signal.getsignal(signal.SIGURG) in (signal.SIG_DFL, None):
-                signal.pthread_kill(ident, signal.SIGURG)
+                ask_thread(ident)
 
     def came_since(self, began: float) -> bool:
         """Whether such a Ctrl-C came after that time."""

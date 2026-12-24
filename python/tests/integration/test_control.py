@@ -1032,6 +1032,58 @@ threading.Timer(0.3, os.kill, (os.getpid(), {int(sent)})).start()
     assert stops[-2:] == STOPPED, cart.lines[-6:]
 
 
+#: A second thread that does one short run on a robot after the other.
+RUNS_ON = """
+class Drives(rlmesh.RunHooks):
+    def on_step(self, event): up.set()
+def drives():
+    cart.connect().arm()
+    while True:
+        try: Turn().run(f"{sys.argv[1]}/cart", clock=clock, mode="shadow", duration=0.2, hooks=Drives())
+        except BaseException: time.sleep(0.01)
+threading.excepthook = lambda _: None
+up = threading.Event()
+"""
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+def test_a_signal_that_another_thread_gets_ends_the_runs_once_the_main_thread_is_over(
+    program: Callable[..., Program], sent: signal.Signals
+) -> None:
+    run = f"""
+{RUNS_ON}
+def leaves(*_): say("handler"); sys.exit(3)
+signal.signal({int(sent)}, leaves)
+threading.Thread(target=drives).start(); up.wait()
+signal.pthread_sigmask(signal.SIG_BLOCK, [{int(sent)}])
+threading.Timer(0.3, os.kill, (os.getpid(), {int(sent)})).start()
+"""
+    cart = program("pass", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    cart.end()
+    assert "handler" in cart.lines
+
+
+@pytest.mark.parametrize("drives", ["main", "drives"], ids=["a loop", "runs"])
+@pytest.mark.parametrize("where", ["the program", "its own exit hook"])
+def test_nothing_interrupts_a_system_call_of_the_programs_own(
+    program: Callable[..., Program], drives: str, where: str
+) -> None:
+    at = "calls()" if where == "the program" else "atexit.register(calls)"
+    run = f"""
+import atexit, ctypes
+{RUNS_ON}
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(3))
+def calls():
+    # What the begin of a loop asks of the main thread is done by then.
+    time.sleep(0.5); say("interrupted", [ctypes.CDLL(None).poll(None, 0, 300) for _ in range(4)].count(-1))
+threading.Thread(target={drives}, daemon={where == "the program"}).start(); up.wait(); {at}
+threading.Timer(0.6, os.kill, (os.getpid(), signal.SIGTERM)).start()
+"""
+    cart = program("up.set()", setup=RUNS_AGAIN.replace("LASTS", "60"), run=run)
+    cart.end()
+    assert "interrupted 0" in cart.lines, cart.lines[-6:]
+
+
 def test_a_loop_that_begins_while_the_exit_hooks_run_does_not_take_its_end_away(
     program: Callable[..., Program],
 ) -> None:
