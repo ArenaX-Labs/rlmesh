@@ -1531,6 +1531,28 @@ running.join()
     assert "run Interrupted" in cart.lines
 
 
+@pytest.mark.parametrize("first", ["loop", "main"])
+@pytest.mark.parametrize(
+    "waits", ["waits()", "rlmesh.EnvServer(Env(), ':0').serve()"], ids=["", "a serve"]
+)
+def test_a_second_ctrl_c_during_the_stops_of_the_first_cuts_and_freezes_nothing(
+    program: Callable[..., Program], waits: str, first: str
+) -> None:
+    setup = AWAY.replace("SENT", "(signal.SIGINT,)").replace(
+        "UNTIL", "threading.Event().wait()"
+    )
+    begins = "start()" if first == "loop" else "threading.Timer(0.3, start).start()"
+    run = f"""
+{begins}
+threading.Thread(target=lambda: (away.wait(), os.kill(os.getpid(), signal.SIGINT))).start()
+{waits}
+"""
+    cart = program("pass", setup=SWALLOWS + setup, run=run)
+    assert cart.end() == -INT, cart.errors
+    stopped = ["right stop", "right stopped", "left stop", "left stopped"]
+    assert cart.after_the_last_turn()[:4] == stopped, cart.lines[-9:]
+
+
 def test_a_loop_drives_through_a_ctrl_c_that_the_program_has_a_handler_for(
     program: Callable[..., Program],
 ) -> None:

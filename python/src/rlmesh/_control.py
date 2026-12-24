@@ -528,6 +528,39 @@ class _Signals:
                 control._leave()  # pyright: ignore[reportPrivateUsage]
         wait_for_the_robots(0.0, True)
 
+    def goes_over(self, handler: Callable[[int, FrameType | None], None]) -> Any:
+        """Put a serve's handler of SIGINT on, under this module's where a loop drives."""
+        before = signal.signal(signal.SIGINT, handler)
+        self._install()
+        return before
+
+    def comes_first(
+        self,
+        handler: Callable[[int, FrameType | None], None],
+        signum: int,
+        frame: FrameType | None,
+    ) -> bool:
+        """What that handler asks as it begins: whether this module has acted, and called it.
+
+        A loop may have begun since, and this module's is not over it yet. No
+        signal may cut the stops, nor wait for them in the middle of them.
+        """
+        if signal.getsignal(signum) != handler:
+            return False
+        self._install()
+        if signal.getsignal(signum) == handler:
+            self.ctrl_c()
+            return False
+        self._on_signal(signum, frame)
+        return True
+
+    def goes_off(self, handler: object, before: Any) -> None:
+        known = self._handlers.get(signal.SIGINT, [])
+        if handler in known:
+            known.remove(handler)
+        signal.signal(signal.SIGINT, before)
+        self._install()
+
     def _end_loops(self, signum: int) -> None:
         """End the loops outside the main thread, their parts safe, for the program's end."""
         self.told.clear()

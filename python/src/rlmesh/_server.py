@@ -3,11 +3,10 @@ from __future__ import annotations
 import contextvars
 import json
 import os
-import signal
 import threading
 import weakref
 from collections.abc import Sequence
-from types import TracebackType
+from types import FrameType, TracebackType
 from typing import TYPE_CHECKING, Any, cast
 
 from ._client import normalize_bind_address
@@ -275,19 +274,20 @@ class EnvServer:
 
         interrupts = 0
 
-        def on_sigint(_signum: int, _frame: object) -> None:
+        def on_sigint(signum: int, frame: FrameType | None) -> None:
             nonlocal interrupts
+            if _signals.comes_first(on_sigint, signum, frame):
+                return
             interrupts += 1
-            _signals.ctrl_c()
             if interrupts > 1:
                 raise KeyboardInterrupt
             self._server.shutdown()
 
-        previous = signal.signal(signal.SIGINT, on_sigint)
+        previous = _signals.goes_over(on_sigint)
         try:
             self._server.serve()
         finally:
-            signal.signal(signal.SIGINT, previous)
+            _signals.goes_off(on_sigint, previous)
         if interrupts:
             raise KeyboardInterrupt
 
