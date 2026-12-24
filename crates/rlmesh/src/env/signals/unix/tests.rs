@@ -707,7 +707,7 @@ fn an_interrupt_is_noted_for_a_run_in_another_thread_and_the_programs_handler_co
     let run = robot();
     raise(libc::SIGINT);
     assert!(run.end(false), "nothing had looked yet as it ended");
-    assert_eq!(PROGRAMS.swap(0, Ordering::SeqCst), 1);
+    until_the_program_had(1);
     assert!(!robot().end(false));
     assert_eq!(current(), noting(), "it closes, or is set up");
     assert!(note_interrupts().is_some());
