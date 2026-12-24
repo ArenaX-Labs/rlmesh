@@ -9,7 +9,6 @@ use crate::schedule::RunEvent;
 use crate::spec::Binding;
 
 use super::Controller;
-use super::parking::Parked;
 
 const EVENTS: usize = 256;
 
@@ -49,10 +48,8 @@ impl Controller {
         if self.binding().channels().is_empty() {
             return None;
         }
-        let mode = self
-            .participant
-            .authority_view()
-            .with(|v| v.map(|v| v.mode))?;
+        let view = self.participant.authority_view();
+        let (mode, estop) = view.with(|v| v.map(|v| (v.mode, v.estop_refusal())))?;
         let arm = "robot.arm()";
         match mode {
             Mode::Armed | Mode::Active => None,
@@ -62,11 +59,14 @@ impl Controller {
             Mode::Safe => Some(format!(
                 "the session is SAFE: this controller commands nothing until it is armed again ({arm})"
             )),
-            Mode::Estop => Some(
-                "the session is in ESTOP: this controller commands nothing until the e-stop is \
-                 cleared and the session disarmed and armed again"
+            Mode::Estop => Some(match estop {
+                Some(who) => {
+                    format!("the session is in ESTOP and this controller commands nothing: {who}")
+                }
+                None => "the session is in ESTOP: this controller commands nothing until the \
+                         session is disarmed and armed again"
                     .into(),
-            ),
+            }),
         }
     }
 
@@ -107,9 +107,9 @@ impl Controller {
         let mut why: Vec<String> = self.waiting().into_iter().collect();
         why.extend(self.held_refusals().into_iter().map(|(_, message)| message));
         let parked = self.parked();
-        why.extend(parked.iter().map(Parked::message));
         let me = self.participant.id();
         self.participant.authority_view().with(|view| {
+            why.extend(parked.iter().map(|part| part.waits(view)));
             for lease in view.iter().flat_map(|view| &view.leases) {
                 let part = view.map(|v| v.part_name(lease.channel)).unwrap_or_default();
                 if &lease.holder != me
@@ -129,19 +129,17 @@ impl Controller {
         why
     }
 
-    pub(super) fn report_waiting(&self, reported: &mut Option<String>) {
-        let now = self.waiting();
-        if let Some(message) = &now
-            && reported.as_ref() != Some(message)
-        {
-            push_event(
-                &self.events,
-                RunEvent::WaitingToArm {
-                    message: message.clone(),
-                },
-            );
+    /// `reported` is the mode it last said this for, and whether an e-stop was latched: the
+    /// message itself counts the time since.
+    pub(super) fn report_waiting(&self, reported: &mut Option<(Mode, bool)>) {
+        let view = self.participant.authority_view();
+        let now = view.with(|v| v.map(|v| (v.mode, v.estop_latched)));
+        let message = self.waiting();
+        let waits = message.is_some();
+        if let Some(message) = message.filter(|_| *reported != now) {
+            push_event(&self.events, RunEvent::WaitingToArm { message });
         }
-        *reported = now;
+        *reported = now.filter(|_| waits);
     }
 
     pub(super) fn report_held(&self, reported: &mut Vec<ParticipantId>) {
@@ -197,12 +195,16 @@ impl Controller {
         *refused = now.into_iter().map(|(channel, _)| channel).collect();
     }
 
-    /// Why the session is gone for this controller: the host, or its
-    /// robot's roster entry left absent.
+    /// Why the session is gone for this controller: the host is, the host
+    /// dropped it, or its robot's roster entry is left absent.
     pub fn lost(&self) -> Option<Reason> {
         self.participant.host_lost().or_else(|| {
             self.participant.authority_view().with(|view| {
-                let robot = view?.participant(&self.binding().robot)?;
+                let view = view?;
+                if view.participant(self.participant.id()).is_none() {
+                    return Some(Reason::new(ReasonCode::HolderLost));
+                }
+                let robot = view.participant(&self.binding().robot)?;
                 (!robot.present).then(|| robot.left.clone().unwrap_or_default())
             })
         })

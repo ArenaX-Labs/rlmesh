@@ -1,6 +1,7 @@
 mod demand;
 mod handback;
 mod leases;
+mod left;
 mod mode;
 mod parts;
 mod roster;
@@ -15,6 +16,18 @@ const GRACE: u64 = 100;
 
 fn pid(id: &str) -> ParticipantId {
     ParticipantId::new(id).expect("id")
+}
+
+fn leave(moving: &[&str], safe: &[&str]) -> Command {
+    let paths = |of: &[&str]| of.iter().map(ToString::to_string).collect();
+    Command::Detach {
+        moving: paths(moving),
+        safe: paths(safe),
+    }
+}
+
+fn detach() -> Command {
+    leave(&[], &[])
 }
 
 fn robot_map(extra: &str) -> String {

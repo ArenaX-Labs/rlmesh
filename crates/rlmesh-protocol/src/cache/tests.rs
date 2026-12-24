@@ -57,6 +57,7 @@ fn applied(seq: u64, capture_ms: i64, value: Option<u8>) -> Cached {
     Cached {
         payload: value.map_or_else(Bytes::new, |v| Bytes::from(vec![v; 8])),
         applied: Some(Applied {
+            made_safe: None,
             mode: if value.is_some() {
                 EdgeMode::Driving
             } else {

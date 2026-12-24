@@ -537,7 +537,7 @@ class _Signals:
         self.error_before = (getattr(sys, "last_value", None),)
         self._ctrl_c_at = max(self._ctrl_c_at, at)
         for control in list(self._loops):
-            if control not in self._open and control._began < at:  # pyright: ignore[reportPrivateUsage]
+            if control not in self._open and control._since < at:  # pyright: ignore[reportPrivateUsage]
                 control._interrupted = True  # pyright: ignore[reportPrivateUsage]
                 control._leave()  # pyright: ignore[reportPrivateUsage]
         wait_for_the_robots(0.0, ago)
@@ -792,10 +792,12 @@ class Control:
         self._period = 0.0
         #: Whether a Ctrl-C came meanwhile that the program has no handler for.
         self._interrupted = False
+        #: Whether what stood on a command from before is safe, or failed to be.
+        self._began = False
         #: Set once the loop has left the block.
         self._out = threading.Event()
         self._thread = threading.current_thread()
-        self._began = time.monotonic()
+        self._since = time.monotonic()
         self._over = threading.Event()
         try:
             _signals.take(self)
@@ -821,10 +823,13 @@ class Control:
             # Before anything is asked for, which says that the parts are safe.
             with self._turn:
                 # A new block may have a way to the motor that does not hang.
-                for thread in self._still.hung.values():
-                    thread.join(_LIMIT_S)
+                until = time.monotonic() + _LIMIT_S
+                for thread in list(self._still.hung.values()):
+                    thread.join(max(until - time.monotonic(), 0))
                 self._still.hung.clear()
-                self._make_safe(self._still.errors, back=True)
+                native.reports_safe(True)
+                self._make_safe([*self._still.errors, *native.owed()], back=True)
+                self._began = True
             if self._unsafe:
                 raise self._error() from next(iter(self._unsafe.values()))
             # Not a daemon: Python waits for it, so a program that ends some other way is covered.
@@ -880,8 +885,10 @@ class Control:
             self._robot._control = self  # pyright: ignore[reportPrivateUsage]
         with self._turn:
             if not self._stopped:
-                standing = {*self._native.standing(), *self._still.errors}
-                self._make_safe(standing - self._unsafe.keys())
+                if not self._began:
+                    standing = {*self._native.owed(), *self._still.errors}
+                    self._make_safe(standing - self._unsafe.keys())
+                self._native.reports_safe(False)
                 self._stopped = True
             # Last: until then no other block of this robot begins, whose parts this would stop.
             self._over.set()
@@ -930,7 +937,7 @@ class Control:
             _signals.look()
         out = self._give_back(came)
         # One that came during the stops: no tick follows that would tell of it.
-        late = not main and _signals.came_since(self._began)
+        late = not main and _signals.came_since(self._since)
         if late and not isinstance(out, (KeyboardInterrupt, SystemExit)):
             out = self._interrupt()
         if len(self._unsafe) > self._told:
@@ -953,7 +960,12 @@ class Control:
             if self._stopped and (not again or sys.is_finalizing()):
                 return
             self._over.set()
-            self._make_safe([*self._native.standing(), *self._unsafe], back=True)
+            # Not for a block that came after this one.
+            last = self._back() and self._robot._control is self  # pyright: ignore[reportPrivateUsage]
+            standing = self._native.owed() if last else self._native.standing()
+            self._make_safe([*standing, *self._unsafe], back=True)
+            if last:
+                self._native.reports_safe(False)
             self._stopped = True
 
     def _disown(self) -> None:
@@ -1000,6 +1012,14 @@ class Control:
         _signals.told.wait(_LIMIT_S)
         raise SystemExit(status)
 
+    def _back(self) -> bool:
+        """Whether the loop has nothing under way: a write that hangs may still land after a stop."""
+        return (
+            self._out.is_set()
+            or self._thread is threading.current_thread()
+            or self._thread not in threading.enumerate()
+        )
+
     def _interrupt(self) -> KeyboardInterrupt:
         return KeyboardInterrupt(
             f"Ctrl-C ended the control loop of {self._robot.name}, and its parts are safe. "
@@ -1042,7 +1062,9 @@ class Control:
                     self._make_safe([due.handover[1]])
                     handovers.append((members[0], due.handover))
                 elif due.safe is not None:
-                    self._make_safe(path for path in members if path in standing)
+                    # An e-stop is for every part, also one that no command moved.
+                    stop = {*standing, *native.standing()}
+                    self._make_safe(path for path in members if path in stop)
                 elif due.fields is not None:
                     commands[due.path] = self._read(due)
             self._expected = time.monotonic()
@@ -1085,8 +1107,11 @@ class Control:
                 if error := self._stop(path, patience_s):
                     errors[path] = error
             failed = list(errors)
-        for path in (paths & self._safe.keys()) - errors.keys():
-            self._still.errors.pop(path, None)
+        for path in paths & self._safe.keys():
+            if path in errors or self._back():
+                self._native.made_safe(path, path not in errors)
+            if path not in errors:
+                self._still.errors.pop(path, None)
         if not errors:
             return
         self._unsafe.update(errors)

@@ -35,10 +35,11 @@ def driving(
 
     class Constant(rlmesh.numpy.Model):
         spec = ModelSpec({}, Action(*actuators))
-        native_chunk = 10
+        # 2 s, so that a busy machine does not let a part run dry.
+        native_chunk = 100
 
         def predict_chunk(self, observation: Any, horizon: int) -> Any:
-            return np.tile(np.array(action, np.float32), (10, 1))
+            return np.tile(np.array(action, np.float32), (100, 1))
 
     model = Constant()
     clock = rlmesh.Clock.wall(tick_hz=50, replan_every=5)

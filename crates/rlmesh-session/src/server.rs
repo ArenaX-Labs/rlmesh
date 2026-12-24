@@ -10,6 +10,7 @@ use zenoh::Wait;
 use zenoh::sample::SampleKind;
 
 use crate::auth::{Device, Pin};
+use crate::authority::Kept;
 use crate::error::SessionError;
 use crate::host::{HostConfig, SessionHost, token_declared};
 #[cfg(feature = "record")]
@@ -185,6 +186,7 @@ impl SessionServer {
         ));
         let unclaimed: Arc<std::sync::Mutex<HashMap<SessionId, std::time::Instant>>> =
             Arc::default();
+        let ended: Ended = Arc::default();
         // Presence changes are applied in order, by one task.
         let (changed, arriving) = mpsc::unbounded_channel::<Presence>();
         let mut changes = Changes {
@@ -198,6 +200,7 @@ impl SessionServer {
             let table = table.clone();
             let limit = limit.clone();
             let unclaimed = unclaimed.clone();
+            let ended = ended.clone();
             let transport = transport.clone();
             #[cfg(feature = "record")]
             let recorders = recorders.clone();
@@ -243,11 +246,15 @@ impl SessionServer {
                             session,
                             devices,
                             pins,
+                            kept: kept(&ended).get(&session).cloned().unwrap_or_default(),
                             ..config.clone()
                         };
                         match SessionHost::start(transport.clone(), config).await {
                             Ok(host) => {
                                 info!(%session, "session started for its first participant");
+                                if let Some(stopped) = host.snapshot().estop_refusal() {
+                                    warn!(%session, "the session is still stopped: {stopped}");
+                                }
                                 hosts.insert(session, host);
                                 start_claim_limit(session);
                                 #[cfg(feature = "record")]
@@ -273,7 +280,7 @@ impl SessionServer {
                             start_claim_limit(session);
                         } else if let Some(host) = hosts.remove(&session) {
                             info!(%session, "session stopped: its last participant left");
-                            host.shutdown().await;
+                            end(session, host, &ended).await;
                         }
                     }
                 }
@@ -293,6 +300,7 @@ impl SessionServer {
             .await?;
         let reaper = tokio::spawn({
             let (hosts, stopped, unclaimed) = (hosts.clone(), stopped.clone(), unclaimed.clone());
+            let ended = ended.clone();
             let after = unclaimed_ns.clone();
             #[cfg(feature = "record")]
             let recorders = recorders.clone();
@@ -333,7 +341,7 @@ impl SessionServer {
                             warn!(%session, "session stopped: no participant attached to it");
                             #[cfg(feature = "record")]
                             finish_recorder(&recorders, session).await;
-                            host.shutdown().await;
+                            end(session, host, &ended).await;
                         }
                     }
                 }
@@ -442,6 +450,26 @@ impl SessionServer {
         for host in hosts {
             host.shutdown().await;
         }
+    }
+}
+
+/// What each session that ended leaves to the next of its name.
+type Ended = Arc<std::sync::Mutex<HashMap<SessionId, Kept>>>;
+
+fn kept(ended: &Ended) -> std::sync::MutexGuard<'_, HashMap<SessionId, Kept>> {
+    ended
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Stops the host of a session that may start again.
+async fn end(session: SessionId, host: SessionHost, ended: &Ended) {
+    let left = host.end().await;
+    let mut kept = kept(ended);
+    if left.is_empty() {
+        kept.remove(&session);
+    } else {
+        kept.insert(session, left);
     }
 }
 

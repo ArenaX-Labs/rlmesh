@@ -237,8 +237,59 @@ test("an e-stop names a robot that did not confirm it", async () => {
   const idle = await connectRobot(defineRobot({ name: "barrow", parts: { wheel } }), {
     session: host.address,
   });
-  await assert.rejects(session.estop("smoke"), { code: "UNSAFE", message: /by barrow \(wheel\)/ });
+  await assert.rejects(session.estop("smoke"), {
+    code: "UNSAFE",
+    message: /by barrow \(wheel; no control loop is running, or it hangs\)/,
+  });
   await idle.close();
+  await resume();
+});
+
+test("an e-stop is not confirmed for a part whose safe fails, whatever its program does next", async () => {
+  const wheel = { ...joints, command: "velocity", safe: "brake" };
+  const truck = defineRobot({ name: "truck", parts: { wheel } });
+  const join = () => connectRobot(truck, { session: host.address });
+  const calls = [];
+  let broken = true;
+  const handlers = {
+    wheel: {
+      command: () => calls.push("go"),
+      safe: () => {
+        calls.push("brake");
+        if (broken) throw new Error("the bus is gone");
+      },
+    },
+  };
+  const refused = () =>
+    assert.rejects(session.estop("smoke"), { code: "UNSAFE", message: /by truck \(wheel/ });
+  const fails = (robot) => assert.rejects(robot.control(handlers), { code: "UNSAFE" });
+
+  let robot = await join();
+  await robot.arm();
+  await robot.rearm();
+  const ended = fails(robot);
+  const remote = await session.robot({ name: "truck", parts: { wheel } });
+  await take(remote.wheel);
+  remote.wheel.drive([3]);
+  await until("the wheel to turn", () => calls.includes("go"));
+  await refused();
+  await ended;
+  await refused();
+  await fails(robot);
+  await refused();
+  await robot.close();
+  await refused();
+  robot = await join();
+  await fails(robot);
+  await refused();
+
+  broken = false;
+  calls.length = 0;
+  const looped = robot.control(handlers);
+  await session.estop("smoke");
+  assert.deepEqual([...new Set(calls)], ["brake"]);
+  await robot.close();
+  await looped;
   await resume();
 });
 

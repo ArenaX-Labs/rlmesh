@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::authority::{AuthorityEvent, DeviceAccess};
+use crate::authority::{AuthorityEvent, DeviceAccess, Kept};
 use crate::error::SessionError;
 use crate::host::actor::{HostActor, Periods, Ports, Routes};
 use crate::host::history::{HistoryStore, HistorySync};
@@ -61,7 +61,7 @@ pub struct SessionHost {
     events: broadcast::Sender<AuthorityEvent>,
     access: mpsc::UnboundedSender<AccessChange>,
     cancel: CancellationToken,
-    task: Option<JoinHandle<()>>,
+    task: Option<JoinHandle<Kept>>,
 }
 
 type AccessChange = (Change, oneshot::Sender<Result<(), SessionError>>);
@@ -236,6 +236,7 @@ impl SessionHost {
                     history.stop().await;
                 }
                 actor.store.clear();
+                actor.state.end(actor.clock.now_ns())
             }
         });
 
@@ -307,13 +308,21 @@ impl SessionHost {
         self.events.subscribe()
     }
 
-    pub async fn shutdown(mut self) {
+    /// Stops the host task and undeclares everything it declared.
+    pub async fn shutdown(self) {
+        self.end().await;
+    }
+
+    /// [`Self::shutdown`], with what outlives the session.
+    pub(crate) async fn end(mut self) -> Kept {
         self.cancel.cancel();
-        if let Some(task) = self.task.take()
-            && let Err(err) = task.await
-        {
+        let Some(task) = self.task.take() else {
+            return Kept::default();
+        };
+        task.await.unwrap_or_else(|err| {
             warn!(%err, "session host task failed");
-        }
+            Kept::default()
+        })
     }
 }
 
@@ -342,6 +351,7 @@ fn settings(config: &HostConfig) -> Settings {
         keep: config.keep.is_some(),
         datagram: config.datagram.as_ref().map(|relay| relay.offer()),
         datagram_strict: config.datagram_strict,
+        kept: config.kept.clone(),
     }
 }
 

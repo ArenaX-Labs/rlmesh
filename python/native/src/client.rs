@@ -42,8 +42,12 @@ fn deferred() -> rlmesh::binding::lock::MutexGuard<'static, Option<Deferred>> {
 /// Python raises a SIGINT in whatever code of its own runs next, here a callback that cannot fail:
 /// this thread's next [`check_signals`] raises it instead.
 pub(crate) fn defer_interrupt(interrupt: PyErr) {
-    let interrupt = (std::thread::current().id(), interrupt);
-    deferred().get_or_insert(interrupt);
+    // One that is not kept is dropped after the lock: that can run Python.
+    let mut interrupt = Some((std::thread::current().id(), interrupt));
+    let mut deferred = deferred();
+    if deferred.is_none() {
+        *deferred = interrupt.take();
+    }
 }
 
 fn take_deferred() -> PyResult<()> {

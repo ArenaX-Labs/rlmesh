@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::spec::{BindError, Binding, ControllerSpec, RunOptions, Target};
 use crate::wire::version::SPEC_VERSION;
 use crate::wire::{
     AuthoritySnapshot, ChannelId, Command, CtlReply, EdgeMode, EstopSignal, Fingerprint, Health,
-    Lease, LeaseToken, PartSpec, ParticipantId, ReasonCode,
+    Lease, LeaseToken, LeftRobot, PartSpec, ParticipantId, ReasonCode,
 };
 #[cfg(feature = "gateway")]
 use crate::wire::{Heartbeat, HeartbeatEcho};
@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tracing::warn;
 
-use crate::error::{SessionError, Unconfirmed};
+use crate::error::{SessionError, Unconfirmed, Why};
 use crate::participant::tasks::health_code;
 use crate::participant::{AuthorityView, Participant, lock};
 use crate::report::RunSource;
@@ -57,35 +57,94 @@ type Parts = BTreeSet<(ParticipantId, String)>;
 
 pub(crate) struct Stopping {
     view: AuthorityView,
+    /// Whether a robot is there with a part that takes commands.
+    commanded: bool,
+    /// Who was gone when it began.
+    gone: Vec<LeftRobot>,
     left: watch::Receiver<Parts>,
+    /// Whose control loop was heard since.
+    heard: Arc<Mutex<BTreeSet<ParticipantId>>>,
     _applied: Vec<SampleSubscriber>,
 }
 
 impl Stopping {
     pub(crate) async fn applied(mut self) -> Result<(), SessionError> {
-        let all = self.left.wait_for(BTreeSet::is_empty);
-        if matches!(tokio::time::timeout(STOP_WITHIN, all).await, Ok(Ok(_))) {
-            return Ok(());
-        }
+        let mut views = self.view.subscribe();
+        let told = async {
+            let _ = self.left.wait_for(BTreeSet::is_empty).await;
+            let gone = |s: &AuthoritySnapshot| s.gone().next().is_some();
+            if !self.commanded || self.view.with(|s| s.is_some_and(gone)) {
+                let set =
+                    |s: &Option<AuthoritySnapshot>| s.as_ref().is_some_and(|s| s.estop_latched);
+                let _ = views.wait_for(set).await;
+            }
+        };
+        let _ = tokio::time::timeout(STOP_WITHIN, told).await;
         let view = self.view.current();
         let set = view.as_ref().is_some_and(|s| s.estop_latched);
         let left = self.left.borrow().clone();
-        let mut robots = BTreeMap::<ParticipantId, Vec<String>>::new();
+        let mut unconfirmed = BTreeMap::<ParticipantId, Vec<String>>::new();
         for (robot, part) in left {
-            robots.entry(robot).or_default().push(part);
+            unconfirmed.entry(robot).or_default().push(part);
         }
-        if robots.is_empty() {
+        let mut robots = Vec::new();
+        let mut gone: Vec<LeftRobot> = view.iter().flat_map(AuthoritySnapshot::gone).collect();
+        for left in self.gone {
+            // Back since, and nobody listened to it.
+            if !gone
+                .iter()
+                .any(|l| (&l.robot, &l.device) == (&left.robot, &left.device))
+            {
+                gone.push(left);
+            }
+        }
+        for left in gone {
+            let another = view.as_ref().and_then(|s| s.participant(&left.robot));
+            let parts = left.parts.clone();
+            let mut declared = view.iter().flat_map(|s| &s.parts);
+            let back = another.is_some_and(|a| a.present && a.device == left.device)
+                && declared.clone().any(|p| p.owner == left.robot);
+            let dropped = back
+                && !declared.any(|p| {
+                    p.owner == left.robot
+                        && p.command.is_some()
+                        && parts.iter().any(|path| p.path.as_str() == path)
+                });
+            robots.push(Unconfirmed {
+                robot: left.robot.clone(),
+                parts,
+                why: match &view {
+                    _ if dropped => Why::Dropped,
+                    Some(view) => Why::Gone(since(view, left.at_ns)),
+                    None => Why::Gone(Duration::ZERO),
+                },
+                device: another
+                    .filter(|a| a.device != left.device)
+                    .map(|_| left.device.clone()),
+            });
+        }
+        if let Some(view) = view.as_ref().filter(|_| set) {
+            // Of one that is gone, only what it left unsafe is in the way of the stop.
+            unconfirmed.retain(|robot, _| view.participant(robot).is_some_and(|r| r.present));
+        }
+        let heard = lock(&self.heard);
+        robots.extend(unconfirmed.into_iter().map(|(robot, parts)| {
+            let gone = view.as_ref().and_then(|v| unreachable_for(v, &robot));
+            Unconfirmed {
+                why: match gone {
+                    Some(ago) => Why::Gone(ago),
+                    None if heard.contains(&robot) => Why::NotSafe,
+                    None => Why::NoLoop,
+                },
+                parts,
+                robot,
+                device: None,
+            }
+        }));
+        if robots.is_empty() && self.commanded {
             return Ok(());
         }
-        let robots = robots.into_iter().map(|(robot, parts)| Unconfirmed {
-            parts,
-            unreachable: view.as_ref().and_then(|v| unreachable_for(v, &robot)),
-            robot,
-        });
-        Err(SessionError::NotStopped {
-            set,
-            robots: robots.collect(),
-        })
+        Err(SessionError::NotStopped { set, robots })
     }
 }
 
@@ -93,8 +152,12 @@ impl Stopping {
 fn unreachable_for(view: &AuthoritySnapshot, robot: &ParticipantId) -> Option<Duration> {
     let absent = view.participant(robot).filter(|r| !r.present)?;
     let since_ns = absent.left.as_ref().map_or(view.host_ns, |why| why.at_ns);
-    let gone_ns = view.host_ns.saturating_sub(since_ns);
-    Some(Duration::from_nanos(u64::try_from(gone_ns).unwrap_or(0)))
+    Some(since(view, since_ns))
+}
+
+fn since(view: &AuthoritySnapshot, at_ns: i64) -> Duration {
+    let ns = view.host_ns.saturating_sub(at_ns);
+    Duration::from_nanos(u64::try_from(ns).unwrap_or(0))
 }
 
 impl Participant {
@@ -126,9 +189,39 @@ impl Participant {
         Ok(self.shared.ctl(Command::Disarm).await?.0)
     }
 
-    /// Returns once every robot applied it on every part, or fails after 2 s with those left.
-    /// One the host lost is among them until it joins again: it may be on its last command.
-    /// A loop that calls this for its own robot waits for itself: use `latch_estop` there.
+    /// Emergency stop, for every robot of the session: returns once each one
+    /// has confirmed it for every part it takes commands for, or fails after
+    /// 2 s with the robots that have not.
+    ///
+    /// A robot in `robot.control(...)` confirms a part once the part's own
+    /// safe function has worked. For a loop of the program's own,
+    /// on [`Robot::due`](crate::edge::Robot::due) or on a board, a confirmation
+    /// says only that the loop was told and came back.
+    ///
+    /// A robot that is gone may still be on its last command, so it is named
+    /// too, also after its session ended: one the host lost, with every part
+    /// that someone could command, and one that closed with a part that a
+    /// command moved and that nothing made safe since.
+    /// The host forgets a part once its robot joined again and left after it
+    /// was made safe, or when the host itself restarts. It tells two robots of one name apart by
+    /// their device, and every program that joins with the host's address is
+    /// one device, on whichever computer it runs.
+    /// With no robot there to confirm it, the call fails and says so.
+    ///
+    /// A robot that is connected and runs no control loop cannot run its safe
+    /// functions, so it is named, also when it never moved.
+    ///
+    /// The stop itself goes out at once: the robots latch this member's
+    /// signal directly, and the host is told in the background. A robot
+    /// applies it in its control loop, so a loop that calls this for its own
+    /// robot waits for itself: use [`Self::latch_estop`] there. A robot that
+    /// did stop is named too when its loop takes about a second for a turn, or
+    /// ended with the stop.
+    ///
+    /// # Errors
+    /// [`SessionError::NotStopped`]; [`SessionError::Key`] once this process
+    /// is no longer attached (its key ended): only the robot's own stop is
+    /// left.
     pub async fn estop(&self, reason: impl Into<String>) -> Result<(), SessionError> {
         self.start_estop(reason.into()).await?.applied().await
     }
@@ -178,18 +271,27 @@ impl Participant {
     async fn watch_stops(&self) -> Result<Stopping, SessionError> {
         let view = self.authority().ok_or(SessionError::Closed)?;
         let name = |p: &PartSpec| (p.owner.clone(), p.path.to_string());
-        let commanded: Vec<_> = view.parts.iter().filter(|p| p.command.is_some()).collect();
+        let here = |p: &PartSpec| view.participant(&p.owner).is_some_and(|r| r.present);
+        let commanded = view.parts.iter().filter(|p| p.command.is_some() && here(p));
+        let commanded: Vec<_> = commanded.collect();
         let (moving, left) = watch::channel(commanded.iter().map(|p| name(p)).collect::<Parts>());
+        let heard = Arc::<Mutex<BTreeSet<ParticipantId>>>::default();
         let mut applied = Vec::with_capacity(commanded.len());
         for part in commanded {
-            let (name, moving) = (name(part), moving.clone());
-            // The first says that the loop is told to stop its motor, the next that it came back.
+            let (name, moving, heard) = (name(part), moving.clone(), heard.clone());
+            // Where the loop does not say that its safe function worked, the first says that it
+            // is told to stop its motor, and the next that it came back.
             let told = AtomicBool::new(false);
             let options = SubscribeOptions {
                 on_sample: Some(Arc::new(move |received| {
+                    lock(&heard).insert(name.0.clone());
                     let applied = received.sample.applied;
-                    let stops = applied.is_some_and(|a| a.mode == EdgeMode::Estop);
-                    if stops && told.swap(true, Ordering::Relaxed) {
+                    let stops = applied.filter(|a| a.mode == EdgeMode::Estop);
+                    let stopped = stops.is_some_and(|a| {
+                        let came_back = || told.swap(true, Ordering::Relaxed);
+                        a.made_safe.unwrap_or_else(came_back)
+                    });
+                    if stopped {
                         moving.send_if_modified(|moving| moving.remove(&name));
                     }
                 })),
@@ -200,6 +302,9 @@ impl Participant {
         }
         Ok(Stopping {
             view: self.authority_view(),
+            commanded: !applied.is_empty(),
+            gone: view.gone().collect(),
+            heard,
             left,
             _applied: applied,
         })

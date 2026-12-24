@@ -303,6 +303,7 @@ fn applied_to_pb(a: Applied) -> pb::Applied {
         chunk_seq: a.chunk_seq,
         action_index: a.action_index,
         reason: reason_code_to_pb(a.reason),
+        made_safe: a.made_safe,
     }
 }
 
@@ -314,5 +315,6 @@ fn applied_from_pb(a: pb::Applied) -> Result<Applied, WireError> {
         chunk_seq: a.chunk_seq,
         action_index: a.action_index,
         reason: reason_code_from_pb(a.reason),
+        made_safe: a.made_safe,
     })
 }

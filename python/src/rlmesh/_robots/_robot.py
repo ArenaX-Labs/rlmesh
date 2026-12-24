@@ -311,13 +311,18 @@ class Robot(Generic[ArrayT]):
 
         ``safe`` has one function for each commanded part: what does its
         declared ``safe`` behaviour. It runs once each time commands stop (a
-        disarm, an e-stop, a lost host), after which the loop goes on, and
+        disarm, a lost host), after which the loop goes on, and
         once when the block ends while a command stands, whatever ended it:
         ``break``, an exception, Ctrl-C, SIGTERM, SIGHUP, a cancelled task. The
         exception comes out unchanged afterwards. When another process took
         the robot's name, the loop raises ``SessionException``.
         A part you drove before the block is the block's from the start: if a
         Ctrl-C keeps the block from starting, its safe function runs too.
+
+        An e-stop runs the function of every part, also of one that no command
+        moved, and is confirmed for a part once its function has worked. So a
+        safe function must be right to call on a part at rest, and more than
+        once.
 
         **When the loop hangs,** for longer than the part's ``hold_max_ms``
         (100 ms by default), its safe function runs while the loop is still
@@ -334,7 +339,9 @@ class Robot(Generic[ArrayT]):
         one runs. One that raises is called once more. If a part may still be
         moving, the robot is e-stopped, so that nobody can command it, and the
         block raises :class:`rlmesh.UnsafeError`, which names the part. The next
-        block of this robot first runs that function again.
+        block of this robot first runs that function again. So it does for a
+        part that an earlier program of the robot's name, killed or lost, may
+        have left moving.
 
         SIGTERM and SIGHUP end the program as ``sys.exit`` does, once the parts
         of every open loop are safe, in whichever thread a loop runs. If a
@@ -383,10 +390,10 @@ class Robot(Generic[ArrayT]):
     def rearm(self, robot: str) -> None:
         """Let ``robot``, stopped on its own, take leases again.
 
-        A robot that faulted, restarted or declared commandable parts while
-        the session was armed is held until it is re-armed by name. The
-        session must already be armed; a robot that is not held is left as
-        it is.
+        A robot that faulted, restarted, woke with its computer from sleep
+        (seen on Linux only) or declared commandable parts while the session
+        was armed is held until it is re-armed by name. The session must
+        already be armed; a robot that is not held is left as it is.
         """
         self._live.rearm(robot)
 
@@ -412,6 +419,10 @@ class Robot(Generic[ArrayT]):
         It returns at once. To see that a part's loop has applied it, watch the
         ``estop`` ticks of ``part.edge_stats()["modes"]`` grow: the loop was
         told to make the part safe, and from the second on it came back from it.
+        Whoever stops the whole session gets a confirmation. From
+        :meth:`control` it means that the part's safe function worked, and from
+        a loop of your own on :meth:`Part.due` only that the loop was told and
+        came back.
         """
         self._live.estop(reason)
 
@@ -453,6 +464,18 @@ class Robot(Generic[ArrayT]):
         call after that raises. A loop that has ended runs its safe
         behaviour itself. With :meth:`control`, it returns once every part is
         safe or its function has failed, also when the loop hangs.
+
+        Make every part safe before you close, best with :meth:`control`. The
+        host remembers a robot that left while a part may still move, and names
+        it to whoever e-stops the session. It counts a part of a loop of your
+        own on :meth:`Part.due` as moving when no tick came after its last
+        safe tick, also if your program stopped it itself. A program that ends
+        without closing its robot counts as lost, with every part that someone
+        could command; ``with robot.connect():`` closes it for you.
+
+        The host forgets a part once the robot is back and leaves after the
+        part was made safe, which :meth:`control` does when it begins, or when
+        the host itself restarts.
         """
         try:
             if self._native is not None:
@@ -520,6 +543,11 @@ class Part(Generic[ArrayT]):
         part's control rate: the call is the edge's tick, so its lateness is
         the robot's. With ``None``, :attr:`safe` says whether to run the safe
         behaviour. :attr:`tick` has the mode and timing.
+
+        An e-stop of the session is told as done once you call this a second
+        time during it: that says that your loop was told and came back, not
+        that a motor stopped. :meth:`Robot.control` knows that, because it runs
+        the safe function itself.
 
         Parts in one command ``group`` share an edge: call it on one of them
         per control tick. A command for another member comes back as

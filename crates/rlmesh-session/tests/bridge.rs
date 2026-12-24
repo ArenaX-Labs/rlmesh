@@ -679,6 +679,6 @@ async fn a_browsers_stop_succeeds_once_its_robot_applied_it_and_else_names_the_r
     });
     ended.await.expect("the robot's loop ends");
     let refused = stop(2).await.expect_err("nothing applied it").message;
-    let named = "the e-stop is set; not confirmed by bot (arm): it may still move";
+    let named = "the e-stop is set; not confirmed by bot (arm; no control loop is running, or it hangs): it may still move";
     assert_eq!(refused, named);
 }

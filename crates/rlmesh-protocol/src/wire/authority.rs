@@ -370,6 +370,23 @@ pub struct AuthoritySnapshot {
     pub last_stop: LastStop,
     /// Stopped on their own, and waiting to be re-armed by name.
     pub held: Vec<HeldRobot>,
+    /// Every robot that left with parts that nobody knows to be safe, in this session or one of
+    /// its name before it, also when it is back ([`Self::gone`]).
+    pub left: Vec<LeftRobot>,
+}
+
+/// A robot that left with parts that nobody knows to be safe: a command reached them, and no
+/// safe behaviour is known to have followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftRobot {
+    /// The robot.
+    pub robot: ParticipantId,
+    /// The device it ran on.
+    pub device: String,
+    /// Its parts that may still move, by path.
+    pub parts: Vec<String>,
+    /// When it left, session time.
+    pub at_ns: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,11 +396,58 @@ pub struct HeldRobot {
 }
 
 pub fn held_refusal(robot: &ParticipantId, why: &Reason) -> String {
-    let code = why.code;
+    let code = match (why.code, &why.detail[..]) {
+        (ReasonCode::DeviceWatchdog, detail) if !detail.is_empty() => detail.to_string(),
+        (code, _) => code.to_string(),
+    };
     format!("{robot} stopped on its own ({code}): call robot.rearm(\"{robot}\") to drive it again")
 }
 
+/// Who set the e-stop that stands for `why`, how long before `now_ns`, and how to clear it.
+pub fn estop_refusal(why: &Reason, now_ns: i64) -> String {
+    let seconds = now_ns.saturating_sub(why.at_ns).max(0) / 1_000_000_000;
+    let ago = match seconds {
+        ..120 => format!("{seconds} s"),
+        120..7200 => format!("{} min", seconds / 60),
+        7200..172_800 => format!("{} h", seconds / 3600),
+        _ => format!("{} days", seconds / 86_400),
+    };
+    let detail = match &why.detail[..] {
+        "" => String::new(),
+        detail => format!(" ({detail})"),
+    };
+    format!(
+        "{} set an e-stop {ago} ago{detail}: robot.clear_estop() clears it, on the robot that set \
+         it or on one that joined with the session host's address; then disarm and arm",
+        why.by
+    )
+}
+
 impl AuthoritySnapshot {
+    /// Who set the e-stop, when, and how to clear it, while one is latched.
+    pub fn estop_refusal(&self) -> Option<String> {
+        self.estop_latched
+            .then(|| estop_refusal(&self.mode_reason, self.host_ns))
+    }
+
+    /// [`Self::left`] without the parts that answer for themselves: those that the same robot, on
+    /// the same device, is back with and takes commands for.
+    pub fn gone(&self) -> impl Iterator<Item = LeftRobot> {
+        self.left.iter().filter_map(|left| {
+            let back = self
+                .participant(&left.robot)
+                .is_some_and(|here| here.present && here.device == left.device);
+            let answers = |path: &String| {
+                back && self.parts.iter().any(|p| {
+                    p.owner == left.robot && p.command.is_some() && p.path.as_str() == path
+                })
+            };
+            let mut gone = left.clone();
+            gone.parts.retain(|path| !answers(path));
+            (!gone.parts.is_empty()).then_some(gone)
+        })
+    }
+
     /// What the host would refuse a lease on it with.
     pub fn held_refusal(&self, robot: &ParticipantId) -> Option<String> {
         let held = self.held.iter().find(|h| &h.robot == robot)?;
@@ -544,7 +608,14 @@ pub enum Command {
         /// reason.
         estop: Option<Reason>,
     },
-    Detach,
+    /// Leave, releasing leases and removing owned parts.
+    Detach {
+        /// A robot's parts, by path, that may still move on their last command.
+        moving: Vec<String>,
+        /// Those that are safe since their last command. One in neither took no command from
+        /// this process.
+        safe: Vec<String>,
+    },
     /// In a fresh epoch; nothing when already armed. It clears no robot's hold.
     Arm,
     /// On the wire, an `Arm` naming the robot.

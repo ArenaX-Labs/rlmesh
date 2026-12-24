@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -283,8 +283,9 @@ async fn a_bound_controller_runs_warm_before_authority_and_the_robot_applies_its
     wait_until("the lease released", || !model.holds()).await;
     stop.store(true, Ordering::Relaxed);
     robot_loop.join().expect("robot loop");
-    let safe = robot.edge_stats("arm").expect("stats").mode(EdgeMode::Safe);
-    assert_eq!(safe.entries, 0, "a release never latches safe");
+    // A loop that goes on for `hold_max` after the release rests in Safe, and is free all the same.
+    let held = world.host.snapshot().held;
+    assert!(held.is_empty(), "a release never latches safe: {held:?}");
 }
 
 fn edge_mode(log: &Log) -> Option<EdgeMode> {
@@ -504,7 +505,13 @@ async fn a_failing_model_stops_sending_and_lets_go_of_the_robot() {
     assert!(matches!(result, Err(RunError::Predict(ref e)) if e == "the model crashed"));
     assert!(!model.holds());
     assert!(model.leases().is_empty());
-    let (observation, at) = model.observe().expect("warm inputs");
+    let mut read = None;
+    wait_until("fresh inputs", || {
+        read = model.observe().ok();
+        read.is_some()
+    })
+    .await;
+    let (observation, at) = read.expect("just read");
     let wrong = Value::Tensor(Tensor::from_f64(DType::F32, vec![6], &[0.0; 6]));
     let err = model
         .send(&[("arm".into(), wrong)], &observation.meta.based_on, at)
@@ -583,7 +590,8 @@ async fn an_estop_returns_once_the_robots_edge_applied_it() {
         .expect("parts");
     operator.estop("test").await.expect("estop");
     let modes = robot.edge_stats("arm").expect("an edge").modes;
-    assert!(modes.iter().any(|(mode, _)| *mode == EdgeMode::Estop));
+    let stopped = modes.iter().find(|(mode, _)| *mode == EdgeMode::Estop);
+    assert!(stopped.is_some_and(|(_, stats)| stats.ticks > 0));
     stop.store(true, Ordering::Relaxed);
     robot_loop.join().expect("robot loop");
 }
@@ -1424,6 +1432,125 @@ async fn a_run_on_a_disarmed_session_says_it_waits_to_be_armed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_in_an_estop_says_once_who_set_it_though_the_time_since_grows() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot.clone(), stop.clone(), log);
+    robot.participant().estop("smoke").await.expect("estop");
+    let waiter = world
+        .join("waiter", Role::Controller, PriorityClass::Model)
+        .await;
+    let waiter = Controller::bind(
+        Arc::new(waiter),
+        &ControllerSpec::parse(COMMAND_ONLY).expect("controller"),
+        &RunOptions::named("waiter").robot("ur10e").expect("robot"),
+        ControllerConfig::default(),
+    )
+    .await;
+    let waiter = Arc::new(waiter.expect("bind"));
+    let run = {
+        let waiter = waiter.clone();
+        std::thread::spawn(move || waiter.run(&mut Echo, RunConfig::default()))
+    };
+    let mut texts = std::collections::BTreeSet::new();
+    wait_until("the time since it to grow twice", || {
+        texts.extend(waiter.waiting());
+        texts.len() > 2
+    })
+    .await;
+    waiter.stop();
+    run.join().expect("run thread").expect("a clean stop");
+    let said: Vec<String> = waiter
+        .drain_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            RunEvent::WaitingToArm { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("(smoke)"), "{said:?}");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_the_host_dropped_says_so_and_ends() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot, stop.clone(), log.clone());
+    let model = world.controller("model", PriorityClass::Model).await;
+    let run = run_in_thread(&model, 1.0);
+    wait_until("the model driving", || driven_to(&log, 1.0)).await;
+    let operator = world.controller("operator", PriorityClass::Operator).await;
+    let taken = run_in_thread(&operator, 2.0);
+    wait_until("the operator driving", || driven_to(&log, 2.0)).await;
+
+    operator.participant().set_heartbeats_enabled(false);
+    wait_until("the operator's run over", || taken.is_finished()).await;
+    let ended = taken.join().expect("run thread").0;
+    assert!(
+        matches!(&ended, Err(RunError::Lost(why)) if why.code == ReasonCode::HolderLost),
+        "{ended:?}"
+    );
+    assert_eq!(model.parked().len(), 1);
+
+    model.stop();
+    run.join().expect("run thread").0.expect("a clean stop");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}
+
+/// Reads one input and commands nothing.
+struct Reads(Arc<AtomicU64>);
+
+impl Predictor for Reads {
+    type Error = String;
+
+    fn predict(&mut self, _: Observation, _: i64) -> Result<Vec<(String, Value)>, String> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_commands_nothing_predicts_without_a_lease_on_a_disarmed_session() {
+    let world = World::start().await;
+    let robot = world.robot().await;
+    robot.participant().disarm().await.expect("disarm");
+    let (stop, log): (_, Log) = (Arc::new(AtomicBool::new(false)), Arc::default());
+    let robot_loop = spin(robot, stop.clone(), log);
+    let watcher = world
+        .join("watcher", Role::Controller, PriorityClass::Model)
+        .await;
+    let reads =
+        r#"{"hz": 50, "inputs": {"q": {"kind": "joints", "at": "arm", "fields": ["pos"]}}}"#;
+    let watcher = Controller::bind(
+        Arc::new(watcher),
+        &ControllerSpec::parse(reads).expect("controller"),
+        &RunOptions::named("watcher").robot("ur10e").expect("robot"),
+        ControllerConfig::default(),
+    )
+    .await;
+    let watcher = Arc::new(watcher.expect("bind"));
+    let predicts = Arc::new(AtomicU64::new(0));
+    let run = {
+        let (watcher, mut reads) = (watcher.clone(), Reads(predicts.clone()));
+        std::thread::spawn(move || watcher.run(&mut reads, RunConfig::default()))
+    };
+    wait_until("predicts", || predicts.load(Ordering::Relaxed) >= 10).await;
+    assert_eq!(world.host.snapshot().mode, Mode::Disarmed);
+    assert!(world.host.snapshot().leases.is_empty());
+    assert_eq!(watcher.stats().chunks_sent, 0);
+    watcher.stop();
+    run.join().expect("run thread").expect("a clean stop");
+    stop.store(true, Ordering::Relaxed);
+    robot_loop.join().expect("robot loop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_controller_reading_its_own_part_is_refused_at_once() {
     let world = World::start().await;
     let _robot = world.robot().await;
@@ -1760,11 +1887,26 @@ async fn hands_back_though_a_lease_ran_out(whose: PriorityClass) {
         model.participant().set_heartbeats_enabled(true);
     }
     let handed = operator.hand_back().await.expect("handed back");
-    assert_eq!(handed.not_to, []);
-    if whose == PriorityClass::Operator {
-        assert_eq!(handed.to, [model.participant().id().clone()]);
+    // The robot may notice before the host that the lease ran out. It then stopped on its own,
+    // and nobody is handed anything.
+    let ended = world.host.snapshot().ended;
+    let stopped = ended.iter().any(|e| {
+        &e.lease.holder == operator.participant().id() && e.reason.code == ReasonCode::VoidedBySafe
+    });
+    let to_model = [model.participant().id().clone()];
+    if whose == PriorityClass::Operator && stopped {
+        assert_eq!(
+            (&handed.to[..], &handed.not_to[..]),
+            (&[][..], &to_model[..])
+        );
+        assert_eq!(model.parked().len(), 1);
+    } else {
+        assert_eq!(handed.not_to, []);
+        if whose == PriorityClass::Operator {
+            assert_eq!(handed.to, to_model);
+        }
+        wait_until("the model driving again", || driven_to(&log, 1.0)).await;
     }
-    wait_until("the model driving again", || driven_to(&log, 1.0)).await;
     model.stop();
     run.join().expect("run thread").0.expect("clean stop");
     stop.store(true, Ordering::Relaxed);

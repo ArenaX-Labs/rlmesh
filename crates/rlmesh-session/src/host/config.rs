@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::wire::{ParticipantId, SessionId, TenantId};
 use rlmesh_protocol::auth::{Device, HostIdentity, Pin};
 
-use crate::authority::SealPolicy;
+use crate::authority::{Kept, SealPolicy};
 use crate::clock::{Clock, MonotonicClock, OffsetEstimatorConfig};
 use crate::error::SessionError;
 use crate::host::OsRng;
@@ -57,6 +57,9 @@ pub struct HostConfig {
     pub datagram: Option<Arc<crate::host::DatagramRelay>>,
     /// For measuring the path, where loss is loss.
     pub datagram_strict: bool,
+    /// What an earlier session of this name left: its e-stop, and the robots that may still move.
+    /// [`crate::server::SessionServer`] sets it for a session it starts again.
+    pub kept: Kept,
 }
 
 pub type KeepRecording = Arc<dyn Fn(SessionId, &str) -> Result<String, String> + Send + Sync>;
@@ -90,6 +93,7 @@ impl HostConfig {
             keep: None,
             datagram: None,
             datagram_strict: false,
+            kept: Kept::default(),
         }
     }
 

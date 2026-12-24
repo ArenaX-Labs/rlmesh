@@ -35,6 +35,17 @@ impl Parked {
             self.part, self.by, self.priority
         )
     }
+
+    pub(super) fn waits(&self, view: Option<&AuthoritySnapshot>) -> String {
+        let said = self.message();
+        match view.is_some_and(|v| v.participant(&self.by).is_none()) {
+            true => format!(
+                "{said}. {} has left without that, so start this run again",
+                self.by
+            ),
+            false => said,
+        }
+    }
 }
 
 /// Where the parts a run took from others went as it ended: [`Controller::hand_back`].

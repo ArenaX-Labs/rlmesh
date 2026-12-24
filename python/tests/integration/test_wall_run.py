@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from typing import Any, cast
@@ -545,8 +545,8 @@ def test_a_model_runs_by_the_spec_it_has_when_the_run_starts(arm: Arm) -> None:
             model.run(arm.robot.address, clock=clock, hooks=Two())
         assert arm.grips == []
         model.spec = adapt.ModelSpec({}, adapt.Action(closes), allow=("flip_gripper",))
-        model.run(arm.robot.address, clock=clock, hooks=Two())
-        wait_until("a command", lambda: arm.grips)
+        hooks = Two(until=lambda: arm.grips)
+        model.run(arm.robot.address, clock=clock, hooks=hooks, duration=WAIT)
     assert set(arm.grips) == {0.0}, "one is closed to this model"
 
 
@@ -592,12 +592,16 @@ def test_a_role_no_part_gives_names_the_parts_a_custom_input_reads() -> None:
 
 
 class Two(rlmesh.RunHooks):
-    def __init__(self) -> None:
+    """Stops the run at its second predict or the first one after `until`, and keeps what the
+    model was given."""
+
+    def __init__(self, until: Callable[[], Any] = lambda: True) -> None:
         self.observations: list[Any] = []
+        self.until = until
 
     def on_step(self, event: rlmesh.StepEvent) -> None:
         self.observations.append(event.observation)
-        if event.step == 1:
+        if event.step >= 1 and self.until():
             raise rlmesh.StopRun
 
 
@@ -613,12 +617,11 @@ def test_a_model_with_or_without_a_spec_runs_here_or_served(
             address = stack.enter_context(served_model(model))
             model = rlmesh.numpy.Model(address)
         stack.callback(model.close)
-        hooks = Two()
-        result = model.run(
-            arm.robot.address, clock=rlmesh.Clock.wall(tick_hz=20), hooks=hooks
-        )
+        hooks = Two(until=arm.commanded.is_set)
+        clock = rlmesh.Clock.wall(tick_hz=20)
+        result = model.run(arm.robot.address, clock=clock, hooks=hooks, duration=WAIT)
     assert result.wall is not None
-    assert result.wall.starts == 2
+    assert arm.commanded.is_set(), (result.wall, arm.tcp.edge_stats())
     assert set(hooks.observations[0]) == {
         "scene.cam",
         "wrist.cam",
@@ -626,7 +629,6 @@ def test_a_model_with_or_without_a_spec_runs_here_or_served(
         "gripper",
         "task",
     }
-    assert arm.commanded.wait(WAIT)
 
 
 def test_a_custom_input_reads_a_part_as_the_robot_sends_it(arm: Arm) -> None:

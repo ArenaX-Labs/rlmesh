@@ -337,6 +337,7 @@ fn the_applied_stream_shows_what_was_dispatched_each_tick() {
             chunk_seq: 7,
             action_index: 1,
             reason: ReasonCode::Unspecified,
+            made_safe: None,
         }
     );
     assert_eq!(&sample.value[..4], &0.5_f32.to_le_bytes());
@@ -472,22 +473,25 @@ fn a_chunk_the_heap_has_no_room_for_counts_its_actions_as_no_memory() {
 }
 
 #[test]
-fn a_machine_that_slept_makes_its_part_safe_and_takes_only_what_is_computed_since() {
+fn a_computer_that_was_suspended_makes_its_part_safe_until_the_robot_is_re_armed() {
     let mut f = Fixture::new();
     let lease = f.grant("controller", 0);
     f.publish(0);
     f.accept(f.chunk("controller", &lease, 1, 0, 5), 0).unwrap();
     assert_eq!(f.tick(0).mode, EdgeMode::Driving);
-    f.edge.woke(MS);
+    f.edge.woke();
     let woken = f.tick(MS);
     assert!(
         woken.safe_behavior.is_some() && woken.action.is_none(),
         "{woken:?}"
     );
-    let old = f.chunk("controller", &lease, 2, 0, 5);
-    assert_eq!(f.accept(old, MS), Err(Rejection::TooOld));
-    assert!(f.tick(2 * MS).action.is_none());
-    f.accept(f.chunk("controller", &lease, 3, 2 * MS, 5), 2 * MS)
+    assert_eq!(woken.report.map(|(_, why)| why), Some(SafeCause::Suspended));
+    f.accept(f.chunk("controller", &lease, 2, 2 * MS, 5), 2 * MS)
         .unwrap();
-    assert_eq!(f.tick(2 * MS).mode, EdgeMode::Driving);
+    let after = f.tick(2 * MS);
+    assert!(
+        after.action.is_none() && after.report.is_none(),
+        "{after:?}"
+    );
+    assert_eq!(after.mode, EdgeMode::Safe);
 }

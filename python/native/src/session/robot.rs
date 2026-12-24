@@ -168,10 +168,41 @@ impl PyRobot {
         due.map(|due| PyDue::new(py, &robot, due)).transpose()
     }
 
-    /// The parts whose last command still stands: no safe behaviour followed it. Also once closed.
+    /// What a control loop has to make safe: the parts whose last command
+    /// still stands, on a closed robot too, and in an e-stop, after
+    /// `reports_safe(True)`, each whose safe function has not worked since.
     fn standing(&self) -> Vec<String> {
         self.robot()
             .map_or_else(|_| self.parting.standing(), |robot| robot.standing())
+    }
+
+    /// A control loop begins or ends that says with `made_safe` whether each
+    /// part's safe function worked, which an e-stop then waits for.
+    fn reports_safe(&self, reports: bool) {
+        if let Some(robot) = &*sdk::current(&self.robot) {
+            robot.reports_safe(reports);
+        }
+    }
+
+    /// What a control loop has to make safe as it begins and as it ends:
+    /// `standing`, also for an e-stop that no `due` has seen yet, and what
+    /// this robot left unsafe before it was back.
+    fn owed(&self, py: Python<'_>) -> Vec<String> {
+        match self.robot() {
+            Ok(robot) => py.detach(|| robot.owed()),
+            Err(_) => self.parting.standing(),
+        }
+    }
+
+    /// The safe function of `path` returned: it `worked`, or the part may
+    /// still move. Nothing on a closed robot.
+    fn made_safe(&self, py: Python<'_>, path: &str, worked: bool) -> PyResult<()> {
+        py.detach(|| {
+            let robot = sdk::current(&self.robot);
+            let robot = robot.as_ref();
+            robot.map_or(Ok(()), |robot| robot.made_safe(path, worked))
+        })
+        .map_err(session_err)
     }
 
     /// The robot has switched control modes after a handover: the group may dispatch again.

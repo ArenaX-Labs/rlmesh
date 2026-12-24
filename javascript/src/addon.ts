@@ -24,6 +24,10 @@ export interface NativeRobot {
   publish(path: string, fields: (string | Uint8Array)[], captureNs?: bigint): void;
   publishJpeg(path: string, jpeg: Uint8Array, captureNs?: bigint): void;
   due(path: string): NativeDue | null;
+  standing(): string[];
+  reportsSafe(reports: boolean): void;
+  owed(): string[];
+  madeSafe(path: string, worked: boolean): void;
   handoverDone(path: string): void;
   ask(verb: string, arg: string): Promise<void>;
   estop(reason: string): void;
