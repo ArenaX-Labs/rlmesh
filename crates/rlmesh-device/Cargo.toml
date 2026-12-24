@@ -19,7 +19,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 # Not `workspace = true`: that entry keeps the default features (std).
-rlmesh-protocol = { version = "=0.2.0-alpha.8", path = "../rlmesh-protocol", default-features = false }
+rlmesh-protocol = { version = "=0.2.0-alpha.9", path = "../rlmesh-protocol", default-features = false }
 zeroize = { version = "1", default-features = false }
 bytes = { version = "1.9", default-features = false }
 

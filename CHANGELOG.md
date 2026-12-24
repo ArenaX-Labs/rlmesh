@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [0.2.0-alpha.9] - 2026-12-24
+
+**You drive a robot with 0.2.0a8? Update before you power its motors.** 0.2.0a8 could leave a motor running in these cases, which are fixed:
+
+- **After an e-stop or a disarm,** a robot with two or more commanded parts in `robot.control()` could still get a drive command, up to 0.9 seconds later in our tests.
+- **When a Ctrl-C or a stop signal ended the program,** a motor could stay on its last command. With the control loop in a daemon thread and a slow driver, that was 28 of 140 programs in our test.
+- **An e-stop of a whole session** counted as done although a motor might still move. It now names each robot that has not confirmed it.
+
+Then do this:
+
+1. **Update the host, every robot and every model that drives one together, and flash your boards again.** In a robot session they do not connect to 0.2.0a8.
+2. **Ask for each command right before you write it,** with `if "arm" in commands`. Use the commands only within their own tick, and write them in the loop. A program that keeps them, copies them or gives them to another thread can still leave a motor on after an e-stop.
+3. **Replace `rlmesh.realtime`.** It is gone. The table under Breaking says what takes the place of each name.
+4. **Read [Drive a robot](https://github.com/ArenaX-Labs/rlmesh/blob/main/docs/guides/drive-a-robot.md) before the first run.** It says what stops a robot, what moves it again, and which steps to take on hardware.
+
+**What stays:** RLMesh is software, and driving a robot is a preview. It was tested on simulated drivers and not on motors. Press Ctrl-C once and wait, since a second one can leave a motor on. A signal handler of your own that calls `sys.exit` does not stop a loop in an ordinary thread, which then drives on. End the loop in the handler, as the guide shows. Keep a switch within reach that cuts the motors' power.
+
+For everybody else:
+
+- **Does your action space have a `Tuple`? Check your results.** For a space with two parts, the actions `[(10, 11), (20, 21)]` were played as `(10, 20)` and `(11, 21)`, without an error. It took a list with as many actions as the space has parts, from `predict` on a vectorized environment or from `predict_chunk`. Every release up to 0.2.0a8 did this. Now a tuple always holds the parts, and a list the actions.
+- **Evaluations go on working with 0.2.0a8.** You need not rebuild your images, and can update one side at a time.
+- **A model runs in a forked process,** as in the workers of a PyTorch `DataLoader`. In 0.2.0a8 it could wait for ever.
+- **Ctrl-C ends a run.** In 0.2.0a8 one could get lost and the program went on: with a very fast model and an environment that returns an `info`, up to 1 in 100 runs, and about 1 in 10 loops of `Binding.step()`.
+- **A Python program no longer crashes at its end** while a run or a serve is still going in a daemon thread.
+- **Do you import anything from `rlmesh.realtime`,** such as the recorder or the LeRobot export? It is gone. The table under Breaking says where each name is.
+- **Does your model's spec have a `unit`, together with a `scale` or `offset`?** Read the entry under Breaking.
+
 ### Breaking
 
 - **A `Box` has three kinds of bounds: `unbounded`, `uniform` and `elementwise`.** Before: `typed_uniform` and `typed_elementwise` were the kinds of an integer or `bool` `Box`. After: `low` and `high` are always held in the space's dtype, and `bounds_kind` is one of the three in Python, Rust, C and C++; `BoundsKind::TypedUniform`, `BoundsKind::TypedElementwise` and their `RLMESH_BOUNDS_KIND_TYPED_*` constants are gone. `rlmesh describe` and the `dev.rlmesh.describe` label write the three names, and `low` and `high` of a `uniform` integer `Box` as numbers, where they were lists of one. Labels with the old names are still read. 0.2.0-alpha.8 reads the new labels too, except a `uint64` bound above 2^63 - 1, which it takes for a negative number, so its `rlmesh doctor` can report a difference on such an image that is not there. In the `rlmesh-spaces` crate, `UniformBounds`, `ElementwiseBounds`, `TypedUniformBounds` and `TypedElementwiseBounds` are gone: `BoxBounds` is `Unbounded`, `Uniform { low, high }` or `Elementwise { low, high }`, with `low` and `high` as little-endian bytes, and `BoxBounds::uniform` and `BoxBounds::elementwise` make them from numbers. Migration: compare with `uniform` for `typed_uniform`, and with `elementwise` for `typed_elementwise`.
@@ -162,7 +189,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Python: `Model.run`, `Model.bind` and a new `RemoteEnv` work in a process that was forked after its parent ran a model. They waited for ever, and so did a run or a binding after the parent had used a `RemoteEnv`. 0.1.1 and the 0.2 pre-releases up to 0.2.0-alpha.8 have the fault. This holds for PyTorch's `DataLoader` with workers and for `multiprocessing` with fork, for a new model and for one the parent has made. If other threads of the parent run models while it forks, a child can still wait for ever in rare cases, and Python warns about such a fork. A connection to another process is still refused in the child when the parent has opened one, now at once for a run too: use spawn or forkserver for that.
 - Python: a forked process that ends, or that closes a `SandboxEnv` or `SandboxModel` it got from its parent, no longer stops the parent's container. Using such an object in the child is refused with a `RuntimeError`.
 - Python: nothing is printed any more for a run in a daemon thread, on an env or a robot, that ends because the program ends, nor for a binding's or a `RemoteEnv`'s step. The thread's traceback, such as `ConnectionError: ... the env stopped serving`, was often printed, and the program aborted now and then because Python shut down in the middle of it (`_enter_buffered_busy`). A thread that catches the error still gets it. Every other error is still printed, or given to the `threading.excepthook` that is set: one of your own env or model, or a lost connection to a server elsewhere. If the program serves an env or a model itself, such a loss can't be told from its own server's end and isn't printed while the program ends.
-- **Python: a Ctrl-C in a run, a binding's step or a server's start is no longer lost now and then.** It was when it came while an env's `info` or `metadata`, the reset of a `Tuple` space, the length of an action chunk, or a frame or `final_obs` of a served vector env whose arrays compute their shape in Python, as JAX's do, was read, while the error that an env raised was made for a `RemoteEnv`, or as a model, binding or server went out of scope. The program went on until the next Ctrl-C, sometimes after `Exception ignored` on stderr: about 1 in 100 with a fast model and env. 0.2.0-alpha.8 has the fault.
+- **Python: a Ctrl-C in a run, a binding's step or a server's start is no longer lost now and then.** It was when it came while an env's `info` or `metadata`, the reset of a `Tuple` space, the length of an action chunk, or a frame or `final_obs` of a served vector env whose arrays compute their shape in Python, as JAX's do, was read, while the error that an env raised was made for a `RemoteEnv`, or as a model, binding or server went out of scope. The program went on until the next Ctrl-C, sometimes after `Exception ignored` on stderr. With a model and an env that take almost no time, 0.2.0-alpha.8 lost 1 of 1,000 in a `Model.run` whose `info` has 3 values, 9 of 1,000 with 30 values, and about 1 in 10 in a loop of `Binding.step()`.
 - **Python: a Ctrl-C or an exit from a signal handler ends the program also while an `EnvServer` or a `Binding` is made or closed, and in `Binding.reset(options=...)`.** It came out as a `SystemError`, an `RLMeshException` or, for an env with `rlmesh.spaces`, a `TypeError`, and when a server that nobody had shut down or a binding that nobody had closed went out of scope, it was lost and the program went on. Now it is raised as it is, once the env is closed. 0.2.0-alpha.8 has the fault.
 - **Python: an exit stays an exit, wherever your code raises it.** A `SystemExit`, such as a SIGTERM handler that calls `sys.exit(0)` raises, became one of our errors when it came during an env's `reset` or `step`, in a custom input or encoding, or while a value was converted: the program ended with status 1, or went on if it caught the error. One from an env's `close` or the model's `on_episode_end` was dropped without a word. `run_routes` returned it as the route's result, and a server went on serving. Now `run`, `bind`, `run_routes`, `EnvServer.serve()` and `Model.serve()` raise it as it is, as they do any `BaseException` that is no `Exception`. A Ctrl-C had the same fault in a custom input or encoding and while a value was converted. A second Ctrl-C that cuts an env's `close` short comes out of `EnvServer.serve()` as the `KeyboardInterrupt` that its documentation names, with `serve failed: ... close timed out` as its cause; that error came alone. An env that raises an exit in a server started with `start()`, or in the second or a later env of one, still ends only its driver's run, with an error.
 - Python before 3.14, on Linux and macOS: a program no longer aborts (`Aborted (core dumped)`) when it ends while a daemon thread runs a model or serves an env. At its end it waits up to 5 s for a `step`, `predict` or hook that is running then, says so on stderr after 1 s, and a Ctrl-C ends the wait. A run, bind or serve started after that is refused with a `RuntimeError`. A step that takes longer than 5 s may still abort the program. On Python 3.14 a program that ended while a daemon thread ran a model against a served env could crash with status -11 or -6, 19 of 60 times in a test. It no longer does, and it still ends without waiting for a running step. A run, bind or serve started that late is refused there too. Windows is not covered: there the same may happen with 3.14, and nobody has tried it.
@@ -173,6 +200,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - A `CustomEncoding` of a model's own is named in `Adapter.advisories()` and `RunResult.advisories`, with or without a `name`. Nothing can tell a packing from its opposite, degrees from radians among them, so it asks you to put a turn you know through it.
 - Rust: the `Recorder` gives each episode its own video when several envs run at once, and keeps every episode when its hooks are used again after a run that failed, as Python's does since 0.2.0-alpha.8.
 - When a server with several envs is told to stop, none of them starts another step, in Python and JavaScript too. The run hears of every step that was played and every episode that ended, on every env, before it fails. An error of an env itself still ends the run at once.
+
+### Known issues
+
+- **With `Model.bind` and a model that reads stacked frames or its previous action, do not mix `step(action)` with `step()` in one episode.** The model can read frames or an action that are not the episode's, without an error. At `replan_every=1` most such mixes raise an error instead. 0.2.0a8 does the same.
+- An answer over 1 MiB, such as two 640x480 cameras, needs about 2 Mbit/s for each client. A network gap of 2 seconds or more, or packet loss, can end the run while one of several MB is on its way. When a client is lost then, the others on its server can pause for about 5 seconds.
+- A program that drives several remote environments can lose them all when one of their machines freezes during a large action. This is for macOS and Windows. On Linux it takes a server that is killed then, and happened about one time in ten.
+- A run hook gets an array in `info` as a list. So `np.array([False])` arrives as `[False]`, which is true in an `if`. Return a plain `bool` from the environment, or look at the first element.
+- `RunResult.save` writes a `NaN` or infinite reward that `RunResult.load` then refuses.
+- After a Ctrl-C in `Binding.close()` the env stays held, and nobody else can bind it, until the program drops the binding or ends.
+- A Ctrl-C can still get lost in rare places: while a number or container class of your own is read, in `space.contains(x)` of `rlmesh.spaces`, and on Python 3.10 in the reset of an env whose `Tuple` space ends in a `Dict` (11 of 10,105 when aimed at that call). It can also get lost while the text of an error is made, when a call fails: an observation that does not fit its space (58 of 8,689), or an action that a `RemoteEnv` refuses (32 of 7,655), each when aimed at that call. The program then gets the ordinary error. Press Ctrl-C again.
+
+For robots:
+
+**Driving a robot is a preview. It was tested in simulation and on simulated drivers, not on motors. Keep a switch within reach that cuts the motors' power: an e-stop in software does not replace it.**
+
+- **Press Ctrl-C once, and wait.** A second Ctrl-C or SIGTERM while a robot's motors are being stopped can end the program with a motor on: the control loop may be inside a write to its driver that lands after the stop. A motor that has to stop in every case needs a stop of its own, outside the program.
+- **A signal handler of your own that ends the program has to end the control loop too,** or the loop's thread has to be a daemon. If the handler only calls `sys.exit`, the loop drives on until the next signal. [Drive a robot](https://github.com/ArenaX-Labs/rlmesh/blob/main/docs/guides/drive-a-robot.md) has an example.
+- **Write each command of a `robot.control()` tick as you take it.** After `dict(commands)`, or if another thread writes them, an old command can leave a motor on after an e-stop or a disarm.
+- **`os._exit`, `os.execv`, a kill or a crash ends a program without stopping a motor.** So does the end of a child that was started by fork, up to Python 3.12.
+- In a daemon thread, a write to a driver that takes longer than 1 second can land after the program's last stop.
+- **On Windows, a program that is ended from outside, such as from the Task Manager, stops no motor.** We know this from the code and have not tried it on Windows. If the loop runs in a second thread there, let the main thread wait in steps, or Ctrl-C can do nothing: `while thread.is_alive(): thread.join(0.1)`.
+- **Send a SIGTERM again if the program goes on.** A handler of your own can hear it late while the main thread is in one long wait, so wait in short steps. It can also miss a run on a robot that is just beginning while the main thread serves an environment, which we saw once in 1,000 programs. The robot is then driven until the run's `duration` is over, so give such a run one.
+- **After a Ctrl-C that your program catches, end your runs on a robot yourself,** for example by a flag that the thread looks at between two runs. The runs can miss that Ctrl-C if one is just beginning, or if you change the handler while a run gives its robot back, as a second `asyncio.run` does.
+- With a run on a robot in the main thread and another in a second thread, one Ctrl-C can raise `KeyboardInterrupt` twice in the main thread. The second one can cut short what the program does in its `except`. Both robots are given back.
+- When a driver call hangs in a second thread, a signal ends the program only after 5 seconds. Its motors are made safe first. The program says after 1 second what it waits for, and a second signal ends it at once. It does not wait for a loop in a daemon thread, whose drivers can stay open.
+- Close your driver after the control loop, not in an exit hook. RLMesh wakes the main thread at the program's end, and that can interrupt a system call of the driver's C library there.
+- `model.close()` does not end a run of that model that waits for a robot which has left. The run goes on waiting until its `duration` is over. Nothing moves meanwhile. Ctrl-C ends it at once; a `StopRun` in a hook does not, because no hook is called while it waits. So give such a run a `duration`.
+
+In a few rare cases a program needs a second signal to end, with its motors already safe. [Drive a robot](https://github.com/ArenaX-Labs/rlmesh/blob/main/docs/guides/drive-a-robot.md#when-a-program-does-not-end) lists them.
 
 ## [0.2.0-alpha.8] - 2026-12-23
 
@@ -930,7 +986,8 @@ RLMesh connects models to environments across process, dependency, and machine b
 - The describe envelope's `runtime` block advertises the edition handshake under the wire's names: `protocol_generation`, `supported_workflow_editions`, and `preferred_workflow_edition`, and `rlmesh.build_info().supported_workflow_editions` lists the editions a build can drive.
 - `python -m rlmesh.serve` warns at startup when the served model declares no `spec`: automated input synthesis requires a `ModelSpec`.
 
-[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.8...HEAD
+[Unreleased]: https://github.com/ArenaX-Labs/rlmesh/compare/v0.2.0-alpha.9...HEAD
+[0.2.0-alpha.9]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.9
 [0.2.0-alpha.8]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.8
 [0.2.0-alpha.7]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.7
 [0.2.0-alpha.6]: https://github.com/ArenaX-Labs/rlmesh/releases/tag/v0.2.0-alpha.6
