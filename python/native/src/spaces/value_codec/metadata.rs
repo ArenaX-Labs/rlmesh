@@ -7,6 +7,7 @@ use rlmesh_spaces::{DType, MetaMap, MetaValue};
 
 use super::normalization::plain_value;
 use crate::spaces::tensor::extract_tensor;
+use crate::types::if_there;
 
 pub(crate) fn meta_map_to_pydict<'py>(
     py: Python<'py>,
@@ -33,7 +34,8 @@ pub(crate) fn py_any_to_meta_map(value: &Bound<'_, PyAny>) -> PyResult<MetaMap> 
 fn fields(dict: &Bound<'_, PyDict>, path: &str) -> PyResult<MetaMap> {
     let mut fields = BTreeMap::new();
     for (key, item) in dict.iter() {
-        let path = format!("{path}[{}]", key.repr()?);
+        // Not the object itself: PyO3 asks Python for its text, and drops a Ctrl-C that comes then.
+        let path = format!("{path}[{}]", key.repr()?.to_string_lossy());
         fields.insert(
             key.extract::<String>()?,
             py_any_to_meta_value(&item, &path)?,
@@ -134,7 +136,7 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
     if normalized.hasattr("value")? {
         let enum_value = normalized.getattr("value")?;
         if !enum_value.is(&normalized)
-            && let Ok(meta_value) = py_any_to_meta_value(&enum_value, path)
+            && let Some(meta_value) = if_there(value.py(), py_any_to_meta_value(&enum_value, path))?
         {
             return Ok(meta_value);
         }

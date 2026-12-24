@@ -1,3 +1,4 @@
+use crate::types::if_there;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -63,26 +64,35 @@ pub(super) fn by_parts<'py>(
 }
 
 /// How many actions a chunk holds.
-pub(super) fn chunk_len(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> Option<usize> {
-    if let Ok(shape) = value.getattr("shape")
-        && let Ok(first) = shape.get_item(0)
-        && let Ok(len) = first.extract::<usize>()
-    {
-        return Some(len);
+pub(super) fn chunk_len(value: &Bound<'_, PyAny>, space: &SpaceSpec) -> PyResult<Option<usize>> {
+    let shape = value.getattr("shape");
+    let first = shape.and_then(|shape| shape.get_item(0)?.extract::<usize>());
+    if let Some(len) = if_there(value.py(), first)? {
+        return Ok(Some(len));
     }
     match space.spec.as_ref() {
         Some(SpaceKind::Tuple(spec)) => {
-            let items = sequence(value).filter(|items| items.len() == spec.spaces.len())?;
-            chunk_len(items.first()?, spec.spaces.first()?)
+            let items = sequence(value).filter(|items| items.len() == spec.spaces.len());
+            let items = items.unwrap_or_default();
+            match (items.first(), spec.spaces.first()) {
+                (Some(item), Some(child)) => chunk_len(item, child),
+                _ => Ok(None),
+            }
         }
         Some(SpaceKind::Dict(spec)) => {
-            let given = value.cast::<PyDict>().ok()?;
-            spec.keys
-                .iter()
-                .zip(&spec.spaces)
-                .find_map(|(key, child)| chunk_len(&given.get_item(key).ok()??, child))
+            let Ok(given) = value.cast::<PyDict>() else {
+                return Ok(None);
+            };
+            for (key, child) in spec.keys.iter().zip(&spec.spaces) {
+                if let Some(item) = given.get_item(key)?
+                    && let Some(len) = chunk_len(&item, child)?
+                {
+                    return Ok(Some(len));
+                }
+            }
+            Ok(None)
         }
-        _ => sequence(value).map(|items| items.len()),
+        _ => Ok(sequence(value).map(|items| items.len())),
     }
 }
 

@@ -146,11 +146,13 @@ pub(super) fn normalize_reset_result<'py>(
             // A Tuple space's observation may itself be a pair that ends in a dict.
             let fits_whole = || {
                 let auto = ValueBackend::Auto;
-                py_any_to_space_value_with_backend(py, &result, observation_space, auto).is_ok()
+                let whole =
+                    py_any_to_space_value_with_backend(py, &result, observation_space, auto);
+                PyResult::Ok(crate::types::if_there(py, whole)?.is_some())
             };
             if !is_tuple_space(observation_space)
                 || ((obs.is_instance_of::<PyTuple>() || obs.is_instance_of::<PyList>())
-                    && !fits_whole())
+                    && !fits_whole()?)
             {
                 return Ok((obs, info));
             }
@@ -269,11 +271,12 @@ pub(super) fn lane_frame<'py>(
     lanes: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let listed = (rendered.is_instance_of::<PyTuple>() || rendered.is_instance_of::<PyList>())
-        && rendered
-            .try_iter()?
-            .next()
-            .transpose()?
-            .is_none_or(|frame| frame.is_none() || frame.hasattr("shape").unwrap_or(false));
+        && match rendered.try_iter()?.next().transpose()? {
+            Some(frame) if !frame.is_none() => {
+                crate::types::if_there(rendered.py(), frame.hasattr("shape"))?.unwrap_or(false)
+            }
+            _ => true,
+        };
     let shape: Vec<usize> = if listed {
         Vec::new()
     } else {

@@ -522,7 +522,7 @@ fn dict_space_spec(entries: &Bound<'_, PyAny>) -> PyResult<PySpaceSpec> {
     let mut builder = DictSpaceBuilder::new();
     for (key, value) in dict.iter() {
         let key = key.extract::<String>()?;
-        let space = extract_space_spec(&value).ok_or_else(|| {
+        let space = extract_space_spec(&value)?.ok_or_else(|| {
             pyo3::exceptions::PyTypeError::new_err(format!(
                 "dict entry {key:?} is not an RLMesh space or SpaceSpec"
             ))
@@ -546,7 +546,7 @@ fn tuple_space_spec(spaces: &Bound<'_, PyAny>) -> PyResult<PySpaceSpec> {
     let mut builder = TupleSpaceBuilder::new();
     for value in spaces.try_iter()? {
         let value = value?;
-        let space = extract_space_spec(&value).ok_or_else(|| {
+        let space = extract_space_spec(&value)?.ok_or_else(|| {
             pyo3::exceptions::PyTypeError::new_err("tuple item is not an RLMesh space or SpaceSpec")
         })?;
         builder = builder.with(space);
@@ -574,16 +574,16 @@ pub fn env_contract_to_py(py: Python<'_>, env_contract: &EnvContract) -> PyResul
     Py::new(py, PyEnvContract::from(env_contract)).map(|value| value.into_any())
 }
 
-pub(crate) fn extract_space_spec(space: &Bound<'_, PyAny>) -> Option<SpaceSpec> {
-    if let Ok(spec) = space.extract::<PyRef<'_, PySpaceSpec>>() {
-        return Some(spec.inner.clone());
+pub(crate) fn extract_space_spec(space: &Bound<'_, PyAny>) -> PyResult<Option<SpaceSpec>> {
+    let spec_of = |value: &Bound<'_, PyAny>| {
+        let spec = value.extract::<PyRef<'_, PySpaceSpec>>().ok()?;
+        Some(spec.inner.clone())
+    };
+    if let Some(spec) = spec_of(space) {
+        return Ok(Some(spec));
     }
-
-    let spec_attr = space.getattr("spec").ok()?;
-    spec_attr
-        .extract::<PyRef<'_, PySpaceSpec>>()
-        .ok()
-        .map(|spec| spec.inner.clone())
+    let spec = crate::types::if_there(space.py(), space.getattr("spec"))?;
+    Ok(spec.as_ref().and_then(spec_of))
 }
 
 fn built(spec: Result<SpaceSpec, rlmesh_spaces::errors::SpaceError>) -> PyResult<PySpaceSpec> {
