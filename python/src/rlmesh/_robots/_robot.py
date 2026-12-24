@@ -317,6 +317,11 @@ class Robot(Generic[ArrayT]):
         you take all commands out first and write them afterwards, as with
         ``dict(commands)``, a motor can get an old command after an e-stop.
 
+        **This holds only in the commands' own tick, in the loop's own thread.**
+        Do not keep ``commands`` for a later tick, and do not pass them to
+        another thread to write: nothing looks at them again there, and an old
+        command leaves the motor on after an e-stop.
+
         ``safe`` has one function for each commanded part: what does its
         declared ``safe`` behaviour. It runs once each time commands stop (a
         disarm, a lost host), after which the loop goes on, and
