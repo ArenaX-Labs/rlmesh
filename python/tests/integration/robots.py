@@ -39,7 +39,9 @@ def driving(
         native_chunk = 100
 
         def predict_chunk(self, observation: Any, horizon: int) -> Any:
-            return np.broadcast_to(np.array(action, np.float32), (100, len(actuators)))
+            return np.broadcast_to(
+                np.array(action, np.float32), (100, np.shape(action)[-1])
+            )
 
     model = Constant()
     clock = rlmesh.Clock.wall(tick_hz=50, replan_every=5)
