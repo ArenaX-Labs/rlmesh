@@ -169,9 +169,12 @@ fn typed_exception<'py>(
     let exception = cls.call1((message,)).ok()?;
     if let Some(phase) = phase {
         exception.setattr("phase", phase).ok()?;
-        exception
-            .call_method1("add_note", (format!("raised by the env's {phase}"),))
-            .ok()?;
+        // Python 3.10 has no notes.
+        if exception.hasattr("add_note").ok()? {
+            exception
+                .call_method1("add_note", (format!("raised by the env's {phase}"),))
+                .ok()?;
+        }
     }
     Some(exception)
 }
