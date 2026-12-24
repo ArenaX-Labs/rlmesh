@@ -1596,6 +1596,50 @@ say("child", os.waitpid(child, 0)[1])
     assert cart.lines[-3:] == ["it drove on", "handlers True", "child 0"], cart.errors
 
 
+@pytest.mark.parametrize(
+    "waits", ["waits()", "asyncio.run(sleeps())"], ids=["Python's handler", "asyncio's"]
+)
+@pytest.mark.parametrize("of", ["loop", "run"])
+def test_a_ctrl_c_that_comes_as_a_loop_or_a_run_ends_by_itself_comes_out_of_it(
+    program: Callable[..., Program], waits: str, of: str
+) -> None:
+    run = f"""
+def press(once=[1]):
+    # To this thread: it is noted before the call returns.
+    if once: once.clear(); signal.pthread_kill(threading.get_ident(), signal.SIGINT)
+def loops():
+    l, r = Motor("left"), Motor("right")
+    def stops():
+        r.stop()
+        if {of == "loop"} and turns >= 10: press()
+    with cart.control({{"right": stops, "left": l.stop}}) as ticks:
+        for commands in ticks:
+            play(commands, {{"left": l, "right": r}})
+            if turns >= 10: up.set()
+            if turns >= 10 and {of == "loop"}: break
+class Presses(rlmesh.RunHooks):
+    def on_run_end(self, result): press()
+def runs():
+    up.wait()
+    Turn().run(f"{{sys.argv[1]}}/cart", clock=clock, mode="shadow", duration=0.3, hooks=Presses())
+def tells(what):
+    try: what(); say("not told")
+    except KeyboardInterrupt: say("told")
+up = threading.Event()
+cart.connect().arm()
+threads = [threading.Thread(target=tells, args=(what,)) for what in [loops, runs][:{1 if of == "loop" else 2}]]
+for thread in threads: thread.start()
+with Swallows(): {waits}
+for thread in threads: thread.join()
+say("goes on")
+"""
+    setup = RUNS_AGAIN.replace("LASTS", "60") + SWALLOWS
+    cart = program("pass", setup=setup, run=run)
+    assert cart.end() == 0, cart.errors
+    told = [line for line in cart.lines if "told" in line or line == "goes on"]
+    assert told == ["told"] * (1 if of == "loop" else 2) + ["goes on"], cart.errors
+
+
 def test_a_loop_drives_through_a_ctrl_c_that_the_program_has_a_handler_for(
     program: Callable[..., Program],
 ) -> None:

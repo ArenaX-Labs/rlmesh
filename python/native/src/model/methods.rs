@@ -117,6 +117,7 @@ impl PyModel {
         if let Some(refuse) = &refuse {
             refuse.call1((true,))?;
         }
+        let ended = refuse.clone();
         let refuse = refuse.map(Bound::unbind);
         let cancel = rlmesh::ext::CancelToken::new();
         let signal_cancel = cancel.clone();
@@ -148,9 +149,14 @@ impl PyModel {
             Ok(result) => match super::what_ends(py, signalled.take(), last_error.ending(py)) {
                 // One that came as the run ended, or a Ctrl-C the env took while it closed.
                 Some(interrupt) => Err(interrupt),
-                None => Ok(crate::facade::result_to_py(py, &result)?
-                    .into_any()
-                    .unbind()),
+                None => {
+                    if let Some(refuse) = ended {
+                        refuse.call1((false, true))?;
+                    }
+                    Ok(crate::facade::result_to_py(py, &result)?
+                        .into_any()
+                        .unbind())
+                }
             },
             Err(error) => {
                 Err(
