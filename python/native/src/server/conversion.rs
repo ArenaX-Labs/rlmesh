@@ -3,7 +3,7 @@ use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
-use rlmesh_spaces::spaces::SpaceSpec;
+use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{AutoresetMode, MetaMap};
 
 use crate::spaces::{ValueBackend, py_any_to_meta_map, py_any_to_space_value_with_backend};
@@ -143,12 +143,21 @@ pub(super) fn normalize_reset_result<'py>(
         let info = tuple.get_item(1)?;
         if info.is_none() || info.cast::<PyDict>().is_ok() {
             let obs = tuple.get_item(0)?;
-            // A Tuple space's observation may itself be a pair that ends in a dict.
+            // A Tuple space's observation may itself be a pair that ends in a dict. Any other is not
+            // tried: NumPy 2.2 drops a Ctrl-C that comes while it refuses what is no array.
+            let ends_in_a_dict = matches!(
+                observation_space.spec.as_ref(),
+                Some(SpaceKind::Tuple(spec)) if spec.spaces.len() == 2
+                    && matches!(spec.spaces[1].spec, Some(SpaceKind::Dict(_)))
+            );
             let fits_whole = || {
+                if !ends_in_a_dict {
+                    return PyResult::Ok(false);
+                }
                 let auto = ValueBackend::Auto;
                 let whole =
                     py_any_to_space_value_with_backend(py, &result, observation_space, auto);
-                PyResult::Ok(crate::types::if_there(py, whole)?.is_some())
+                Ok(crate::types::if_there(py, whole)?.is_some())
             };
             if !is_tuple_space(observation_space)
                 || ((obs.is_instance_of::<PyTuple>() || obs.is_instance_of::<PyList>())
@@ -163,10 +172,7 @@ pub(super) fn normalize_reset_result<'py>(
 }
 
 pub(super) fn is_tuple_space(space: &SpaceSpec) -> bool {
-    matches!(
-        space.spec.as_ref(),
-        Some(rlmesh_spaces::spaces::SpaceKind::Tuple(_))
-    )
+    matches!(space.spec.as_ref(), Some(SpaceKind::Tuple(_)))
 }
 
 pub(super) fn normalize_single_step_result<'py>(
