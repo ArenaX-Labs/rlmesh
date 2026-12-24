@@ -1086,7 +1086,7 @@ fn an_ignored_interrupt_stays_ignored_and_one_with_the_default_action_is_the_loo
 }
 
 #[test]
-fn a_new_handler_of_the_language_leaves_the_librarys_and_the_note_in_place() {
+fn a_new_handler_of_the_language_leaves_that_of_a_library_and_the_note_in_place() {
     let ended = ended_by(|| {
         install_programs();
         without_a_watcher();

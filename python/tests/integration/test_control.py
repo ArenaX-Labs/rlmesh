@@ -2635,7 +2635,7 @@ van.connect(); cart.connect().arm()
 if {"library" in then}:
     # A native handler that calls the one from before it, as those of drivers do.
     import faulthandler
-    faulthandler.register(signal.SIGINT, file=open(os.devnull, "w"), chain=True)
+    faulthandler.register(signal.SIGINT, file=open(os.devnull, "w"), chain=True, all_threads=False)
 {begin}
 try: {waits}
 except KeyboardInterrupt:
@@ -2810,13 +2810,13 @@ except KeyboardInterrupt: say("caught")
     assert "stops it" in cart.lines[cart.lines.index("caught") :], cart.lines
 
 
-def test_a_librarys_native_handler_still_hears_a_ctrl_c_once_a_loop_has_run(
+def test_a_native_handler_of_a_library_still_hears_a_ctrl_c_once_a_loop_has_run(
     program: Callable[..., Program], tmp_path: Path
 ) -> None:
     heard = tmp_path / "heard"
     run = f"""
 import faulthandler
-faulthandler.register(signal.SIGINT, file=open({str(heard)!r}, "w"), chain=True)
+faulthandler.register(signal.SIGINT, file=open({str(heard)!r}, "w"), chain=True, all_threads=False)
 loop = threading.Thread(target=main); loop.start(); loop.join(); say("here")
 try: time.sleep(60)
 except KeyboardInterrupt: say("caught")
