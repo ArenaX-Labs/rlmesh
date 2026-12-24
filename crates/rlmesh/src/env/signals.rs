@@ -928,7 +928,9 @@ mod unix {
         let there = sigaction(libc::SIGINT, std::ptr::null());
         let handler = there.sa_sigaction;
         let others = [libc::SIG_DFL, libc::SIG_IGN, noting(), ours()];
-        if !others.contains(&handler) && there.sa_flags & libc::SA_SIGINFO == 0 {
+        // Only ever over the first: another that was put over the note may call it.
+        let is_first = [libc::SIG_DFL, handler].contains(&NOTED_OVER.load(Ordering::SeqCst));
+        if is_first && !others.contains(&handler) && there.sa_flags & libc::SA_SIGINFO == 0 {
             // First, for the signal may come at once.
             NOTED_OVER.store(handler, Ordering::SeqCst);
             let mut over = there;
