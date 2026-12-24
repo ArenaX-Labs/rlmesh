@@ -85,6 +85,11 @@ def stepped(workload: str, counter: Path, logs: Path) -> dict[str, int]:
     return json.loads(driven.stdout.splitlines()[-1])
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11),
+    reason="the budgets were measured on Python 3.11, and hold from there on: "
+    "on 3.10 the same step allocates up to 14% more than they allow",
+)
 @pytest.mark.parametrize("workload", sorted(BUDGETS))
 def test_a_step_allocates_within_its_budget_on_each_side(
     workload: str, counter: Path, tmp_path: Path
