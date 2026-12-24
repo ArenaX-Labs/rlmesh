@@ -150,7 +150,7 @@ The robot moves again by itself in the rows marked with **moves again**. Keep cl
 
 A part's safe behaviour is what the robot declares as `safe`. A part that is sent positions first keeps its last target, for up to its `hold_max_ms`.
 
-A second signal ends the program at once, whatever it is doing.
+**Press Ctrl-C once, and wait.** A second signal ends the program at once, also while it is stopping the motors, and can leave one on.
 
 While a run waits, it says what for:
 
