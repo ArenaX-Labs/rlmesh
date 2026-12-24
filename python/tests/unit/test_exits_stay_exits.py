@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import _thread
+import contextlib
 import enum
 import functools
 import os
@@ -19,6 +20,7 @@ import pytest
 import rlmesh
 import rlmesh.adapters as adapt
 import rlmesh.numpy
+import rlmesh.spaces
 
 ZERO = np.zeros(1, np.float32)
 TURN = {"q": np.array([0, 0, 0, 1], np.float32)}
@@ -42,6 +44,12 @@ class Raises:
     @classmethod
     def at(cls, place: str) -> None:
         if place == cls.place:
+            raise cls.error
+
+    @classmethod
+    def once_at(cls, place: str) -> None:
+        if place == cls.place:
+            cls.place = ""
             raise cls.error
 
 
@@ -513,6 +521,22 @@ class Plans(rlmesh.numpy.Model):
         return np.zeros((2, 1), np.float32).view(Traced)
 
 
+class Ours(Env):
+    observation_space = cast(
+        "Any",
+        rlmesh.spaces.Dict(
+            {
+                "box": rlmesh.spaces.Box(-1.0, 1.0, (2,)),
+                "pair": rlmesh.spaces.Tuple((rlmesh.spaces.Discrete(3),)),
+            }
+        ),
+    )
+
+
+def _make_with_our_spaces() -> None:
+    rlmesh.EnvServer(Ours(), ":0").shutdown()
+
+
 def _reset_with_options() -> None:
     bound = Model().bind(Pair())
     try:
@@ -528,6 +552,66 @@ def _play_a_chunk() -> None:
         bound.step()
     finally:
         bound.close()
+
+
+class Lazy(np.ndarray[Any, Any]):
+    """Computes its shape and its dimensions in Python, as a JAX array does."""
+
+    @property
+    def shape(self) -> Any:
+        Raises.once_at("a frame")
+        return super().shape
+
+    @property
+    def ndim(self) -> int:
+        Raises.once_at("a final observation")
+        return super().ndim
+
+
+class Many(gym.vector.VectorEnv[Any, Any, Any]):
+    num_envs = 2
+    metadata: ClassVar[dict[str, Any]] = {
+        "autoreset_mode": gym.vector.AutoresetMode.SAME_STEP
+    }
+    render_mode = "rgb_array"
+    single_observation_space = gym.spaces.Box(-1, 1, (2,), np.float32)
+    single_action_space = gym.spaces.Box(-1, 1, (1,), np.float32)
+    observation_space = gym.spaces.Box(-1, 1, (2, 2), np.float32)
+    action_space = gym.spaces.Box(-1, 1, (2, 1), np.float32)
+
+    def reset(self, **_: Any) -> tuple[Any, dict[str, Any]]:
+        return np.zeros((2, 2), np.float32), {}
+
+    def step(self, actions: Any) -> Any:
+        finals = np.empty(2, object)
+        finals[:] = [np.zeros(2, np.float32)] * 2
+        done, seen = np.ones(2, bool), np.zeros((2, 2), np.float32)
+        return seen, np.zeros(2), done, ~done, {"final_obs": finals.view(Lazy)}
+
+    def render(self) -> Any:
+        return (np.zeros((8, 8, 3), np.uint8).view(Lazy),) * 2
+
+
+@pytest.mark.parametrize("place", ["a frame", "a final observation"])
+def test_what_ends_the_program_in_a_served_vector_env_ends_the_serve(
+    monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    server = rlmesh.EnvServer(Many(), ":0")
+    monkeypatch.setattr(Raises, "place", place)
+
+    def drive() -> None:
+        with contextlib.suppress(Exception):
+            remote = rlmesh.RemoteVectorEnv(server.address)
+            remote.reset()
+            remote.step([[0.0], [0.0]])
+            remote.render()
+        server.shutdown()
+
+    driver = threading.Thread(target=drive)
+    driver.start()
+    with pytest.raises(Ends):
+        server.serve()
+    driver.join()
 
 
 def _raise_at(line: int, use: Callable[[], None]) -> tuple[str, bool]:
@@ -568,7 +652,14 @@ def lost_lines(use: Callable[[], None]) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "use", [_make_and_stop, _bind_and_close, _reset_with_options, _play_a_chunk]
+    "use",
+    [
+        _make_and_stop,
+        _make_with_our_spaces,
+        _bind_and_close,
+        _reset_with_options,
+        _play_a_chunk,
+    ],
 )
 def test_an_exit_at_any_line_of_python_comes_out(use: Callable[[], None]) -> None:
     # In a process of its own, as one that comes in a `finally` leaves its work undone.

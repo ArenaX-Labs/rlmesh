@@ -135,14 +135,16 @@ impl Outgoing {
             Ok(info) => info.get_item("final_obs")?,
             Err(_) => None,
         };
-        let Some(finals) = finals.filter(|finals| {
-            finals.len().is_ok_and(|lanes| lanes == num_envs)
-                && (finals.is_instance_of::<PyList>()
-                    || finals
-                        .getattr("ndim")
-                        .is_ok_and(|ndim| ndim.eq(1).unwrap_or(false)))
-        }) else {
-            return Ok((info, encoded));
+        let one_a_lane = |finals: &Bound<'py, PyAny>| -> PyResult<bool> {
+            if if_there(py, finals.len())? != Some(num_envs) {
+                return Ok(false);
+            }
+            let flat = || if_there(py, finals.getattr("ndim").and_then(|ndim| ndim.eq(1)));
+            Ok(finals.is_instance_of::<PyList>() || flat()?.unwrap_or(false))
+        };
+        let finals = match finals {
+            Some(finals) if one_a_lane(&finals)? => finals,
+            _ => return Ok((info, encoded)),
         };
         let (info, finals) = (info.call_method0("copy")?, finals.call_method0("copy")?);
         for lane in 0..num_envs {

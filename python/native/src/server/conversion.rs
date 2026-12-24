@@ -271,11 +271,12 @@ pub(super) fn lane_frame<'py>(
     lanes: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let listed = (rendered.is_instance_of::<PyTuple>() || rendered.is_instance_of::<PyList>())
-        && rendered
-            .try_iter()?
-            .next()
-            .transpose()?
-            .is_none_or(|frame| frame.is_none() || frame.hasattr("shape").unwrap_or(false));
+        && match rendered.try_iter()?.next().transpose()? {
+            Some(frame) if !frame.is_none() => {
+                crate::types::if_there(rendered.py(), frame.hasattr("shape"))?.unwrap_or(false)
+            }
+            _ => true,
+        };
     let shape: Vec<usize> = if listed {
         Vec::new()
     } else {
