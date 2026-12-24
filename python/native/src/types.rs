@@ -135,7 +135,12 @@ def typed(base, name):
                 cls = type(
                     name,
                     (base, builtin),
-                    {"__str__": BaseException.__str__, "__module__": base.__module__},
+                    {
+                        # Since Python 3.14 the builtin's own would win, which may want more.
+                        "__init__": base.__init__,
+                        "__str__": BaseException.__str__,
+                        "__module__": base.__module__,
+                    },
                 )
             except TypeError:
                 pass
