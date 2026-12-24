@@ -508,6 +508,26 @@ class Pair(Env):
         return (np.zeros(2, np.float32), 0), 0.0, False, False, {"level": Level.LOW}
 
 
+def test_a_reset_with_an_info_is_not_read_as_one_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # NumPy 2.2 drops a Ctrl-C that comes while it refuses what is no array.
+    given: list[Any] = []
+    for name in ("asarray", "array"):
+        real = getattr(np, name)
+
+        def watched(value: Any, *args: Any, real: Any = real, **options: Any) -> Any:
+            given.append(value)
+            return real(value, *args, **options)
+
+        monkeypatch.setattr(np, name, watched)
+    bound = Model().bind(Pair())
+    bound.reset()
+    bound.close()
+    assert given
+    assert not [value for value in given if isinstance(value, tuple)]
+
+
 class Traced(np.ndarray[Any, Any]):
     """Computes its shape in Python, as a JAX array does."""
 
@@ -566,7 +586,7 @@ def _step_that_the_env_refuses() -> None:
         remote = rlmesh.RemoteEnv(server.address)
         try:
             remote.reset()
-            remote.step(np.zeros(1, np.float32))
+            remote.step([0.0])
         except rlmesh.EnvironmentException:
             pass
         finally:

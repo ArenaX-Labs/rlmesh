@@ -1,5 +1,5 @@
 use super::*;
-use rlmesh_spaces::spaces::{DiscreteBuilder, TupleSpaceBuilder};
+use rlmesh_spaces::spaces::{DictSpaceBuilder, DiscreteBuilder, TupleSpaceBuilder};
 
 fn discrete_space() -> SpaceSpec {
     DiscreteBuilder::new(8).build().unwrap()
@@ -213,5 +213,28 @@ fn derive_autoreset_mode_table() {
                 ),
             }
         }
+    });
+}
+
+#[test]
+fn an_observation_that_is_a_pair_and_ends_in_a_dict_is_not_split() {
+    crate::gate::attach(|py| {
+        let eight = || DiscreteBuilder::new(8).build().unwrap();
+        let last = DictSpaceBuilder::new().insert("pos".to_owned(), eight());
+        let space = TupleSpaceBuilder::new()
+            .with(tuple_two_space())
+            .with(last.build().unwrap())
+            .build()
+            .unwrap();
+        let second = PyDict::new(py);
+        second.set_item("pos", 1).unwrap();
+        let pair = ((7i64, 3i64), second).into_pyobject(py).unwrap().into_any();
+
+        let (obs, info) = normalize_reset_result(py, pair.clone(), &space).unwrap();
+        assert!(obs.is(&pair) && info.cast::<PyDict>().unwrap().is_empty());
+
+        let with_info = (&pair, PyDict::new(py)).into_pyobject(py).unwrap();
+        let (obs, _) = normalize_reset_result(py, with_info.into_any(), &space).unwrap();
+        assert!(obs.is(&pair));
     });
 }
