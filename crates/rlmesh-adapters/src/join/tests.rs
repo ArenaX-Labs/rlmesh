@@ -900,8 +900,18 @@ fn a_tag_gives_the_range_of_an_integer_space_that_spans_its_whole_dtype() {
             range: Some(range),
             ..StateTag::new("proprio/gripper")
         });
-        let observation = join_obs("g", bounded, state);
-        assert_eq!(action.is_ok(), observation.is_ok());
+        let mut part = field(Some("proprio/gripper"), 1, None);
+        part.range = Some(range);
+        let layout = ObsLeaf::Split(SplitLayout { fields: vec![part] });
+        for tag in [state, layout] {
+            let read = join_obs("g", bounded.clone(), tag).map(|features| {
+                let EnvFeature::State(state) = &features.observation[0] else {
+                    panic!("expected state");
+                };
+                state.range
+            });
+            assert_eq!(action.as_ref().ok(), read.as_ref().ok());
+        }
         action
     };
     let (i32_low, i32_high) = (f64::from(i32::MIN), f64::from(i32::MAX));

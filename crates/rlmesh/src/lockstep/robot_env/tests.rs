@@ -665,3 +665,45 @@ fn a_limit_in_degrees_bounds_the_action_space_in_radians_and_scales_nothing() {
         assert!(range.is_none_or(Json::is_null), "{role:?}");
     }
 }
+
+fn bounds_of(space: &SpaceSpec) -> [Vec<f64>; 2] {
+    let Some(SpaceKind::Box(BoxSpec {
+        bounds: Some(bounds),
+    })) = &space.spec
+    else {
+        panic!("{space:?}");
+    };
+    bounds.edges(space.dtype).map(|edge| {
+        let scalars = rlmesh_spaces::decode_scalars(&edge, space.dtype).unwrap();
+        scalars.iter().map(|s| s.to_f64(space.dtype)).collect()
+    })
+}
+
+#[test]
+fn each_joint_keeps_its_own_limits_in_the_action_space() {
+    let robot = contract(
+        r#"{"arm": {"kind": "joints", "names": ["a", "b", "c"], "command": "position",
+                    "safe": "stop", "limits": {"pos": [[-1, 1], [-2, 0.5], [0, 3]]}}}"#,
+    )
+    .unwrap();
+    let action = robot.contract.action_space.as_ref().unwrap();
+    assert_eq!(
+        bounds_of(action),
+        [vec![-1.0, -2.0, 0.0], vec![1.0, 0.5, 3.0]]
+    );
+}
+
+#[test]
+fn a_declared_range_bounds_the_space_of_a_float_part() {
+    let robot = contract(
+        r#"{"temp": {"kind": "value", "hz": 1, "range": [-40, 125]},
+            "grip": {"kind": "gripper", "command": "position", "safe": "hold"}}"#,
+    )
+    .unwrap();
+    let observed = robot.contract.observation_space.as_ref().unwrap();
+    let Some(SpaceKind::Dict(parts)) = &observed.spec else {
+        panic!("{observed:?}");
+    };
+    let at = parts.keys.iter().position(|key| key == "temp").unwrap();
+    assert_eq!(bounds_of(&parts.spaces[at]), [vec![-40.0], vec![125.0]]);
+}
