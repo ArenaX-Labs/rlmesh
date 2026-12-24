@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from abc import ABC
 from typing import TYPE_CHECKING, Any, ClassVar, TypeAlias, TypeVar, cast, final
 
@@ -64,7 +63,7 @@ else:
 def ensure_available() -> None:
     """Raise if NumPy is not installed."""
     try:
-        _ = importlib.import_module("numpy")
+        import numpy  # noqa: F401  # pyright: ignore[reportUnusedImport]
     except ImportError as exc:  # pragma: no cover
         raise ImportError(
             "rlmesh.numpy requires numpy. Install rlmesh[numpy]."
