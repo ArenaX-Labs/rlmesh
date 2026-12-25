@@ -31,8 +31,9 @@ export async function serve(
   const { numEnvs = 1, signal } = options;
   checkWhole("numEnvs", numEnvs, 1);
   if (address !== undefined) checkType("address", address, "string");
+  let closing = false;
   const { native, closeEnv } = await interruptible(signal, async (stop) => {
-    const opened = await open(what, address, numEnvs, stop);
+    const opened = await open(what, address, numEnvs, stop, () => closing);
     if (stop.aborted) await opened.native.close().finally(opened.closeEnv);
     stop.throwIfAborted();
     return opened;
@@ -49,7 +50,10 @@ export async function serve(
       openHandles.delete(server);
       signal?.removeEventListener("abort", onAbort);
     }),
-    close: () => callNativeAsync(() => native.close()).then(() => server.closed),
+    close: () => {
+      closing = true;
+      return callNativeAsync(() => native.close()).then(() => server.closed);
+    },
     [Symbol.asyncDispose]: () => server.close(),
   };
   // Why it fails to close is what `closed` rejects with.
@@ -60,12 +64,12 @@ export async function serve(
   return server;
 }
 
-/** Starts a server, unless `stop` aborts before it is up. */
 async function open(
   what: Env<any, any> | Model,
   address: string | undefined,
   numEnvs: number,
   stop: AbortSignal,
+  closing: () => boolean,
 ): Promise<{ native: NativeServer; closeEnv?: () => Promise<unknown> }> {
   // The other side hears of an error. This side shows where it was thrown.
   const onError = console.error;
@@ -76,7 +80,7 @@ async function open(
   }
   if (typeof what?.make !== "function")
     throw refusal("the first argument", what, "an environment or a model");
-  const env = await openEnv(what, numEnvs, stop, onError);
+  const env = await openEnv(what, numEnvs, stop, onError, closing);
   try {
     const native = await callNativeAsync(() => addon().serveEnv(env.native, address));
     return { native, closeEnv: env.close };

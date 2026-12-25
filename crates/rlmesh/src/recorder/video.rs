@@ -1,10 +1,5 @@
-//! Recording: encode HWC frames to an `.mp4`, AV1 in process by default or
-//! H.264 through the user's ffmpeg (`h264`).
-//!
-//! `VideoWriter` takes the same RGB frames the viewer normalizes, encodes them to AV1 with `rav1e`
-//! and muxes each packet into a plain MP4 as it comes out, so peak memory is one frame plus the
-//! encoder state, never the whole episode. The muxer writes a single 8-bit 4:2:0 video track, one
-//! frame per sample, with no reordering.
+//! Packets are muxed as they come out, so memory holds one frame and the encoder's state, not the
+//! episode.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
@@ -21,14 +16,10 @@ mod h264;
 
 const MDAT_DATA_OFFSET: u64 = 32 + 16;
 
-/// What [`VideoWriter::finish`] reports for the media manifest row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
-    /// Frames written.
     pub frame_count: u32,
-    /// Frame width in pixels.
     pub width: u32,
-    /// Frame height in pixels.
     pub height: u32,
 }
 
@@ -37,13 +28,11 @@ struct Sample {
     sync: bool,
 }
 
-/// How a recording is encoded: the recorder's `codec`, `quality` and
-/// `ffmpeg` options, checked once at construction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Encoding {
-    /// In-process rav1e; `quality` is 1..=100 (higher is better/larger).
+    /// `quality` is 1..=100; higher is better and larger.
     Av1 { quality: u8 },
-    /// libx264 in this ffmpeg; `quality` does not apply.
+    /// In this ffmpeg; no quality applies.
     H264 { ffmpeg: PathBuf },
 }
 
@@ -54,9 +43,7 @@ impl Default for Encoding {
 }
 
 impl Encoding {
-    /// `ffmpeg` (default `ffmpeg` on `PATH`) is checked for libx264 only for
-    /// [`VideoCodec::H264`]: a missing or encoder-less ffmpeg is an error
-    /// naming what to install, never a fallback to AV1.
+    /// A missing ffmpeg is an error, never a fallback to AV1.
     pub fn resolve(codec: VideoCodec, quality: u8, ffmpeg: Option<&Path>) -> io::Result<Self> {
         match codec {
             VideoCodec::Av1 => Ok(Self::Av1 { quality }),
@@ -69,7 +56,6 @@ impl Encoding {
     }
 }
 
-/// Streaming MP4 recorder for a single camera's frames.
 pub struct VideoWriter {
     encoder: Encoder,
     width: u32,
@@ -82,10 +68,7 @@ enum Encoder {
 }
 
 impl VideoWriter {
-    /// Open `path` for `width` x `height` frames at `fps`.
-    ///
-    /// AV1 crops an odd side by one pixel; H.264 pads it by one. Every [`push`](Self::push) must
-    /// then pass the same original `width`/`height`.
+    /// AV1 crops an odd side by one pixel; H.264 pads it.
     pub fn create(
         path: &Path,
         width: u32,
@@ -119,7 +102,6 @@ impl VideoWriter {
         })
     }
 
-    /// Encode one HWC uint8 frame (`channels` = 1/3/4).
     pub fn push(&mut self, buf: &[u8], width: u32, height: u32, channels: u32) -> io::Result<()> {
         if width != self.width || height != self.height {
             return Err(io::Error::other(format!(
@@ -150,7 +132,6 @@ impl VideoWriter {
         }
     }
 
-    /// Finalize the file.
     pub fn finish(self) -> io::Result<Stats> {
         match self.encoder {
             Encoder::Av1(writer) => writer.finish(),
@@ -319,18 +300,14 @@ struct FrameMsg {
     channels: u32,
 }
 
-/// A `VideoWriter` running on its own encoder thread.
-///
-/// `push` hands the frame to a bounded queue and returns at once, so the caller overlaps stepping
-/// and inference with encoding; at most a few frames are in flight. An encode error, or a
-/// dimension change, surfaces on the next `push` or at `finish`.
+/// The caller steps on while a few frames wait. An encode error surfaces at the next `push` or at
+/// `finish`.
 pub struct ThreadedVideoWriter {
     sender: Option<std::sync::mpsc::SyncSender<FrameMsg>>,
     worker: Option<std::thread::JoinHandle<io::Result<Stats>>>,
 }
 
 impl ThreadedVideoWriter {
-    /// Open the file and start the encoder thread (see [`VideoWriter::create`]).
     pub fn create(
         path: &Path,
         width: u32,
@@ -362,7 +339,7 @@ impl ThreadedVideoWriter {
         })
     }
 
-    /// Queue one frame for encoding, blocking only when the queue is full.
+    /// Blocks only while the queue is full.
     pub fn push(&mut self, buf: Vec<u8>, width: u32, height: u32, channels: u32) -> io::Result<()> {
         let Some(sender) = self.sender.as_ref() else {
             return Err(io::Error::other("video writer already finished"));
@@ -383,7 +360,6 @@ impl ThreadedVideoWriter {
         }
     }
 
-    /// Close the queue, wait for the encoder to drain, and finalize the file.
     pub fn finish(&mut self) -> io::Result<Stats> {
         self.sender = None;
         self.join()
@@ -613,7 +589,6 @@ fn full_box(
     close_box(b, pos);
 }
 
-/// Build an RGB frame from a contiguous HWC uint8 buffer (`channels` = 1/3/4).
 pub fn rgb_from_hwc(buf: &[u8], width: u32, height: u32, channels: u32) -> Option<RgbImage> {
     let (w, h, c) = (width as usize, height as usize, channels as usize);
     let needed = w.checked_mul(h)?.checked_mul(c)?;

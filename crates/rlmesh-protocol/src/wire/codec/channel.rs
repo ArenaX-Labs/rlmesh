@@ -1,5 +1,3 @@
-//! The pair channel's handshake fields, requests and replies.
-
 use super::ctl::{status_from_pb, status_to_pb};
 use super::describe::{Checked, check_reply, description_from_pb, description_to_pb};
 use super::lockstep::{
@@ -91,7 +89,6 @@ fn security_from_pb(raw: i32) -> Result<Option<Security>, WireError> {
     }
 }
 
-/// Encodes msg 1 of a pair handshake.
 pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
     pb::HandshakeRequest {
         participant: request.client.to_string(),
@@ -110,10 +107,6 @@ pub fn encode_channel_handshake(request: &ChannelHandshake) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes msg 1 of a pair handshake.
-///
-/// # Errors
-/// [`WireError`] for bytes that are not one, an invalid client name or an unknown profile.
 pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireError> {
     super::bound::check(buf, &super::bound::HANDSHAKE_REQUEST)?;
     let request = pb::HandshakeRequest::decode(buf)?;
@@ -135,7 +128,6 @@ pub fn decode_channel_handshake(buf: &[u8]) -> Result<ChannelHandshake, WireErro
     })
 }
 
-/// Encodes a pair server's accept (msg 2's payload).
 pub fn encode_channel_accept(accept: &ChannelAccept) -> Vec<u8> {
     pb::HandshakeAccept {
         generation: accept.generation,
@@ -160,10 +152,7 @@ pub fn encode_channel_accept(accept: &ChannelAccept) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes a pair server's accept (msg 2's payload). The session's fields are ignored.
-///
-/// # Errors
-/// [`WireError`] for bytes that are not one, or an unknown profile, server kind or level.
+/// The session's fields are ignored.
 pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
     super::bound::check(buf, &super::bound::HANDSHAKE_ACCEPT)?;
     let accept = pb::HandshakeAccept::decode(buf)?;
@@ -188,13 +177,11 @@ pub fn decode_channel_accept(buf: &[u8]) -> Result<ChannelAccept, WireError> {
     })
 }
 
-/// Encodes a pair request.
 pub fn encode_channel_request(request: &ChannelRequest) -> Vec<u8> {
     channel_request_to_pb(request).encode_to_vec()
 }
 
-/// A pair request or reply in its wire form, encoded on demand as often as it is sent: each
-/// large slab in it stays shared with whoever built it, and a clone shares all of it.
+/// Encoded as often as it is sent, each large slab shared with whoever built it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChannelMessage(Message);
 
@@ -204,25 +191,20 @@ enum Message {
     Reply(Arc<pb::ChannelReply>),
 }
 
-/// A pair message to keep: encoded, in a buffer of exactly its size, or in its wire form.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChannelWire {
-    /// The encoded message.
     Encoded(Vec<u8>),
-    /// The message in its wire form.
     Message(ChannelMessage),
 }
 
 impl ChannelMessage {
-    /// `request` in its wire form.
     pub fn request(request: &ChannelRequest) -> ChannelWire {
         ChannelWire::Message(Self(Message::Request(Arc::new(channel_request_to_pb(
             request,
         )))))
     }
 
-    /// `reply`, encoded when under [`SHARED_MIN`] bytes (it can share no slab), else in its
-    /// wire form.
+    /// Under `SHARED_MIN` bytes it can share no slab, so it is encoded at once.
     pub fn reply(reply: &ChannelReply) -> ChannelWire {
         let pb = channel_reply_to_pb(reply);
         if pb.encoded_len() < SHARED_MIN {
@@ -231,7 +213,6 @@ impl ChannelMessage {
         ChannelWire::Message(Self(Message::Reply(Arc::new(pb))))
     }
 
-    /// Its encoded length.
     pub fn encoded_len(&self) -> usize {
         match &self.0 {
             Message::Request(request) => request.encoded_len(),
@@ -239,7 +220,6 @@ impl ChannelMessage {
         }
     }
 
-    /// Encodes it into `out`, each large slab shared rather than copied.
     pub fn encode_into(&self, out: &mut Segments) {
         match &self.0 {
             Message::Request(request) => request.encode_raw(out),
@@ -271,15 +251,11 @@ fn channel_request_to_pb(request: &ChannelRequest) -> pb::ChannelRequest {
     };
     pb::ChannelRequest {
         request_id: request.request_id,
-        epoch: request.epoch,
-        lease_token: request.lease_token,
-        tick: request.tick,
         op: Some(op),
     }
 }
 
-/// A pair request's `request_id` (field 1), read without decoding anything else: for a
-/// refusal of a body too large to decode.
+/// For a refusal of a body too large to decode.
 pub(crate) fn peek_channel_request_id(mut body: &[u8]) -> Option<u64> {
     use prost::encoding::decode_varint;
     while !body.is_empty() {
@@ -302,10 +278,7 @@ pub(crate) fn peek_channel_request_id(mut body: &[u8]) -> Option<u64> {
     None
 }
 
-/// Decodes a pair request. Slabs slice a `buf` that is [`Bytes`] (no copy).
-///
-/// # Errors
-/// [`WireError`] for bytes that are not one, or one with no operation.
+/// Slabs slice a `buf` that is `Bytes`. The session's fields are ignored.
 pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError> {
     use pb::channel_request::Op;
     let r = pb::ChannelRequest::decode(buf)?;
@@ -334,14 +307,10 @@ pub fn decode_channel_request(buf: impl Buf) -> Result<ChannelRequest, WireError
     };
     Ok(ChannelRequest {
         request_id: r.request_id,
-        epoch: r.epoch,
-        lease_token: r.lease_token,
-        tick: r.tick,
         op,
     })
 }
 
-/// Encodes one reply to a pair request.
 pub fn encode_channel_reply(reply: &ChannelReply) -> Vec<u8> {
     channel_reply_to_pb(reply).encode_to_vec()
 }
@@ -384,17 +353,11 @@ fn channel_reply_to_pb(reply: &ChannelReply) -> pb::ChannelReply {
         message,
         index: reply.index,
         last: reply.last,
-        tick: 0,
         body,
     }
 }
 
-/// Decodes one reply to a pair request. Slabs and frames slice a `buf` that is [`Bytes`] (no
-/// copy). A refusal's body, if any, is ignored.
-///
-/// # Errors
-/// [`WireError`] for bytes that are not one, one with no status, or a description over its
-/// limits ([`MAX_DESCRIPTION_BYTES`](super::MAX_DESCRIPTION_BYTES)).
+/// Slabs and frames slice a `buf` that is `Bytes`. A refusal's body is ignored.
 pub fn decode_channel_reply(mut buf: impl Buf + Clone) -> Result<ChannelReply, WireError> {
     let (mut reply, data) = decode_channel_reply_in_place(buf.clone())?;
     if let Ok(Some(ChannelBody::Part(part))) = &mut reply.result {
@@ -404,7 +367,7 @@ pub fn decode_channel_reply(mut buf: impl Buf + Clone) -> Result<ChannelReply, W
     Ok(reply)
 }
 
-/// The body of an answer joined from its parts: what its other fields say does not count.
+/// What its other fields say does not count.
 pub(crate) fn decode_channel_body(buf: impl Buf + Clone) -> Result<Option<ChannelBody>, WireError> {
     let checked = check_reply(buf.clone())?;
     channel_body_from_pb(pb::ChannelReply::decode(buf)?.body, checked)

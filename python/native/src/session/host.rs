@@ -12,7 +12,7 @@ use rlmesh_session::sdk::EmbeddedHost;
 use super::block_on;
 use super::errors::{address_err, session_err};
 
-/// A session host in this process, on a local TCP port.
+/// A session host in this process.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Host", frozen)]
 pub struct PyHost {
@@ -23,11 +23,9 @@ pub struct PyHost {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyHost {
-    /// Places the session `address` names (`":0"`: hosted here on an
-    /// OS-assigned port). It listens on loopback only unless `insecure`.
-    /// A session hosted here carries boards' realtime parts as
-    /// `board_data` says (`tcp`, `udp`, `udp-only`; `None`:
-    /// `RLMESH_BOARD_DATA`, else `udp`).
+    /// Host the session ``address`` names (``":0"``: a port the system picks), on loopback only
+    /// unless ``insecure``. ``board_data`` is ``tcp``, ``udp`` or ``udp-only`` (``None``:
+    /// ``RLMESH_BOARD_DATA``, else ``udp``).
     #[new]
     #[pyo3(signature = (address=":0", lease_grace_ms=250, insecure=false, board_data=None))]
     fn new(
@@ -56,30 +54,19 @@ impl PyHost {
         Ok(Self { host })
     }
 
-    /// `{ip}:{port}[/{session}]#{key}`: what participants connect to. The
-    /// key is a credential (its holder attaches as device `local`).
+    /// What participants connect to. The key in it is a credential.
     #[getter]
     fn address(&self) -> String {
         self.host.address().invite()
     }
 
-    /// Stops the host (participants see it leave).
+    /// Stop the host.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         block_on(py, async { self.host.close().await.map_err(session_err) })
     }
 
-    /// Each participant's link as the host measured it, as of its last
-    /// health interval (about a second): dicts of `participant`,
-    /// `heartbeats`, `rtt_ms`, `last_heartbeat_ms`, `data_path` (a robot's
-    /// realtime parts: `"tcp"` or `"udp"`), `chunks_accepted`,
-    /// `chunk_timing` (per commanded part: `received`, `accepted`, `lost`,
-    /// `late_ms`, `late_max_ms`, `gap_max_ms`), `datagram_board`,
-    /// `datagram_host` (each end of a robot's datagram path, or `None`),
-    /// `path_time` (a robot offered the path: `udp_s`, `tcp_s` since it
-    /// attached, and the host's `fallbacks` and `returns` between them, or
-    /// `None`) and `datagram_relay` (how long the host took to relay its
-    /// chunks, subscriber to socket: `ms`, counts in buckets `[0, 1)`,
-    /// `[1, 2)`, ... `[64, inf)` ms, and `max_ms`; or `None`).
+    /// Each participant's link over the last health interval (about a second), one dict each.
+    /// ``datagram_relay`` counts ``ms`` in the buckets ``[0, 1)``, ``[1, 2)``, ... ``[64, inf)``.
     #[gen_stub(override_return_type(type_repr = "builtins.list[builtins.dict[builtins.str, typing.Any]]", imports = ("builtins", "typing")))]
     fn health<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let rows = block_on(py, async { Ok(self.host.health().await) })?;

@@ -1,18 +1,6 @@
-//! Machine pairing: a Noise XX handshake between the laptop (initiator) and rlmeshd
-//! (responder), then commit-reveal inside it, as in Bluetooth numeric comparison:
-//!
-//! 1. rlmeshd draws `Nr` and sends `C = BLAKE2s(lp("rlmesh/v2 pair commit") ‖ h ‖ Nr)`.
-//! 2. The laptop draws `Ni` and sends it.
-//! 3. rlmeshd reveals `Nr`; the laptop checks it against `C`.
-//! 4. Both show `SAS = u64_le(BLAKE2s(lp("rlmesh/v2 pair sas") ‖ h ‖ Ni ‖ Nr)[..8]) mod 10^6`.
-//!
-//! XX is `Noise_XX_25519_ChaChaPoly_BLAKE2s` with prologue `lp("rlmesh/v2 pair") ‖ exchange`
-//! and empty payloads, so `h` (the handshake hash after XX) binds the exchange id. After XX every
-//! message is a `Sealed` (kinds 16–19) under the XX raw split: key 1 laptop → rlmeshd, key 2
-//! rlmeshd → laptop.
-//!
-//! A message that fails its Noise check leaves a side's pending state as it was, so a forged
-//! `xx2` or `xx3` can be followed by the real one.
+//! Noise XX, then commit-reveal as in Bluetooth numeric comparison: rlmeshd commits to `Nr` before
+//! it sees `Ni`, and the laptop draws `Ni` only after it has the commitment. After XX every message
+//! is a `Sealed` under the raw split.
 
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
@@ -24,30 +12,26 @@ use super::sealed::{KindSet, SealReceiver, SealSender, Security};
 use super::{Rng, RngError, StaticKeypair};
 use crate::prelude::*;
 
-/// The Noise protocol name.
 pub const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
-/// The label the prologue starts with.
 pub const PROLOGUE_LABEL: &[u8] = b"rlmesh/v2 pair";
-/// The commitment's label.
 pub const COMMIT_LABEL: &[u8] = b"rlmesh/v2 pair commit";
-/// The SAS's label.
 pub const SAS_LABEL: &[u8] = b"rlmesh/v2 pair sas";
-/// The key id of laptop → rlmeshd messages.
+/// Laptop → rlmeshd.
 pub const LAPTOP_KEY_ID: u32 = 1;
-/// The key id of rlmeshd → laptop messages.
+/// rlmeshd → laptop.
 pub const DAEMON_KEY_ID: u32 = 2;
-/// The kinds the laptop sends: `PairNonce` (17) and `PairWait` (19).
+/// `PairNonce` and `PairWait`.
 pub const LAPTOP_KINDS: KindSet = KindSet::of_const(&[17, 19]);
-/// The kinds rlmeshd sends: `PairCommit` (16), `PairReveal` (18) and `PairResult` (19).
+/// `PairCommit`, `PairReveal` and `PairResult`.
 pub const DAEMON_KINDS: KindSet = KindSet::of_const(&[16, 18, 19]);
-/// Length of XX msg 1 (`e`).
+/// `e`.
 pub const XX1_LEN: usize = 32;
-/// Length of XX msg 2 (`e, ee, s, es` and an empty payload's tag).
+/// `e, ee, s, es` and an empty payload's tag.
 pub const XX2_LEN: usize = 32 + 48 + 16;
-/// Length of XX msg 3 (`s, se` and an empty payload's tag).
+/// `s, se` and an empty payload's tag.
 pub const XX3_LEN: usize = 48 + 16;
 
-/// The XX prologue: `lp("rlmesh/v2 pair") ‖ exchange`.
+/// `lp("rlmesh/v2 pair") ‖ exchange`.
 pub fn prologue(exchange: &[u8; 16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2 + PROLOGUE_LABEL.len() + exchange.len());
     push_lp(&mut out, PROLOGUE_LABEL).unwrap_or_else(|_| unreachable!("a short label"));
@@ -55,32 +39,25 @@ pub fn prologue(exchange: &[u8; 16]) -> Vec<u8> {
     out
 }
 
-/// Why pairing failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PairingError {
-    /// The XX handshake failed.
     #[error(transparent)]
     Handshake(#[from] HandshakeError),
-    /// The revealed `Nr` doesn't match the commitment `C`.
     #[error("the revealed nonce doesn't match the commitment")]
     RevealMismatch,
-    /// A second `PairNonce` with a different `Ni` for the same commitment: the exchange aborts.
+    /// A second `PairNonce` with a different `Ni` for the same commitment.
     #[error("a different nonce for the same commitment")]
     NonceChanged,
-    /// The exchange was aborted earlier (after [`NonceChanged`](Self::NonceChanged)).
     #[error("the exchange was aborted")]
     Aborted,
-    /// The caller's RNG failed.
     #[error(transparent)]
     Rng(#[from] RngError),
 }
 
-/// A six-digit short authentication string, `000000`–`999999`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Sas(u32);
 
 impl Sas {
-    /// The code as a number below 10^6.
     pub fn value(self) -> u32 {
         self.0
     }
@@ -107,14 +84,10 @@ pub fn sas(h: &[u8; 32], ni: &[u8; 32], nr: &[u8; 32]) -> Sas {
     Sas((u64::from_le_bytes(first) % 1_000_000) as u32)
 }
 
-/// One side of a completed XX handshake: `h`, the other side's static key and the sealed
-/// channel in both directions (each side's own pairing kinds only, always encrypted).
 pub struct PairLink {
     handshake_hash: [u8; 32],
     remote_static: [u8; 32],
-    /// This side's sender.
     pub sender: SealSender,
-    /// This side's receiver.
     pub receiver: SealReceiver,
 }
 
@@ -151,13 +124,10 @@ impl PairLink {
         })
     }
 
-    /// The handshake hash `h`.
     pub fn handshake_hash(&self) -> &[u8; 32] {
         &self.handshake_hash
     }
 
-    /// The other side's static X25519 key (the host's, at the laptop; the laptop's, at
-    /// rlmeshd).
     pub fn remote_static(&self) -> &[u8; 32] {
         &self.remote_static
     }
@@ -195,7 +165,6 @@ impl Inputs {
     }
 }
 
-/// The laptop, after sending XX msg 1.
 pub struct PairInitiator {
     inputs: Box<Inputs>,
 }
@@ -207,11 +176,7 @@ impl core::fmt::Debug for PairInitiator {
 }
 
 impl PairInitiator {
-    /// Start the exchange `exchange` (16 random bytes the laptop drew): the state and XX msg 1
-    /// (`xx1`).
-    ///
-    /// # Errors
-    /// [`HandshakeError`].
+    /// `exchange` is 16 random bytes the laptop drew.
     pub fn start(
         rng: &mut dyn Rng,
         local: &StaticKeypair,
@@ -222,11 +187,7 @@ impl PairInitiator {
         Ok((Self { inputs }, xx1))
     }
 
-    /// Read XX msg 2 (`xx2`): the link and XX msg 3 (`xx3`) to send.
-    ///
-    /// # Errors
-    /// The unchanged state and the [`HandshakeError`]: a forged `xx2` can be
-    /// followed by the real one.
+    /// Returns the state on error: the real `xx2` can follow a forged one.
     pub fn finish(self, xx2: &[u8]) -> Result<(PairLink, Vec<u8>), (Self, HandshakeError)> {
         match self.try_finish(xx2) {
             Ok(done) => Ok(done),
@@ -243,7 +204,6 @@ impl PairInitiator {
     }
 }
 
-/// rlmeshd, after replying with XX msg 2.
 pub struct PairResponder {
     inputs: Box<Inputs>,
     xx1: Vec<u8>,
@@ -256,10 +216,6 @@ impl core::fmt::Debug for PairResponder {
 }
 
 impl PairResponder {
-    /// Read XX msg 1 (`xx1`) of the exchange `exchange`: the state and XX msg 2 (`xx2`).
-    ///
-    /// # Errors
-    /// [`HandshakeError`].
     pub fn start(
         rng: &mut dyn Rng,
         local: &StaticKeypair,
@@ -276,11 +232,7 @@ impl PairResponder {
         Ok((me, xx2))
     }
 
-    /// Read XX msg 3 (`xx3`): the link.
-    ///
-    /// # Errors
-    /// The unchanged state and the [`HandshakeError`]: a packet that fails
-    /// its Noise check leaves the pending exchange untouched.
+    /// Returns the state on error: the real `xx3` can follow a forged one.
     pub fn finish(self, xx3: &[u8]) -> Result<PairLink, (Self, HandshakeError)> {
         match self.try_finish(xx3) {
             Ok(link) => Ok(link),
@@ -297,7 +249,6 @@ impl PairResponder {
     }
 }
 
-/// rlmeshd's commit-reveal: it commits to `Nr` before it sees `Ni`.
 pub struct DaemonCommit {
     h: [u8; 32],
     nr: [u8; 32],
@@ -322,10 +273,6 @@ impl Drop for DaemonCommit {
 }
 
 impl DaemonCommit {
-    /// Draw `Nr` for the link's `h`.
-    ///
-    /// # Errors
-    /// [`RngError`].
     pub fn new(rng: &mut dyn Rng, h: &[u8; 32]) -> Result<Self, RngError> {
         let mut nr = [0u8; 32];
         rng.fill_bytes(&mut nr)?;
@@ -339,10 +286,6 @@ impl DaemonCommit {
         })
     }
 
-    /// `C`, for `PairCommit`.
-    ///
-    /// # Errors
-    /// [`PairingError::Aborted`] once aborted.
     pub fn commitment(&self) -> Result<&[u8; 32], PairingError> {
         if self.aborted {
             return Err(PairingError::Aborted);
@@ -350,11 +293,7 @@ impl DaemonCommit {
         Ok(&self.c)
     }
 
-    /// Take the laptop's `Ni` (`PairNonce`): `Nr` to reveal (`PairReveal`) and the SAS.
-    ///
-    /// # Errors
-    /// [`PairingError::NonceChanged`] for a different `Ni`, which aborts the
-    /// exchange; [`PairingError::Aborted`] on every call after that.
+    /// A different `Ni` aborts the exchange for good.
     pub fn reveal(&mut self, ni: &[u8; 32]) -> Result<([u8; 32], Sas), PairingError> {
         if self.aborted {
             return Err(PairingError::Aborted);
@@ -372,7 +311,6 @@ impl DaemonCommit {
     }
 }
 
-/// The laptop's commit-reveal: it draws `Ni` only after it has `C`.
 #[derive(Debug)]
 pub struct LaptopCommit {
     h: [u8; 32],
@@ -381,25 +319,17 @@ pub struct LaptopCommit {
 }
 
 impl LaptopCommit {
-    /// Take rlmeshd's `C` and draw `Ni`.
-    ///
-    /// # Errors
-    /// [`RngError`].
     pub fn new(rng: &mut dyn Rng, h: &[u8; 32], c: &[u8; 32]) -> Result<Self, RngError> {
         let mut ni = [0u8; 32];
         rng.fill_bytes(&mut ni)?;
         Ok(Self { h: *h, c: *c, ni })
     }
 
-    /// `Ni`, for `PairNonce`.
     pub fn nonce(&self) -> &[u8; 32] {
         &self.ni
     }
 
-    /// Check the revealed `Nr` against `C` (in constant time): the SAS to show.
-    ///
-    /// # Errors
-    /// [`PairingError::RevealMismatch`].
+    /// In constant time.
     pub fn check_reveal(&self, nr: &[u8; 32]) -> Result<Sas, PairingError> {
         if !bool::from(commitment(&self.h, nr).ct_eq(&self.c)) {
             return Err(PairingError::RevealMismatch);

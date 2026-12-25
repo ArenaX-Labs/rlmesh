@@ -1,9 +1,8 @@
 use super::*;
-use crate::binding::model::{RunLocalOptions, run_model_local};
-use crate::binding::spaces;
 use crate::spaces::Space;
-use crate::{Env, EnvServer, EnvServerOptions, ErrorClass, InfoDict, Kwargs, Result, Value};
-use async_trait::async_trait;
+use crate::{
+    Env, EnvServer, EnvServerOptions, ErrorClass, InfoDict, Kwargs, Result, RunOptions, Value,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -76,11 +75,11 @@ fn a_context_policy_counts_per_episode_and_hears_each_episode_end() {
         ModelOptions::default(),
     )
     .unwrap();
-    run_model_local(
-        &model,
-        RunLocalOptions::parse(&address).unwrap().for_episodes(2),
-    )
-    .unwrap();
+    let two = RunOptions {
+        episodes: Some(2),
+        ..Default::default()
+    };
+    model.run(address.as_str(), two).unwrap();
     {
         let log = log.lock().unwrap();
         assert_eq!(log.indices.len(), 6, "three predicts per episode");
@@ -98,7 +97,9 @@ fn a_context_policy_counts_per_episode_and_hears_each_episode_end() {
     model.close().unwrap();
     model.close().unwrap();
     assert_eq!(log.lock().unwrap().closes, 1, "close fires once");
-    let error = run_model_local(&model, RunLocalOptions::parse(&address).unwrap()).unwrap_err();
+    let error = model
+        .run(address.as_str(), RunOptions::default())
+        .unwrap_err();
     assert_eq!(error.class(), ErrorClass::RuntimeError, "{error}");
     drop(server);
 }
@@ -131,7 +132,7 @@ fn predict_derives_from_predict_batch_as_a_batch_of_one() {
         ModelOptions::default(),
     )
     .unwrap();
-    run_model_local(&model, RunLocalOptions::parse(&address).unwrap()).unwrap();
+    model.run(address.as_str(), RunOptions::default()).unwrap();
     assert_eq!(log.lock().unwrap().batch_sizes, vec![1, 1, 1]);
     drop(server);
 }
@@ -140,7 +141,7 @@ fn predict_derives_from_predict_batch_as_a_batch_of_one() {
 fn a_closure_is_a_policy_and_with_context_reads_the_context() {
     let (server, address) = served_env();
     let greedy = Model::new(|_obs: Value| Ok(Value::Int(0)), ModelOptions::default()).unwrap();
-    run_model_local(&greedy, RunLocalOptions::parse(&address).unwrap()).unwrap();
+    greedy.run(address.as_str(), RunOptions::default()).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let model = Model::new(
@@ -151,7 +152,7 @@ fn a_closure_is_a_policy_and_with_context_reads_the_context() {
         ModelOptions::default(),
     )
     .unwrap();
-    run_model_local(&model, RunLocalOptions::parse(&address).unwrap()).unwrap();
+    model.run(address.as_str(), RunOptions::default()).unwrap();
     assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2]);
     drop(server);
 }
@@ -180,7 +181,7 @@ fn options_hooks_replace_the_policy_hooks() {
         },
     )
     .unwrap();
-    run_model_local(&model, RunLocalOptions::parse(&address).unwrap()).unwrap();
+    model.run(address.as_str(), RunOptions::default()).unwrap();
     drop(model);
     let log = log.lock().unwrap();
     assert!(
@@ -355,7 +356,9 @@ fn the_default_load_accepts_only_an_empty_config() {
 fn an_unwritten_listed_corner_fails_with_the_runtime_error_class() {
     let (server, address) = served_env();
     let model = Model::new(NoLoad, ModelOptions::default()).unwrap();
-    let error = run_model_local(&model, RunLocalOptions::parse(&address).unwrap()).unwrap_err();
+    let error = model
+        .run(address.as_str(), RunOptions::default())
+        .unwrap_err();
     assert_eq!(error.class(), ErrorClass::RuntimeError, "{error}");
     assert!(error.to_string().contains("Corners::PREDICT"), "{error}");
     drop(server);
@@ -380,7 +383,7 @@ fn a_corner_that_re_enters_its_own_model_fails_instead_of_deadlocking() {
     )
     .unwrap();
     *slot.lock().unwrap() = Some(model.clone());
-    run_model_local(&model, RunLocalOptions::parse(&address).unwrap()).unwrap();
+    model.run(address.as_str(), RunOptions::default()).unwrap();
     assert_eq!(*seen.lock().unwrap(), Some(ErrorClass::RuntimeError));
     slot.lock().unwrap().take();
     drop(server);
@@ -442,6 +445,13 @@ fn served_gripper() -> (EnvServer, String) {
     (server, address)
 }
 
+fn replan_every_two() -> RunOptions<'static> {
+    RunOptions {
+        clock: Some(crate::Clock::stepped().replan_every(2).into()),
+        ..Default::default()
+    }
+}
+
 struct Planner {
     chunks: Arc<AtomicUsize>,
 }
@@ -487,9 +497,7 @@ fn a_spec_model_resolves_its_adapter_and_replays_its_chunks() {
     .unwrap();
     assert!(matches!(model.spec(), Some(SpecArg::ModelSpec(_))));
     assert_eq!(model.native_chunk(), Some(2));
-    let mut options = RunLocalOptions::parse(&address).unwrap();
-    options = options.clock(crate::Clock::stepped().replan_every(2));
-    run_model_local(&model, options).unwrap();
+    model.run(address.as_str(), replan_every_two()).unwrap();
     assert_eq!(chunks.load(Ordering::SeqCst), 2);
 
     let plain = Model::new(
@@ -497,7 +505,9 @@ fn a_spec_model_resolves_its_adapter_and_replays_its_chunks() {
         ModelOptions::default(),
     )
     .unwrap();
-    let error = run_model_local(&plain, RunLocalOptions::parse(&address).unwrap()).unwrap_err();
+    let error = plain
+        .run(address.as_str(), RunOptions::default())
+        .unwrap_err();
     assert!(
         error.class().is_subclass_of(ErrorClass::ValueError),
         "{error}"
@@ -514,7 +524,7 @@ fn a_spec_model_resolves_its_adapter_and_replays_its_chunks() {
         },
     )
     .unwrap();
-    run_model_local(&raw, RunLocalOptions::parse(&address).unwrap()).unwrap();
+    raw.run(address.as_str(), RunOptions::default()).unwrap();
     drop(server);
 }
 
@@ -546,13 +556,7 @@ impl Policy for Liar {
 fn a_chunk_of_the_wrong_length_is_a_value_error() {
     let (server, address) = served_gripper();
     let model = Model::new(Liar, ModelOptions::default()).unwrap();
-    let error = run_model_local(
-        &model,
-        RunLocalOptions::parse(&address)
-            .unwrap()
-            .clock(crate::Clock::stepped().replan_every(2)),
-    )
-    .unwrap_err();
+    let error = model.run(address.as_str(), replan_every_two()).unwrap_err();
     assert!(error.to_string().contains("native_chunk=2"), "{error}");
     drop(server);
 }
@@ -733,7 +737,7 @@ fn serve_refuses_a_v1_address() {
         .serve("tcp://127.0.0.1:0", ModelServeOptions::default())
         .unwrap_err();
     assert_eq!(error.class(), ErrorClass::ValueError);
-    assert!(error.to_string().contains("v1 model endpoint"), "{error}");
+    assert!(error.to_string().contains("host:port/policy"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -952,7 +956,7 @@ fn an_adapterless_policy_reads_its_envs_spaces_from_the_context() {
         ModelOptions::default(),
     )
     .unwrap();
-    run_model_local(&model, RunLocalOptions::parse(&address).unwrap()).unwrap();
+    model.run(address.as_str(), RunOptions::default()).unwrap();
     let spaces = spaces.lock().unwrap();
     assert_eq!(spaces.len(), 3);
     for (observation, action) in spaces.iter() {
@@ -962,104 +966,8 @@ fn an_adapterless_policy_reads_its_envs_spaces_from_the_context() {
     drop(server);
 }
 
-struct SmokeModel {
-    predicts: Arc<AtomicUsize>,
-    closes: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl ModelHandler for SmokeModel {
-    async fn predict(&mut self, observation: ModelObservation) -> Result<Vec<spaces::SpaceValue>> {
-        self.predicts.fetch_add(1, Ordering::SeqCst);
-        Ok((0..observation.num_envs)
-            .map(|_| {
-                spaces::SpaceValue::Box(
-                    spaces::Tensor::from_vec(vec![0u8], vec![1], spaces::DType::Uint8).unwrap(),
-                )
-            })
-            .collect())
-    }
-
-    async fn on_close(&mut self) -> Result<()> {
-        self.closes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
 #[test]
-fn episode_budget_resolves_like_python() {
-    let base = RunLocalOptions::parse(":0/env").unwrap();
-    assert_eq!(base.episode_budget().unwrap(), 1);
-    let seeded = base.clone().episode_seeds(vec![3, 4, 5]);
-    assert_eq!(seeded.episode_budget().unwrap(), 3);
-    assert_eq!(base.clone().for_episodes(7).episode_budget().unwrap(), 7);
-    assert_eq!(base.clone().for_episodes(0).episode_budget().unwrap(), 0);
-    assert_eq!(seeded.clone().for_episodes(3).episode_budget().unwrap(), 3);
-    let error = seeded.for_episodes(2).episode_budget().unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not match len(episode_seeds)=3"),
-        "{error}"
-    );
-}
-
-#[tokio::test]
-async fn run_local_zero_episodes_runs_nothing() {
-    let unreachable = ":1/env";
-    let predicts = Arc::new(AtomicUsize::new(0));
-    let report = ModelWorker::new(SmokeModel {
-        predicts: Arc::clone(&predicts),
-        closes: Arc::new(AtomicUsize::new(0)),
-    })
-    .run_local_async(RunLocalOptions::parse(unreachable).unwrap().for_episodes(0))
-    .await
-    .unwrap();
-    assert_eq!(report.total_episodes, 0);
-    assert!(report.episodes.is_empty());
-    assert_eq!(predicts.load(Ordering::SeqCst), 0);
-
-    let error = ModelWorker::new(SmokeModel {
-        predicts: Arc::clone(&predicts),
-        closes: Arc::new(AtomicUsize::new(0)),
-    })
-    .run_local_async(
-        RunLocalOptions::parse(unreachable)
-            .unwrap()
-            .for_episodes(2)
-            .episode_seeds(vec![1]),
-    )
-    .await
-    .unwrap_err();
-    assert!(error.to_string().contains("does not match"), "{error}");
-}
-
-#[test]
-fn run_local_options_cover_all_axes() {
-    let run = RunLocalOptions::parse(":0/env")
-        .unwrap()
-        .for_episodes(5)
-        .base_seed(123)
-        .clock(crate::Clock::stepped().replan_every(8).latency(2));
-    assert_eq!(run.max_episodes, Some(5));
-    assert_eq!(run.base_seed, Some(123));
-    assert_eq!(
-        run.clock,
-        crate::Clock::stepped().replan_every(8).latency(2).into()
-    );
-    assert_eq!(
-        run.env_address,
-        crate::ext::ConnectAddress::parse(":0/env").unwrap()
-    );
-
-    let default_run = RunLocalOptions::new(crate::ext::ConnectAddress::parse(":0/env").unwrap());
-    assert_eq!(default_run.max_episodes, None);
-    assert_eq!(default_run.base_seed, None);
-    assert_eq!(default_run.clock, crate::Clock::default());
-}
-
-#[test]
-fn run_local_warns_for_a_time_and_reports_the_cadence_an_unchunked_model_ran() {
+fn a_run_warns_for_a_time_and_reports_the_cadence_an_unchunked_model_ran() {
     let _lock = crate::warnings::tests::HANDLER_LOCK.lock().unwrap();
     let (server, address) = served_env();
     let model = Model::new(
@@ -1073,14 +981,16 @@ fn run_local_warns_for_a_time_and_reports_the_cadence_an_unchunked_model_ran() {
         sink.lock().unwrap().push(warning.message.clone());
         Ok(())
     })));
-    let mut options = RunLocalOptions::parse(&address).unwrap();
-    options.clock = crate::Clock::stepped()
+    let clock = crate::Clock::stepped()
         .replan_every(Duration::from_millis(200))
-        .tick_hz(10.0)
-        .into();
-    let report = run_model_local(&model, options);
+        .tick_hz(10.0);
+    let options = RunOptions {
+        clock: Some(clock.into()),
+        ..Default::default()
+    };
+    let result = model.run(address.as_str(), options);
     crate::set_warning_handler(None);
-    let clock = report.unwrap().clock.expect("a run reports its clock");
+    let clock = result.unwrap().clock.expect("a run reports its clock");
     assert_eq!(
         *seen.lock().unwrap(),
         [

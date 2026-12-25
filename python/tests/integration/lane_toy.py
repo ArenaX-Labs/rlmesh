@@ -1,12 +1,9 @@
-"""An environment whose step holds the interpreter lock, served by the lane tests."""
-
 from __future__ import annotations
 
 import os
 import select
 import signal
 import time
-from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -81,8 +78,6 @@ class Factory(rlmesh.EnvFactory):
 
 
 class Filmed(Busy):
-    """Its frame is its seed, its step and its last action."""
-
     def __init__(self) -> None:
         super().__init__(0)
         self.shown = (0, 0, 0)
@@ -108,28 +103,31 @@ class FilmedFactory(rlmesh.EnvFactory):
 
 
 class DiesBeforeServing(Factory):
-    """A lane's process is killed while the server lists the variants, before it listens.
-
-    Every lane writes its pid to a FIFO and holds it open, so its end is the end of all lanes.
-    """
-
+    # Every lane holds the FIFO open, so its end is the end of all lanes.
     def make(self, work: int = 0, fail: bool = False) -> Busy:
         self.alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDWR)
         os.write(self.alive, f"{os.getpid()}\n".encode())
         return super().make(work, fail)
 
-    @classmethod
-    def enumerate_variants(cls) -> Iterator[rlmesh.Variant]:
-        alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDONLY)
-        os.kill(int(os.read(alive, 4096).split()[0]), signal.SIGKILL)
-        ended, _, _ = select.select([alive], [], [], 20)
-        if not ended or os.read(alive, 1):
-            raise AssertionError("a lane outlived the one that died")
-        yield rlmesh.Variant("only", {}, name="only")
+    def prepare(self) -> None:
+        if "LANE_TOY_SERVER" in os.environ:  # A lane, started by the server's process.
+            return
+        os.environ["LANE_TOY_SERVER"] = "1"
+        serve = rlmesh.EnvServer.serve
+
+        def serve_once_a_lane_died(server: rlmesh.EnvServer) -> None:
+            alive = os.open(os.environ["LANE_TOY_ALIVE"], os.O_RDONLY)
+            os.kill(int(os.read(alive, 4096).split()[0]), signal.SIGKILL)
+            ended, _, _ = select.select([alive], [], [], 20)
+            if not ended or os.read(alive, 1):
+                raise AssertionError("a lane outlived the one that died")
+            serve(server)
+
+        rlmesh.EnvServer.serve = serve_once_a_lane_died
 
 
 class DeclaresProvisionalName(Factory):
-    workflow_edition = "2026.10"
+    edition = "2026.10"
 
 
 instance = Factory()

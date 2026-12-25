@@ -4,7 +4,7 @@ RLMesh is a rollout runtime that runs any model against any environment, across 
 
 RLMesh is built for physical AI first and works with any Gymnasium environment. A remote environment is a `gymnasium.Env`, so Gymnasium wrappers and Stable-Baselines3 work on it.
 
-> **0.2 is a pre-release.** Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a8`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
+> **0.2 is a pre-release.** Install it with `pip install --pre rlmesh`, or pin `rlmesh==0.2.0a9`. A plain `pip install rlmesh` gives 0.1, which cannot talk to 0.2. To move a 0.1 project, see [Upgrading from 0.1](https://rlmesh.dev/docs/start/upgrading/).
 
 ## Quickstart
 

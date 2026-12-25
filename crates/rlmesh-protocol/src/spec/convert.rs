@@ -1,6 +1,3 @@
-//! The element conversions v1 adapters, v2 bindings and the edge share
-//! (rotations and images have their own modules).
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -12,16 +9,12 @@ fn pick(values: &[f64], i: usize, default: f64) -> f64 {
     }
 }
 
-/// The declared affine on element `i`: `x * scale + offset`, inputs and
-/// actions alike. `scale` and `offset` are each empty (1 and 0), one value,
-/// or one per element.
+/// `scale` and `offset` are each empty (1 and 0), one value, or one per element.
 pub fn affine(x: f64, i: usize, scale: &[f64], offset: &[f64]) -> f64 {
     x * pick(scale, i, 1.0) + pick(offset, i, 0.0)
 }
 
-/// A binary command snapped to an end of its `[low, high]` range: `high`
-/// from the midpoint up, `low` below it (v1 grippers: ±1 at 0; a v2 binary
-/// command: 0/1 at 0.5).
+/// The midpoint snaps high.
 pub fn binary(value: f64, low: f64, high: f64) -> f64 {
     if value >= (low + high) / 2.0 {
         high

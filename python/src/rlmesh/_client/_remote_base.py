@@ -1,18 +1,20 @@
-"""Shared remote-client base for single- and vector-environment clients."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, ClassVar, Generic, Literal, TypeVar, cast
+from types import MappingProxyType, TracebackType
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar, cast
 
-from .._upgrade import refuse_v1_address
+from .._load_native import load_native
 from .._value_conversion import ValueBridge
-from ..spaces import Space, space_from_spec
+from ..spaces import Space, space_from_spec, to_gymnasium_space
 from ..specs import EnvContract, SpaceSpec
 from ..types import Metadata
 from . import _gym
-from ._endpoint import normalize_connect_address, redact_address
-from ._metadata import EMPTY_METADATA
+from ._endpoint import check_address, normalize_connect_address, redact_address
+from ._gym import Convert
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 _GYM_SPEC_KEY = "rlmesh.gym.spec"
 _UNASSIGNED: Any = object()
@@ -22,19 +24,13 @@ ActionT = TypeVar("ActionT")
 
 
 class RemoteClientBase(Generic[ValueT, ActionT]):
-    """Connection, handshake, and lifecycle shared by remote env clients.
-
-    Backend modules such as ``rlmesh.numpy`` and ``rlmesh.torch`` configure the
-    value bridge on the concrete subclass. User code should instantiate those
-    concrete backends, never this base.
-    """
-
     _bridge: ClassVar[ValueBridge]
-    #: Whether this client is a Gymnasium env.
     _gym: ClassVar[bool] = False
+    _native_client: ClassVar[str]
     _address: str
     _client: Any
     _assigned_spec: Any = _UNASSIGNED
+    _gym_codecs: tuple[Convert | None, Convert] | None = None
 
     def __init__(
         self,
@@ -60,24 +56,16 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         normalized_address = normalize_connect_address(
             address,
         )
-        refuse_v1_address(type(self).__name__, normalized_address)
-        self._client = self._make_client(
+        check_address(type(self).__name__, normalized_address)
+        self._client = load_native(self._native_client)(
             normalized_address,
-            connect_timeout_seconds,
-            request_timeout_seconds,
+            connect_timeout_seconds=connect_timeout_seconds,
+            request_timeout_seconds=request_timeout_seconds,
+            **({"runtime_info": False} if self._gym_active else {}),
         )
         self._address = self._client.address()
         self._env_contract: EnvContract = self._client.handshake()
         self._env_id: str = self._client.env_id()
-        self._drives_view: bool = self._client.drives_view()
-
-    def _make_client(
-        self,
-        address: str,
-        connect_timeout_seconds: float | None,
-        request_timeout_seconds: float | None,
-    ) -> Any:
-        raise NotImplementedError
 
     def _adapt_metadata(self, metadata: Mapping[str, object]) -> Metadata:
         return metadata
@@ -88,46 +76,39 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         return self._address
 
     def __repr__(self) -> str:
-        # The address may carry the session's key; the repr omits it.
         address = getattr(self, "_address", None)
         shown = "<unconnected>" if address is None else redact_address(address)
         return f"{type(self).__name__}(address={shown!r})"
 
     @property
     def env_id(self) -> str:
-        """This connection's container id (UUIDv7).
-
-        A stable correlation identity, distinct from the human env name
-        (`env_contract.id`).
-        """
+        """The id of this connection (UUIDv7), not the env's name (``env_contract.id``)."""
         return self._env_id
 
     @property
     def env_contract(self) -> EnvContract:
-        """Environment contract returned by the endpoint handshake."""
+        """What the env declared when this client connected."""
         return self._env_contract
 
     @property
     def render_mode(self) -> str | None:
-        """Configured render mode reported by the endpoint."""
+        """The env's render mode."""
         return self._env_contract.render_mode
 
     @property
     def metadata(self) -> Metadata:
-        """Endpoint metadata reported by the environment contract."""
+        """The env's metadata."""
         metadata = self._env_contract.metadata
         if metadata is None:
-            return self._adapt_metadata(EMPTY_METADATA)
+            return self._adapt_metadata(MappingProxyType({}))
         metadata = {k: v for k, v in metadata.items() if k != _GYM_SPEC_KEY}
         return self._adapt_metadata(cast("Mapping[str, object]", metadata))
 
     @property
     def spec(self) -> Any:
-        """The served Gymnasium env's ``EnvSpec``, or the one assigned to this client.
+        """The served Gymnasium env's ``EnvSpec``, or the one ``gymnasium.make`` gave this client.
 
-        ``gymnasium.make`` assigns the spec it was called with, so an env id
-        registered with a remote env as its entry point reports that id.
-        ``None`` when the env has no spec or Gymnasium is not installed.
+        ``None`` without either, or without Gymnasium.
         """
         if self._assigned_spec is not _UNASSIGNED:
             return self._assigned_spec
@@ -146,25 +127,20 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
 
     @property
     def observation_space_spec(self) -> SpaceSpec:
-        """Native observation space spec reported by the endpoint."""
-        return self._space_spec("observation")
+        """The native spec of the observation space."""
+        return self._env_contract.observation_space
 
     @property
     def action_space_spec(self) -> SpaceSpec:
-        """Native action space spec reported by the endpoint."""
-        return self._space_spec("action")
+        """The native spec of the action space."""
+        return self._env_contract.action_space
 
     def render(self, *, env_index: int = 0) -> ValueT | None:
-        """Render a frame from the remote environment.
+        """A frame of the env, or ``None`` when it has none.
 
         Args:
-            env_index: Environment index to render. Single environments use ``0``.
-                A vector environment that renders one frame for all its
-                sub-environments gives it for ``0`` and raises ``ValueError``
-                for any other.
-
-        Returns:
-            A decoded render frame, or ``None`` when the environment has no frame.
+            env_index: The lane of a vector env. One that renders all lanes in one frame gives it for
+                ``0`` and raises ``ValueError`` for any other.
         """
         return cast(
             "ValueT | None",
@@ -172,15 +148,8 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
         )
 
     def close(self) -> None:
-        """Detach this client from the remote endpoint."""
+        """Let go of the env."""
         self._client.close()
-
-    def _space_spec(self, kind: Literal["observation", "action"]) -> SpaceSpec:
-        return (
-            self._env_contract.observation_space
-            if kind == "observation"
-            else self._env_contract.action_space
-        )
 
     @property
     def _gym_active(self) -> bool:
@@ -190,14 +159,34 @@ class RemoteClientBase(Generic[ValueT, ActionT]):
     def _gym_values(self) -> bool:
         return self._gym_active and getattr(self._bridge, "name", None) == "numpy"
 
-    def _load_observation_space(self) -> Space[ValueT]:
-        spec = self._space_spec("observation")
+    def _load_space(self, spec: SpaceSpec) -> Space[Any]:
         if self._gym_active:
-            return cast("Space[ValueT]", _gym.gym_space(spec))
-        return cast("Space[ValueT]", space_from_spec(spec, bridge=self._bridge))
+            return cast("Space[Any]", to_gymnasium_space(spec))
+        return cast("Space[Any]", space_from_spec(spec, bridge=self._bridge))
 
-    def _load_action_space(self) -> Space[ActionT]:
-        spec = self._space_spec("action")
-        if self._gym_active:
-            return cast("Space[ActionT]", _gym.gym_space(spec))
-        return cast("Space[ActionT]", space_from_spec(spec, bridge=self._bridge))
+    def _codecs(self) -> tuple[Convert | None, Convert]:
+        if self._gym_codecs is None:
+            self._gym_codecs = self._make_codecs()
+        return self._gym_codecs
+
+    def _make_codecs(self) -> tuple[Convert | None, Convert]:
+        raise NotImplementedError
+
+    def _decode_observation(self, wire: object) -> ValueT:
+        obs = self._bridge.decode(cast("Any", wire))
+        if self._gym_values:
+            convert = self._codecs()[0]
+            if convert is not None:
+                obs = convert(obs)
+        return cast("ValueT", obs)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        self.close()

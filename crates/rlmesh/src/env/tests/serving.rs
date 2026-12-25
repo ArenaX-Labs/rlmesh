@@ -359,7 +359,7 @@ fn v1_bind_addresses_are_refused() {
         )
         .unwrap_err();
         assert!(
-            err.to_string().contains(crate::address::V1_REFUSAL),
+            err.to_string().contains("as addresses of RLMesh 0.1 had"),
             "{err}"
         );
     }
@@ -531,16 +531,15 @@ fn autoreset_mode_follows_env_27() {
     }
 }
 
-/// Two floats where its space declares three, alone or once per sub-environment.
 struct Misfit(u64);
 
-fn floats(shape: &[i64]) -> Value {
+pub(super) fn floats(shape: &[i64]) -> Value {
     let bytes = vec![0; 4 * shape.iter().product::<i64>() as usize];
     let shape: Vec<usize> = shape.iter().map(|&dim| dim as usize).collect();
     Value::Tensor(Tensor::from_vec(bytes, &shape, DType::Float32).unwrap())
 }
 
-fn three_floats() -> Space {
+pub(super) fn three_floats() -> Space {
     crate::spaces::Box::new(-1.0, 1.0, [3], BoxOptions::default())
         .unwrap()
         .into()
@@ -627,7 +626,6 @@ fn an_observation_that_does_not_fit_is_a_value_error_naming_the_env_and_its_spac
     server.shutdown().unwrap();
 }
 
-/// Renders what it is given; its observations are [`Pair`]'s.
 struct Renders(Pair, Option<Value>);
 
 impl VectorEnv for Renders {
@@ -660,7 +658,6 @@ impl VectorEnv for Renders {
 
 type Shown = Option<(Vec<usize>, u8)>;
 
-/// Each lane's frame of a vector env of `lanes` that renders `frames`: its shape and first byte.
 fn rendered(lanes: u64, frames: Option<Value>) -> Vec<Result<Shown>> {
     let pair = Pair {
         num_envs: lanes,
@@ -774,7 +771,6 @@ fn one_frame_of_a_whole_vector_env_is_lane_0s_and_no_image_is_an_error() {
     }
 }
 
-/// Its `close` returns only once every other copy is closing too.
 struct ClosesTogether(Counter, Arc<std::sync::Barrier>);
 
 impl Env for ClosesTogether {

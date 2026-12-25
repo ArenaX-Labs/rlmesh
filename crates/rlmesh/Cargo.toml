@@ -67,6 +67,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 re_mp4 = { workspace = true }
+rlmesh-session = { workspace = true, features = ["test-clock"] }
 tokio = { workspace = true, features = ["macros", "test-util"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
@@ -84,6 +85,3 @@ workspace = true
 [[example]]
 name = "conformance_program"
 path = "conformance/program.rs"
-
-[[example]]
-name = "lockstep_bench"

@@ -1,45 +1,25 @@
-//! One stream's receive rules, sans-IO: which samples a subscriber accepts
-//! (epoch, seq order, gaps as losses), whether a sample fits its declared
-//! stream, and when a value is stale against the stream's `max_age`.
-
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use core::time::Duration;
 
 use crate::wire::{Epoch, Sample, StreamSpec};
 
-/// Loss and freshness counters for one subscription.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SampleStats {
-    /// Samples accepted.
     pub received: u64,
-    /// Samples skipped over by `seq` gaps.
     pub lost: u64,
-    /// Arrived with a seq at or below one already seen (reordered,
-    /// duplicated, or already served from history); dropped.
+    /// Reordered, duplicated, or already served from history.
     pub out_of_order: u64,
-    /// From an older epoch than the subscriber's view; dropped.
     pub stale_epoch: u64,
-    /// Not a decodable sample.
     pub undecodable: u64,
-    /// A sample that does not fit the stream (`malformed`: the layout
-    /// check, a wrong channel).
+    /// The wrong layout or channel.
     pub malformed: u64,
-    /// Reads of the latest value that found it stale (`SampleSubscriber::latest`
-    /// in `rlmesh-session`).
     pub stale_reads: u64,
-    /// Samples served from the host's history store.
     pub from_history: u64,
-    /// The newest seq accepted.
     pub last_seq: u64,
 }
 
 impl SampleStats {
-    /// Counts one decoded sample of the stream and says whether to keep it: one
-    /// from an epoch older than the subscriber's view (`view_epoch`) is dropped
-    /// (`stale_epoch`), one at or below the newest seq is dropped (`out_of_order`),
-    /// and a jump past the next seq counts the skipped seqs as `lost`.
     pub fn accept(
         &mut self,
         seq: u64,
@@ -67,8 +47,7 @@ impl SampleStats {
     }
 }
 
-/// Whether `sample` fits `spec`: the key's stream, and the payload against the
-/// declared layout (O(fields), before any view of the value).
+/// O(fields), before any view of the value.
 pub fn check_sample(spec: &StreamSpec, sample: &Sample) -> Result<(), String> {
     if sample.channel != spec.channel {
         return Err(format!("{} on {}'s key", sample.channel, spec.channel));
@@ -86,8 +65,7 @@ pub fn check_sample(spec: &StreamSpec, sample: &Sample) -> Result<(), String> {
     }
 }
 
-/// Whether a value `age_ns` old is stale against `max_age` (never, without
-/// one).
+/// Never, without a `max_age`.
 pub fn is_stale(age_ns: i64, max_age: Option<Duration>) -> bool {
     max_age.is_some_and(|max| u128::try_from(age_ns).is_ok_and(|age| age > max.as_nanos()))
 }

@@ -1,24 +1,17 @@
-//! Frame encoding for the viewer.
-
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
 
-pub use crate::recorder::video::rgb_from_hwc;
-
-/// Wire encoding for a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameFormat {
-    /// Lossy, quality `1..=100`. The default — much smaller over a remote link.
     Jpeg(u8),
-    /// Lossless. Use when an artifact must not be confused with the model's input.
+    /// Lossless: no artifact to take for something the model saw.
     Png,
 }
 
 impl FrameFormat {
-    /// The format's MIME type.
     pub fn content_type(self) -> &'static str {
         match self {
             FrameFormat::Jpeg(_) => "image/jpeg",
@@ -27,7 +20,6 @@ impl FrameFormat {
     }
 }
 
-/// Encode an RGB frame in the chosen wire format.
 pub fn encode(img: &RgbImage, format: FrameFormat) -> Option<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
     let (buf, w, h) = (img.as_raw(), img.width(), img.height());
@@ -45,6 +37,7 @@ pub fn encode(img: &RgbImage, format: FrameFormat) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::recorder::video::rgb_from_hwc;
 
     #[test]
     fn rgb_roundtrip_png_is_exact() {

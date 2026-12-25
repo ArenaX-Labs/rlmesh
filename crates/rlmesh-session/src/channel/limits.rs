@@ -1,11 +1,5 @@
-//! How long a pair waits before it gives up on a link: every limit, what it is for, and what
-//! breaks when it is lower.
-//!
-//! One rule decides that a link is dead: a peer is alive as long as it sends. A live peer sends
-//! at least a keep-alive every [`LEASE`] / [`KEEP_ALIVES`], so a server cuts a link that brought
-//! nothing for [`SILENCE`], and Zenoh ends one on either side after [`LEASE`]. The idle timeout
-//! ([`DEFAULT_IDLE_TIMEOUT_MS`](super::core::DEFAULT_IDLE_TIMEOUT_MS)) is another matter: it
-//! ends a connection whose link lives and whose application does not.
+//! A peer is alive as long as it sends. Each limit says what breaks when it is lower. The idle
+//! timeout is for a peer whose link lives and whose application does not.
 
 use std::time::Duration;
 
@@ -13,72 +7,54 @@ use super::core::PART_BYTES;
 use crate::crypto::sealed::OVERHEAD;
 use crate::transport::{GuardLimits, TransportTuning};
 
-/// How long Zenoh keeps a link that brings nothing: it notices a peer that vanished without
-/// closing. Lower, a short gap or a few lost packets end a healthy run: TCP sends again after
-/// 0.2, 0.6, 1.4, 3 and 6.2 s, so a gap of 5 s is over for Zenoh only after 6.2 s. A server
-/// sending a large answer gives up sooner ([`PART_WAIT`]).
+/// TCP sends again after 0.2, 0.6, 1.4, 3 and 6.2 s: lower, a gap of 5 s in the link ends a
+/// healthy run.
 pub(super) const LEASE: Duration = Duration::from_secs(12);
 
-/// Keep-alives in one [`LEASE`], one every 3 s. Fewer, and a single late one looks like silence.
+/// One every 3 s: with fewer, a single late one looks like silence.
 pub(super) const KEEP_ALIVES: u32 = 4;
 
-/// How long a server's guard, and on Linux a client, lets a link bring nothing before it resets
-/// its socket: before [`LEASE`], so that no send still waits when Zenoh closes the link
-/// ([`PART_WAIT`]). Lower, it ends the runs a lower [`LEASE`] would.
+/// Before [`LEASE`], so no send still waits when Zenoh closes the link ([`PART_WAIT`]).
 pub(super) const SILENCE: Duration = Duration::from_secs(10);
 
-/// How long a peer that sends only keep-alives may take nothing sent to it: it no longer reads,
-/// and every send to it waits. Lower, it cuts a healthy peer whose acknowledgements wait behind
-/// its own large request on a slow link.
+/// Lower, it cuts a healthy peer whose acknowledgements wait behind its own large request.
 pub(super) const STALL: Duration = Duration::from_secs(10);
 
-/// How long the kernel itself keeps sent bytes unacknowledged on a server's links, a backstop
-/// for the guard on Linux. Lower, it cuts the healthy peers [`STALL`] spares, since the kernel
-/// does not count what they send.
+/// The kernel does not count what the peer sends: lower, it cuts the peers [`STALL`] spares.
 pub(super) const UNACKNOWLEDGED: Duration = Duration::from_secs(30);
 
 const _: () = assert!(SILENCE.as_secs() < LEASE.as_secs(), "the guard first");
 const _: () = assert!(LEASE.as_secs() / (KEEP_ALIVES as u64) * 2 < SILENCE.as_secs());
 const _: () = assert!(UNACKNOWLEDGED.as_secs() > LEASE.as_secs(), "a backstop");
 
-/// How long a server's links let one message, at most a part of an answer ([`PART_BYTES`]), take
-/// to be pushed. While Zenoh closes a link that a send still waits on, nothing leaves the process
-/// on any link, so this is how long a client that is gone can silence a server for the others.
+/// While Zenoh closes a link that a send still waits on, nothing leaves the process on any link:
+/// higher, one client that is gone silences the server for the others beyond their [`SILENCE`].
+/// Lower, a part needs more than 2 Mbit/s. A gap of 2 s can already end a run during a large
+/// answer.
 ///
-/// Lower, more healthy runs end: a part needs 2 Mbit/s that the connection really gets, and a gap
-/// in the link counts, with the time TCP takes to send again. One of 2 s can already end a run
-/// while an answer of several MB is on its way. Higher, a server can be silent for longer than
-/// [`SILENCE`], and its clients cut it.
-///
-/// A send that took all of it may have waited behind another client's: it does not show that its
-/// own client is gone.
+/// A send that took all of it may have waited behind another client's: its own may well live.
 pub(super) const PART_WAIT: Duration = Duration::from_secs(5);
 
 const _: () = assert!(PART_BYTES as u64 / PART_WAIT.as_secs() < 1 << 18);
 
-/// The slowest link, in bytes a second, over which a client's largest request is pushed before
-/// Zenoh gives up on the link.
+/// In bytes a second. A request goes whole: one of the default limit gets 69 s.
 const FLOOR_RATE: u64 = 1 << 20;
-/// What a request gets on top of its transfer.
 const BLOCK_MARGIN: Duration = Duration::from_secs(5);
-/// The longest a client's link waits on one message, whatever its limit.
 const MAX_BLOCK_WAIT: Duration = Duration::from_secs(600);
 
-/// The receive buffers a pair's link keeps for reuse, a camera frame's worth. Lower, a larger
-/// message allocates and zeroes the rest each time.
+/// A camera frame's worth: a larger message allocates and zeroes the rest each time.
 const RECEIVE_BUFFERS: usize = 1 << 20;
 
-/// How long a client's link lets a request of `limit` bytes, which goes whole, take to be pushed.
-/// Lower, a large request on a slow link never arrives.
+/// A server killed during a large request can end its client's other connections for as long.
 pub(super) fn request_wait(limit: u32) -> Duration {
     let sealed = u64::from(limit) + OVERHEAD as u64;
     let transfer = Duration::from_millis(sealed.saturating_mul(1000) / FLOOR_RATE);
     (BLOCK_MARGIN + transfer).min(MAX_BLOCK_WAIT)
 }
 
-/// How long past a peer's last authenticated message its link moving bytes still counts as the
-/// peer heard, at both ends. Lower, a large request that holds back the keep-alives behind it ends
-/// a healthy connection.
+/// A large request holds back the keep-alives behind it, so its moving bytes count as the peer
+/// heard for as long as its push may take, and no longer: a peer that answers nothing must still
+/// end. Bytes a proxy has already taken do not show.
 pub(super) fn hold_ns(limit: u32) -> u64 {
     u64::try_from(request_wait(limit).as_nanos()).unwrap_or(u64::MAX)
 }

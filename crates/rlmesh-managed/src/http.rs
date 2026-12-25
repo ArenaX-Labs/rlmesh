@@ -1,6 +1,3 @@
-//! The HTTP plumbing every platform call shares: the client, JSON
-//! responses, the platform's error body and URL checks.
-
 use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
@@ -43,9 +40,7 @@ pub(crate) fn normalize_base_url(raw: &str) -> String {
     format!("{scheme}://{value}")
 }
 
-/// Rejects a platform-advertised OAuth endpoint unless it is https (or http
-/// to a loopback host, for dev servers): these URLs come from an unsigned
-/// /v1/info document and receive device codes and refresh tokens.
+/// These URLs come from an unsigned `/v1/info` and receive device codes and refresh tokens.
 pub fn require_trusted_endpoint(url: &str, what: &str) -> Result<()> {
     let value = url.trim();
     let is_https = value
@@ -123,8 +118,6 @@ fn extract_host(authority: &str) -> &str {
         .map_or(authority, |(host, _)| host)
 }
 
-/// The one HTTP client configuration: aws-lc-rs as the TLS provider, 10 s to
-/// connect and 30 s per request.
 pub fn http_client() -> Result<reqwest::Client> {
     // reqwest uses `rustls-no-provider`: install aws-lc-rs as the process-wide provider before building a client.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -136,7 +129,6 @@ pub fn http_client() -> Result<reqwest::Client> {
         .context("building HTTP client")
 }
 
-/// `GET url` (with `bearer` when given), parsed as JSON.
 pub async fn get_json<T: DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,
@@ -155,8 +147,6 @@ pub async fn get_json<T: DeserializeOwned>(
     expect_json(response, what).await
 }
 
-/// The response body as JSON, or the server's error message with the
-/// status when the response is not a success.
 pub async fn expect_json<T: DeserializeOwned>(
     response: reqwest::Response,
     what: &str,

@@ -1,56 +1,16 @@
+mod common;
+
 use bytes::Bytes;
+use common::{boxed, dict, native, text};
 use rlmesh::binding::runtime::DriverDefaults;
 use rlmesh::lockstep::escape::KeySeg;
 use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap};
 use rlmesh::lockstep::robot_env;
 use rlmesh_adapters::v1::{ObsLeaf, ObsNode};
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, ElementwiseBounds,
-    EnvContract, MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec,
-    TextSpec, TupleSpec, TypedElementwiseBounds, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DiscreteSpec, EnvContract, MetaMap, MetaValue,
+    MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TupleSpec,
 };
-
-fn boxed(dtype: DType, shape: &[i64]) -> SpaceSpec {
-    SpaceSpec {
-        shape: shape.to_vec(),
-        dtype,
-        spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: -1.0,
-                high: 1.0,
-            })),
-        })),
-    }
-}
-
-fn dict(items: Vec<(&str, SpaceSpec)>) -> SpaceSpec {
-    SpaceSpec {
-        shape: Vec::new(),
-        dtype: DType::Unspecified,
-        spec: Some(SpaceKind::Dict(DictSpec {
-            keys: items.iter().map(|(k, _)| (*k).to_string()).collect(),
-            spaces: items.into_iter().map(|(_, s)| s).collect(),
-        })),
-    }
-}
-
-fn native(value: &serde_json::Value) -> MetaValue {
-    match value {
-        serde_json::Value::Null => MetaValue::Null,
-        serde_json::Value::Bool(b) => MetaValue::Bool(*b),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => MetaValue::Int(i),
-            None => MetaValue::Float(n.as_f64().unwrap_or(0.0)),
-        },
-        serde_json::Value::String(s) => MetaValue::String(s.clone()),
-        serde_json::Value::Array(items) => MetaValue::List(items.iter().map(native).collect()),
-        serde_json::Value::Object(map) => MetaValue::Map(
-            map.iter()
-                .map(|(k, v)| (k.clone(), native(v)))
-                .collect::<MetaMap>(),
-        ),
-    }
-}
 
 fn catalog_contract(num_envs: u32) -> EnvContract {
     let observation = dict(vec![
@@ -89,18 +49,7 @@ fn catalog_contract(num_envs: u32) -> EnvContract {
                 spec: Some(SpaceKind::MultiBinary(MultiBinarySpec)),
             },
         ),
-        (
-            "instruction",
-            SpaceSpec {
-                shape: Vec::new(),
-                dtype: DType::Uint8,
-                spec: Some(SpaceKind::Text(TextSpec {
-                    min_length: 0,
-                    max_length: 64,
-                    charset: String::new(),
-                })),
-            },
-        ),
+        ("instruction", text()),
         (
             "pair",
             SpaceSpec {
@@ -134,7 +83,7 @@ fn catalog_contract(num_envs: u32) -> EnvContract {
     });
     let mut metadata = MetaMap::new();
     metadata.insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     );
     EnvContract {
@@ -203,8 +152,7 @@ fn leaf_bytes(leaf: &map::Leaf, lanes: usize, salt: u8) -> Bytes {
 #[test]
 fn a_catalog_env_maps_to_a_robot_and_its_slabs_round_trip_bit_exact() {
     for lanes in [1_usize, 3] {
-        let mut gym = GymMap::new(info(catalog_contract(lanes as u32)), 1000.0).expect("map");
-        gym.number_channels();
+        let gym = GymMap::new(info(catalog_contract(lanes as u32)), 1000.0).expect("map");
         let paths: Vec<(&str, &str)> = gym
             .parts()
             .map(|p| (p.spec.path.as_str(), p.spec.kind.as_str()))
@@ -370,7 +318,7 @@ fn bimanual_contract() -> EnvContract {
     });
     let mut metadata = MetaMap::new();
     metadata.insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     );
     EnvContract {
@@ -388,20 +336,31 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
             .expect("readable")
             .expect("tags")
             .0;
-        let mut gym = GymMap::new(info(contract), 1000.0).expect("map");
-        gym.number_channels();
+        let gym = GymMap::new(info(contract), 1000.0).expect("map");
         let entries: Vec<String> = gym
             .observation
             .parts
             .iter()
-            .map(|p| rlmesh::lockstep::view::dotted(p.spec.path.as_str()))
+            .map(|p| robot_env::dotted(p.spec.path.as_str()))
             .collect();
         let observed: Vec<(&str, &rlmesh_session::wire::PartSpec)> = entries
             .iter()
             .zip(&gym.observation.parts)
             .map(|(entry, part)| (entry.as_str(), &part.spec))
             .collect();
-        let derived = robot_env::robot_tags(&observed, &[], &[]).expect("derived tags");
+        let robot: Vec<_> = gym
+            .observation
+            .parts
+            .iter()
+            .chain(&gym.action.parts)
+            .map(|p| p.spec.clone())
+            .collect();
+        let derived =
+            robot_env::RobotContract::from_parts("robot", &robot, None, None).expect("a contract");
+        let derived = map::contract_tags(&derived.contract)
+            .unwrap()
+            .expect("derived tags")
+            .0;
         let (ObsNode::Dict(original), ObsNode::Dict(derived)) =
             (&tags.observation, &derived.observation)
         else {
@@ -417,20 +376,21 @@ fn a_robot_s_parts_give_back_the_tags_its_gym_env_mapped_them_from() {
                     continue;
                 };
                 seen.insert(key);
-                let back = match (derived.get(*entry), part.fields.len()) {
-                    (Some(ObsNode::Leaf(leaf)), 1) => Some(leaf),
-                    (Some(ObsNode::Dict(fields)), _) => match fields.get(&field.name) {
+                let back = match derived.get(*entry) {
+                    Some(ObsNode::Leaf(leaf)) => Some(leaf),
+                    Some(ObsNode::Dict(fields)) => match fields.get(&field.name) {
                         Some(ObsNode::Leaf(leaf)) => Some(leaf),
                         _ => None,
                     },
                     _ => None,
                 };
-                if tag_of(tagged).0 == "proprio/eef_wrench" {
-                    assert!(back.is_none(), "a wrench's view splits force from torque");
-                    continue;
-                }
                 let back = back.unwrap_or_else(|| panic!("{key} lost its tag"));
-                assert_eq!(tag_of(back), tag_of(tagged), "{key}");
+                let (mut back, tagged) = (tag_of(back), tag_of(tagged));
+                // A robot names the axes of a wrench or a base, which this env left out.
+                if tagged.2.is_none() && !["joints", "hand"].contains(&part.kind.as_str()) {
+                    back.2 = None;
+                }
+                assert_eq!(back, tagged, "{key}");
             }
         }
         let ObsNode::Dict(all) = &tags.observation else {
@@ -571,10 +531,10 @@ fn every_number_an_env_publishes_reaches_its_driver_as_it_was() {
     };
     let full = SpaceSpec {
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::TypedElementwise(TypedElementwiseBounds {
+            bounds: Some(BoxBounds::Elementwise {
                 low: int64([i64::MIN, -(1 << 53) - 1]),
                 high: int64([i64::MAX, (1 << 53) + 1]),
-            })),
+            }),
         })),
         ..boxed(DType::Int64, &[2])
     };
@@ -607,10 +567,11 @@ fn every_number_an_env_publishes_reaches_its_driver_as_it_was() {
 #[test]
 fn an_image_bounded_by_channel_is_described_in_few_bytes_and_one_by_element_is_refused_by_name() {
     let bounded = |bound: &dyn Fn(usize) -> (f64, f64)| {
-        let (low, high) = (0..480 * 640 * 3).map(bound).unzip();
+        let (low, high): (Vec<f64>, Vec<f64>) = (0..480 * 640 * 3).map(bound).unzip();
+        let bounds = BoxBounds::elementwise(&low, &high, DType::Float32).expect("bounds");
         SpaceSpec {
             spec: Some(SpaceKind::Box(BoxSpec {
-                bounds: Some(BoxBounds::Elementwise(ElementwiseBounds { low, high })),
+                bounds: Some(bounds),
             })),
             ..boxed(DType::Float32, &[480, 640, 3])
         }
@@ -628,13 +589,14 @@ fn an_image_bounded_by_channel_is_described_in_few_bytes_and_one_by_element_is_r
         panic!("not a Dict");
     };
     let Some(SpaceKind::Box(BoxSpec {
-        bounds: Some(BoxBounds::Elementwise(whole)),
+        bounds: Some(BoxBounds::Elementwise { low, .. }),
     })) = &cameras.spaces[3].spec
     else {
         panic!("not bounds by element");
     };
-    assert_eq!(whole.low.len(), 480 * 640 * 3);
-    assert_eq!(whole.low[..4], [-2.1_f32, -2.0, -1.8, -2.1].map(f64::from));
+    assert_eq!(low.len(), 4 * 480 * 640 * 3);
+    let first = [-2.1_f32, -2.0, -1.8, -2.1].map(f32::to_le_bytes);
+    assert_eq!(low[..16], *first.as_flattened());
 
     let by_element = bounded(&|i| (-1.0 / (i + 3) as f64, 1.0 / (i + 3) as f64));
     let refused = observing(
@@ -684,7 +646,7 @@ fn a_small_description_does_not_become_a_large_one() {
         map::contract_from_json(&contract).map_err(|err| err.to_string())
     };
     let cameras = |n: usize| (0..n).map(|i| format!("cam{i}")).collect::<Vec<_>>();
-    read(cameras(2), "float32").expect("two cameras");
+    read(cameras(5), "float32").expect("five cameras");
     let twice = read(vec!["cam0".into(); 2], "float32").expect_err("one key twice");
     assert!(
         twice.contains("the key \"cam0\" is listed twice"),

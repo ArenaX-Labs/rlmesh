@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-// Arduino.h comes with the real one, and FreeRTOS with that.
+// The real one brings Arduino.h, and that FreeRTOS.
 typedef void* TaskHandle_t;
 typedef uint32_t TickType_t;
 #define portTICK_PERIOD_MS 1

@@ -1,7 +1,4 @@
-//! The vectorized stateful adapter engine: a [`ModelHandler`] that owns the
-//! per-lane drive, episode-keyed frame buffers, and native adapter application
-//! in pure Rust, calling back into a [`PredictFn`] only for the model's predict
-//! and into the custom/encoding holes only where a route declares them.
+#![allow(missing_docs)]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +13,8 @@ use super::handler::{
 use super::predict_fn::{PredictFn, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
 use crate::Result;
-use crate::binding::spaces::SpaceValue;
+use crate::lockstep::robot_env::Drives;
+use rlmesh_spaces::SpaceValue;
 
 mod adapt;
 mod corners;
@@ -28,10 +26,9 @@ mod staged;
 pub(crate) use corners::ShortChunkWarned;
 pub use corners::{chunk_length_text, short_chunk_text};
 use predict::{GroupLane, predict_grouped_fused, predict_route};
-use route::{HeldCells, RouteEntry, Routes, SpecLessHorizons, frame_history_limit};
+use route::{HeldCells, RouteEntry, Routes, SpecLessHorizons};
 use setup::AdaptedRouteSetup;
 
-/// A served [`ModelHandler`] that drives the vectorized stateful adapter engine.
 pub struct AdaptedModelHandler {
     predict: Arc<dyn PredictFn>,
     resolver: Option<Arc<dyn RouteResolver>>,
@@ -40,11 +37,10 @@ pub struct AdaptedModelHandler {
     held: Arc<HeldCells>,
     adapter_ns: Arc<AtomicU64>,
     short_chunk_warned: Arc<ShortChunkWarned>,
-    history_limit: u64,
+    history_limit: Result<u64>,
 }
 
 impl AdaptedModelHandler {
-    /// Build a handler from the model's predict hole and an optional route resolver.
     pub fn new(predict: Arc<dyn PredictFn>, resolver: Option<Arc<dyn RouteResolver>>) -> Self {
         Self {
             predict,
@@ -54,7 +50,7 @@ impl AdaptedModelHandler {
             held: Arc::new(HeldCells::default()),
             adapter_ns: Arc::new(AtomicU64::new(0)),
             short_chunk_warned: Arc::new(ShortChunkWarned::default()),
-            history_limit: frame_history_limit(),
+            history_limit: crate::settings::frame_history_limit(),
         }
     }
 
@@ -217,6 +213,12 @@ impl ModelHandler for AdaptedModelHandler {
         })
     }
 
+    async fn drives(&mut self) -> Result<Drives> {
+        self.resolver
+            .as_ref()
+            .map_or(Ok(Drives::NoSpec), |r| r.drives())
+    }
+
     fn route_setup(&self) -> Option<Arc<dyn ModelRouteSetup>> {
         let resolver = self.resolver.clone()?;
         Some(Arc::new(AdaptedRouteSetup {
@@ -225,7 +227,7 @@ impl ModelHandler for AdaptedModelHandler {
             predict: Arc::clone(&self.predict),
             spec_less_horizons: Arc::clone(&self.spec_less_horizons),
             held: Arc::clone(&self.held),
-            history_limit: self.history_limit,
+            history_limit: self.history_limit.clone(),
         }))
     }
 
@@ -260,8 +262,7 @@ impl ModelHandler for AdaptedModelHandler {
             guard.buffers.clear();
             guard.publish_held();
         }
-        let predict = Arc::clone(&self.predict);
-        crate::warnings::blocking(move || predict.on_close()).await?
+        Ok(())
     }
 }
 

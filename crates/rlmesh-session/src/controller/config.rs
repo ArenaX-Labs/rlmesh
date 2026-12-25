@@ -9,10 +9,8 @@ pub struct ControllerConfig {
     /// The lease ttl (`None`: the session's lease grace).
     pub lease_ttl: Option<Duration>,
     /// How long [`Controller::bind`] waits for the robot's parts
-    /// ([`Duration::MAX`]: for as long as it takes), and (until
-    /// [`Controller::set_wait_timeout`]) [`Controller::acquire`] for the
-    /// clocks to be mapped and [`Controller::release_to`] for the hand-back.
-    /// A run whose binding again keeps failing for this long ends with
+    /// ([`Duration::MAX`]: for as long as it takes). A run whose binding again
+    /// keeps failing for this long ends with
     /// [`RunError::Rebind`](super::RunError::Rebind).
     pub bind_timeout: Duration,
     /// How often a wanted lease is re-requested while it is refused (it is
@@ -20,6 +18,11 @@ pub struct ControllerConfig {
     pub lease_retry: Duration,
     /// An inference running this long is reported.
     pub pending_after: Duration,
+    /// The robot's parts as the caller settled what its values mean by (`None`: it did not). A
+    /// part the controller uses that differs from these in anything (its joint names or their
+    /// order, its frame, its limits) is refused at [`Controller::bind`], gets no command after
+    /// it, and ends the run, even if the controller still binds to it.
+    pub fixed_parts: Option<Vec<crate::wire::PartSpec>>,
 }
 
 impl Default for ControllerConfig {
@@ -29,21 +32,21 @@ impl Default for ControllerConfig {
             bind_timeout: Duration::from_secs(10),
             lease_retry: Duration::from_millis(250),
             pending_after: Duration::from_secs(2),
+            fixed_parts: None,
         }
     }
 }
 
-/// What [`Controller::run`] does with a start it cannot command: one with
-/// no lease held (the session not armed, preempted, its robot held).
+/// Whether [`Controller::run`] commands its robot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RunMode {
-    /// The start is skipped (`no_lease`): `predict` runs only while the
+    /// It takes the leases and sends its actions. A start with no lease held (the session not
+    /// armed, preempted, its robot held) is skipped (`no_lease`): `predict` runs only while the
     /// controller can command.
     #[default]
     Command,
-    /// `predict` runs, and its actions are packed and checked as for
-    /// sending, then dropped: nothing reaches a robot. The run commands from
-    /// the first start whose inputs were read with a lease held.
+    /// It never asks for a lease and never sends a command, whatever the robot's state:
+    /// `predict` runs, and its actions are packed and checked as for sending, then dropped.
     Shadow,
 }
 
@@ -71,16 +74,16 @@ impl std::fmt::Display for RunMode {
     }
 }
 
-/// What [`Controller::run`] does once a higher class took a part from it
-/// and let go.
+/// What [`Controller::run`] does once a higher class took a part from it, which stops it
+/// commanding every part, and let go.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Resume {
-    /// The part stays parked: never asked for again until
+    /// It stays parked: it asks for no part again until the part is handed back or
     /// [`Controller::resume`].
     #[default]
     Manual,
-    /// The part is asked for again as soon as it is free, as after any other
-    /// loss (an unattended demo).
+    /// It asks for its parts again as soon as they are all free, as after any other loss (an
+    /// unattended demo).
     Auto,
 }
 
@@ -113,10 +116,20 @@ impl std::fmt::Display for Resume {
 pub struct RunConfig {
     /// How long it runs (`None`: until [`Controller::stop`] or a failure).
     pub duration: Option<Duration>,
-    /// What a start that cannot command does.
+    /// Whether it commands the robot.
     pub mode: RunMode,
     /// What a part a higher class took does once it is free.
     pub resume: Resume,
+    /// When the run ends (its duration, a stop, or an error its
+    /// [`Predictor::ended`](super::Predictor::ended) says ended it), each part its leases took
+    /// from a lower class goes back to the controller it took it from, and the others are
+    /// released. A run that fails releases them plainly, so that controller
+    /// stays parked: a robot never moves again because the run that held it broke.
+    pub hand_back: bool,
+    /// The run never waits behind another holder: it ends when, before its first start, someone
+    /// of its class or a higher one holds one of its parts, and when someone of its class does
+    /// later. A part a higher class took while the run held none is as good as taken from it.
+    pub refuse_held: bool,
 }
 
 impl RunConfig {
@@ -138,6 +151,20 @@ impl RunConfig {
     #[must_use]
     pub fn resume(mut self, resume: Resume) -> Self {
         self.resume = resume;
+        self
+    }
+
+    /// Hands the parts it took from a lower class back when it ends.
+    #[must_use]
+    pub fn hand_back(mut self, hand_back: bool) -> Self {
+        self.hand_back = hand_back;
+        self
+    }
+
+    /// Ends the run rather than wait behind another holder.
+    #[must_use]
+    pub fn refuse_held(mut self, refuse_held: bool) -> Self {
+        self.refuse_held = refuse_held;
         self
     }
 }
@@ -171,13 +198,17 @@ mod tests {
         let config = RunConfig::default()
             .duration(Duration::from_secs(3))
             .mode(RunMode::Shadow)
-            .resume(Resume::Auto);
+            .resume(Resume::Auto)
+            .hand_back(true)
+            .refuse_held(true);
         assert_eq!(
             config,
             RunConfig {
                 duration: Some(Duration::from_secs(3)),
                 mode: RunMode::Shadow,
                 resume: Resume::Auto,
+                hand_back: true,
+                refuse_held: true,
             }
         );
     }

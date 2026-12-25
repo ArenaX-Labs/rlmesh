@@ -1,9 +1,3 @@
-//! The CLI's profile store: `config.toml` (profiles, the default, each
-//! profile's platform and cached identity) and the credentials, kept in an
-//! owner-only `credentials.json`.
-
-#![allow(missing_docs)]
-
 use super::http::normalize_base_url;
 use super::settings::Settings;
 
@@ -27,8 +21,7 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_host: Option<String>,
 
-    /// The token endpoint the profile signed in against; refreshes refuse
-    /// to send the stored session to another host.
+    /// A refresh refuses to send the stored session to another host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_endpoint: Option<String>,
 
@@ -94,8 +87,7 @@ pub struct Identity {
     pub user_id: String,
     pub email: String,
     pub display_name: String,
-    /// The identity provider's organization id (the `providerId` the
-    /// platform reports and the id the refresh grant switches on).
+    /// The id the refresh grant switches on, the platform's `providerId`.
     pub organization_id: String,
     pub organization_name: String,
 }
@@ -120,12 +112,11 @@ pub enum CredentialStatus {
     SignedOut,
     Incomplete,
     SignedIn,
-    /// `RLMESH_API_KEY` is set; no profile session is involved.
     ApiKey,
 }
 
 impl CredentialStatus {
-    /// The stable machine-readable name used by `--json` outputs.
+    /// Scripts read it in `--json` output.
     pub fn label(self) -> &'static str {
         match self {
             Self::SignedOut => "signed_out",
@@ -175,7 +166,6 @@ impl ResolvedProfile {
     }
 }
 
-/// The profiles and their credentials, loaded once per process.
 #[derive(Clone)]
 pub struct ProfileStore {
     config: Config,
@@ -206,8 +196,6 @@ impl ProfileStore {
         &self.config
     }
 
-    /// The API key and platform URL from the environment, when set. Commands
-    /// that talk to the platform use these instead of a profile session.
     pub fn api_key(&self) -> Option<(&str, &str)> {
         self.api_key
             .as_ref()
@@ -267,19 +255,15 @@ impl ProfileStore {
         self.credentials.get(profile)
     }
 
-    /// Re-reads the credential store, bypassing this process's cache, so a
-    /// rotation done by another process is seen.
+    /// Sees a rotation done by another process.
     pub fn reload_credentials(&mut self, profile: &str) -> Result<Option<Credentials>> {
         self.credentials.reload(profile)
     }
 
-    /// The owner-only file holding every profile's tokens.
     pub fn credentials_path(&self) -> &Path {
         &self.credentials.file
     }
 
-    /// The per-profile lock file that serializes session refreshes across
-    /// processes; lives next to the credential file.
     pub fn lock_path(&self, profile: &str) -> PathBuf {
         let name: String = profile
             .chars()
@@ -506,8 +490,7 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The file's bytes, or `None` when there is no file. Never reads through a
-/// symbolic link, and a file open to other users is made owner-only first.
+/// Never reads through a symbolic link; a file open to other users is made owner-only first.
 #[allow(clippy::print_stderr)]
 fn read_private(path: &Path) -> Result<Option<Vec<u8>>> {
     if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {

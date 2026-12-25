@@ -3,12 +3,46 @@
 import argparse
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 
 from test import C_INCLUDE, CSHARP, ROOT
 
 OUTPUT = CSHARP / "src/Interop/Native.g.cs"
+HEADER = C_INCLUDE / "rlmesh.h"
+
+
+def included() -> list[str]:
+    """What C# calls, and every struct and enum those declarations name."""
+    header = re.sub(r"/\*.*?\*/", "", HEADER.read_text(), flags=re.DOTALL)
+    declarations = {}
+    for pattern in (
+        r"RLMESH_API[^;]*?\b(rlmesh_\w+)\s*\([^;]*\);",
+        r"typedef (?:struct|enum|union) (\w+) \{(?:[^{}]|\{[^{}]*\})*\} \1;",
+        r"typedef struct (\w+) \1;",
+    ):
+        for match in re.finditer(pattern, header):
+            declarations.setdefault(match[1], match[0])
+    sources = [
+        path.read_text()
+        for folder in (CSHARP, ROOT / "integrations/unity")
+        for path in folder.rglob("*.cs")
+        if path != OUTPUT and "obj" not in path.parts
+    ]
+    text = "\n".join(sources)
+    called = set(re.findall(r"\bNative\.(rlmesh_\w+)", text))
+    if missing := called - declarations.keys():
+        raise SystemExit(f"rlmesh.h does not declare {', '.join(sorted(missing))}")
+    named = set(re.findall(r"\b(?:rlmesh_|RLMesh)\w+", text))
+    wanted = named & declarations.keys()
+    found: set[str] = set()
+    while wanted:
+        found |= wanted
+        text = "\n".join(declarations[name] for name in wanted)
+        named = set(re.findall(r"\bRLMesh\w+", text))
+        wanted = (named & declarations.keys()) - found
+    return sorted(found)
 
 
 def main():
@@ -16,9 +50,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    dotnet_scratch = pathlib.Path.home() / ".cache/rlmesh-csharp/tmp"
-    dotnet_scratch.mkdir(parents=True, exist_ok=True)
-    os.environ["TMPDIR"] = str(dotnet_scratch)
     zig = subprocess.check_output(
         ["mise", "where", "zig"], cwd=CSHARP, text=True
     ).strip()
@@ -35,7 +66,9 @@ def main():
                 "ClangSharpPInvokeGenerator",
                 "--",
                 "-f",
-                str(C_INCLUDE / "rlmesh.h"),
+                str(HEADER),
+                "--include",
+                *included(),
                 "-o",
                 str(generated),
                 "-x",

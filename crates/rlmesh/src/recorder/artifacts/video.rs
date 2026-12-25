@@ -1,6 +1,3 @@
-//! Episode videos: cameras resolved from the env's tags, one mp4 per
-//! `(camera, stream)` under `episodes/epNNNNNN/video/`.
-
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +10,9 @@ use super::schema::{
 };
 use super::{is_image_space, os, warn};
 use crate::Result;
-use crate::recorder::video::{Encoding, ThreadedVideoWriter};
+use crate::recorder::video::{Encoding, ThreadedVideoWriter, rgb_from_hwc};
+use image::RgbImage;
+use image::imageops::rotate180_in_place;
 
 const MAIN_CAMERA_ROLE: &str = roles::core::IMAGE_PRIMARY;
 
@@ -23,12 +22,6 @@ pub(super) struct Camera {
     pub(super) role: Option<String>,
     pub(super) path: Vec<String>,
     pub(super) upside_down: bool,
-}
-
-pub(super) struct Frame {
-    width: usize,
-    height: usize,
-    rgb: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,8 +47,8 @@ impl PrimaryLeaf {
 struct Writer {
     writer: ThreadedVideoWriter,
     path: PathBuf,
-    width: usize,
-    height: usize,
+    width: u32,
+    height: u32,
     frames: u64,
 }
 
@@ -199,8 +192,10 @@ impl Video {
             let Some(mut frame) = frame_from_value(leaf, leaf_space) else {
                 continue;
             };
+            // Upside down is a rotation, not a mirror, and must match the model-input path
+            // (`flip_180` in `rlmesh-adapters`).
             if camera.upside_down {
-                rotate_180(&mut frame);
+                rotate180_in_place(&mut frame);
             }
             self.write(episode, key, dir, frame)?;
         }
@@ -212,10 +207,10 @@ impl Video {
         episode: &mut EpisodeVideo,
         key: (String, RecordStream),
         dir: &Path,
-        frame: Frame,
+        frame: RgbImage,
     ) -> Result<()> {
         if let Some(writer) = episode.active.get(&key)
-            && (writer.width != frame.width || writer.height != frame.height)
+            && (writer.width, writer.height) != frame.dimensions()
         {
             warn(format!(
                 "recorder: camera {} changed shape from {}x{} to {}x{}; dropping its {} stream \
@@ -223,8 +218,8 @@ impl Video {
                 key.0,
                 writer.width,
                 writer.height,
-                frame.width,
-                frame.height,
+                frame.width(),
+                frame.height(),
                 key.1.as_str()
             ));
             episode.skipped.insert(key);
@@ -238,8 +233,8 @@ impl Video {
                 .map_err(os)?;
             let writer = ThreadedVideoWriter::create(
                 &path,
-                frame.width as u32,
-                frame.height as u32,
+                frame.width(),
+                frame.height(),
                 self.fps,
                 &self.encoding,
             )
@@ -249,16 +244,17 @@ impl Video {
                 Writer {
                     writer,
                     path,
-                    width: frame.width,
-                    height: frame.height,
+                    width: frame.width(),
+                    height: frame.height(),
                     frames: 0,
                 },
             );
         }
         let writer = episode.active.get_mut(&key).expect("opened above");
+        let (width, height) = frame.dimensions();
         writer
             .writer
-            .push(frame.rgb, frame.width as u32, frame.height as u32, 3)
+            .push(frame.into_raw(), width, height, 3)
             .map_err(os)?;
         writer.frames += 1;
         Ok(())
@@ -491,23 +487,7 @@ fn value_and_space_at_path<'a>(
     value_and_space_at_path(values.get(head)?, spec.spaces.get(index)?, tail)
 }
 
-// An upside-down camera is a 180 degree rotation, not a vertical mirror: this must match the
-// model-input path (rlmesh-adapters flip_180), or recordings show a mirrored scene.
-fn rotate_180(frame: &mut Frame) {
-    const CHANNELS: usize = 3;
-    let pixels = frame.width * frame.height;
-    if pixels == 0 || frame.rgb.len() != pixels * CHANNELS {
-        return;
-    }
-    for pixel in 0..pixels / 2 {
-        let (a, b) = (pixel * CHANNELS, (pixels - 1 - pixel) * CHANNELS);
-        for offset in 0..CHANNELS {
-            frame.rgb.swap(a + offset, b + offset);
-        }
-    }
-}
-
-fn frame_from_value(value: &SpaceValue, space: &SpaceSpec) -> Option<Frame> {
+fn frame_from_value(value: &SpaceValue, space: &SpaceSpec) -> Option<RgbImage> {
     let SpaceValue::Box(value) = value else {
         return None;
     };
@@ -517,42 +497,72 @@ fn frame_from_value(value: &SpaceValue, space: &SpaceSpec) -> Option<Frame> {
     normalize_rgb(value.shape(), value.to_contiguous_bytes())
 }
 
-fn normalize_rgb(shape: &[i64], data: Cow<'_, [u8]>) -> Option<Frame> {
+fn normalize_rgb(shape: &[i64], data: Cow<'_, [u8]>) -> Option<RgbImage> {
     let dims = shape
         .iter()
-        .map(|&d| usize::try_from(d).ok())
+        .map(|&d| u32::try_from(d).ok())
         .collect::<Option<Vec<_>>>()?;
-    let (height, width, rgb) = match *dims.as_slice() {
-        [height, width] if data.len() == height * width => (
-            height,
-            width,
-            data.iter().flat_map(|&v| [v, v, v]).collect(),
-        ),
-        [height, width, 3] if data.len() == height * width * 3 => {
-            (height, width, data.into_owned())
-        }
-        [height, width, channels @ (1 | 4)] if data.len() == height * width * channels => (
-            height,
-            width,
-            data.chunks_exact(channels)
-                .flat_map(|p| {
-                    if channels == 1 {
-                        [p[0]; 3]
-                    } else {
-                        [p[0], p[1], p[2]]
-                    }
-                })
-                .collect(),
-        ),
-        [channels @ (1 | 3 | 4), height, width] if data.len() == height * width * channels => {
-            let plane = height * width;
+    if shape.iter().product::<i64>() != data.len() as i64 {
+        return None;
+    }
+    match *dims.as_slice() {
+        [height, width] => rgb_from_hwc(&data, width, height, 1),
+        [height, width, 3] => RgbImage::from_raw(width, height, data.into_owned()),
+        [height, width, channels @ (1 | 4)] => rgb_from_hwc(&data, width, height, channels),
+        [channels @ (1 | 3 | 4), height, width] => {
+            let plane = height as usize * width as usize;
             let channel = |c: usize| if channels == 1 { 0 } else { c * plane };
             let rgb = (0..plane)
                 .flat_map(|i| [0, 1, 2].map(|c| data[channel(c) + i]))
                 .collect();
-            (height, width, rgb)
+            RgbImage::from_raw(width, height, rgb)
         }
-        _ => return None,
-    };
-    Some(Frame { width, height, rgb })
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rlmesh_spaces::{BoxSpec, Tensor};
+
+    fn frame(shape: &[i64]) -> Option<(u32, u32, Vec<u8>)> {
+        let count = shape.iter().product::<i64>() as u8;
+        let data: Vec<u8> = (0..count).collect();
+        let space = SpaceSpec {
+            shape: shape.to_vec(),
+            dtype: DType::Uint8,
+            spec: Some(SpaceKind::Box(BoxSpec { bounds: None })),
+        };
+        let value = Tensor::from_vec(data, shape.to_vec(), DType::Uint8).unwrap();
+        let frame = frame_from_value(&SpaceValue::Box(value), &space)?;
+        Some((frame.width(), frame.height(), frame.into_raw()))
+    }
+
+    #[test]
+    fn a_frame_of_any_image_layout_becomes_rgb() {
+        let gray = |pixels: &[u8]| pixels.iter().flat_map(|&p| [p, p, p]).collect::<Vec<_>>();
+        assert_eq!(frame(&[2, 3]), Some((3, 2, gray(&[0, 1, 2, 3, 4, 5]))));
+        assert_eq!(frame(&[2, 2, 1]), Some((2, 2, gray(&[0, 1, 2, 3]))));
+        assert_eq!(frame(&[1, 2, 3]), Some((2, 1, vec![0, 1, 2, 3, 4, 5])));
+        assert_eq!(frame(&[1, 2, 4]), Some((2, 1, vec![0, 1, 2, 4, 5, 6])));
+        assert_eq!(frame(&[1, 2, 2]), Some((2, 2, gray(&[0, 1, 2, 3]))));
+        assert_eq!(frame(&[3, 1, 2]), Some((2, 1, vec![0, 2, 4, 1, 3, 5])));
+        assert_eq!(frame(&[4, 1, 2]), Some((2, 1, vec![0, 2, 4, 1, 3, 5])));
+        assert_eq!(frame(&[3, 1, 3]), Some((1, 3, (0..9).collect())));
+        assert_eq!(frame(&[2, 2, 2]), None);
+        assert_eq!(frame(&[6]), None);
+    }
+
+    #[test]
+    fn an_upside_down_frame_is_turned_not_mirrored() {
+        for (width, height) in [(2, 2), (3, 1), (1, 3), (3, 3)] {
+            let pixels = (0..width * height).map(|p| [p as u8, 100, p as u8 + 50]);
+            let rgb: Vec<u8> = pixels.clone().flatten().collect();
+            let mut frame = RgbImage::from_raw(width, height, rgb).unwrap();
+            rotate180_in_place(&mut frame);
+            let turned: Vec<u8> = pixels.rev().flatten().collect();
+            assert_eq!(frame.into_raw(), turned, "{width}x{height}");
+        }
+    }
 }

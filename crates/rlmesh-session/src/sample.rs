@@ -1,36 +1,4 @@
-//! Samples: publishing a stream under its publication plan, and consuming
-//! it with explicit loss and staleness.
-//!
-//! A [`SamplePublisher`] numbers its samples per stream (`seq`), stamps the
-//! epoch, the capture time and the publish time, checks the payload against
-//! the stream's packed layout and sends it without copying, as the stream's
-//! **publication plan** says. The host derives the plan from every admitted
-//! delivery contract on the stream; the participant installs it here:
-//!
-//! - **every** (the default, and for any `every` or `history` contract): each
-//!   sample at once;
-//! - **latest**: the newest sample at the plan's rate, coalescing the rest.
-//!
-//! No plan exceeds the part's `send` rate ceiling (a token bucket with a burst
-//! of two). A coalesced sample takes no seq, so a gap at a subscriber is still
-//! a loss. Events, and every stream in virtual or lockstep mode, always send
-//! every sample.
-//!
-//! A [`SampleSubscriber`] keeps the latest value and a bounded window, counts
-//! gaps in `seq` as losses, drops samples from an older epoch and samples that
-//! fail the layout check, and reports a sample's age against the stream's
-//! `max_age`, so a consumer never silently freezes on an old value.
-//!
-//! Late joiners warm their window from the host's history store
-//! ([`SubscribeOptions::warm_from_history`]), merged with the live
-//! subscription by seq. Publishers keep no retransmission, except that an
-//! event stream's publisher answers history queries for its last sample, so a
-//! controller that joins after a single publication still sees it.
-//!
-//! Every sample is sealed under its stream's key (`k_stream`): signed by
-//! default, encrypted when the session seals the part. A publisher without the
-//! key yet drops samples unsent; a subscriber drops anything that doesn't open
-//! under a key it holds.
+//! A coalesced sample takes no seq, so a gap in `seq` is always a loss.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
@@ -188,7 +156,6 @@ impl Outlet {
     }
 }
 
-/// Publishes one stream. Cheap to share: `publish` takes `&self`.
 pub struct SamplePublisher {
     outlet: Arc<Outlet>,
     _last: Option<zenoh::query::Queryable<()>>,
@@ -263,18 +230,14 @@ impl SamplePublisher {
         &self.outlet
     }
 
-    /// The stream.
     pub fn spec(&self) -> &StreamSpec {
         &self.outlet.spec
     }
 
-    /// The seq of the last published sample (zero before the first).
     pub fn last_seq(&self) -> u64 {
         self.outlet.seq.load(Ordering::Relaxed)
     }
 
-    /// The installed publication plan and its demand revision. With no demand
-    /// it is `(None, 0)`, and every sample goes out within the `send` ceiling.
     pub fn plan(&self) -> (Option<Plan>, u64) {
         self.outlet
             .state
@@ -282,20 +245,14 @@ impl SamplePublisher {
             .map_or((None, 0), |s| (s.plan, s.revision))
     }
 
-    /// Samples the plan (or the `send` ceiling) coalesced.
     pub fn coalesced(&self) -> u64 {
         self.outlet.coalesced.load(Ordering::Relaxed)
     }
 
-    /// Now on this publisher's clock (the clock [`Self::due`] and the
-    /// rate gate read).
     pub fn now_ns(&self) -> i64 {
         self.outlet.clock.now_ns()
     }
 
-    /// Whether a sample offered at `now_ns` (this publisher's clock,
-    /// [`Self::now_ns`]) would be published rather than coalesced (an image
-    /// publisher asks before encoding).
     pub fn due(&self, now_ns: i64) -> bool {
         if self.outlet.mode.load(Ordering::Acquire) != GATED {
             return true;
@@ -308,15 +265,10 @@ impl SamplePublisher {
         })
     }
 
-    /// Publishes one packed value, captured at `capture_ns` (this
-    /// participant's clock): its seq, or `None` when the plan coalesced it.
     pub fn publish(&self, capture_ns: i64, payload: Bytes) -> Result<Option<u64>, SessionError> {
         self.publish_sample(capture_ns, 0, payload, None)
     }
 
-    /// [`Self::publish`] with a virtual or lockstep tick and, on an applied
-    /// stream, the applied metadata (a tick that dispatched nothing has no
-    /// payload).
     pub fn publish_sample(
         &self,
         capture_ns: i64,
@@ -378,48 +330,29 @@ impl SamplePublisher {
     }
 }
 
-/// A sample as received.
 #[derive(Clone, Debug)]
 pub struct Received {
-    /// The sample; its payload shares the received buffer.
     pub sample: Sample,
-    /// Subscriber's clock at receipt.
     pub receive_ns: i64,
-    /// The capture time converted to the subscriber's clock, through the
-    /// host's clock mappings (unconverted when either mapping is unknown).
+    /// Unconverted while either clock mapping is unknown.
     pub capture_local_ns: i64,
 }
 
-impl Received {
-    /// Receipt minus capture: the one-way delay estimate.
-    pub fn delay_ns(&self) -> i64 {
-        self.receive_ns.saturating_sub(self.capture_local_ns)
-    }
-}
-
-/// The latest sample, judged against the stream's `max_age`.
 #[derive(Clone, Debug)]
 pub struct Fresh {
-    /// The sample.
     pub received: Received,
-    /// Now minus capture, in the subscriber's clock.
     pub age_ns: i64,
-    /// Older than `max_age`: a consumer must not use it as current.
+    /// A consumer must not use it as current.
     pub stale: bool,
 }
 
-/// Called with every accepted sample.
 pub type OnSample = Arc<dyn Fn(&Received) + Send + Sync>;
 
-/// How to subscribe.
 #[derive(Clone, Default)]
 pub struct SubscribeOptions {
-    /// Called on every accepted sample, on the transport's callback thread:
-    /// keep it short.
+    /// On the transport's callback thread: keep it short.
     pub on_sample: Option<OnSample>,
-    /// Samples kept in the window (0 and 1 keep the latest only).
     pub window: usize,
-    /// Seed the window from the host's history store before live samples.
     pub warm_from_history: bool,
 }
 
@@ -543,7 +476,6 @@ impl SubState {
     }
 }
 
-/// Consumes one stream. Dropping it undeclares the subscription.
 pub struct SampleSubscriber {
     state: Arc<SubState>,
     _subscriber: zenoh::pubsub::Subscriber<()>,
@@ -588,8 +520,7 @@ impl SampleSubscriber {
             on_sample: options.on_sample,
         });
         state.refresh_offset();
-        // Live first: what arrives while the store answers waits in the
-        // warming buffer.
+        // Live first: what arrives while the store answers waits in the warming buffer.
         let subscriber = transport
             .for_priority(priority)
             .declare_subscriber(ctx.key)
@@ -648,8 +579,7 @@ impl SampleSubscriber {
                     warn!(part = %state.spec.qualified(), %err, "history unavailable");
                 }
             }
-            // Hold the warming lock while flushing, so no live sample can
-            // overtake the buffered ones.
+            // Held while flushing, so no live sample overtakes the buffered ones.
             if let Ok(mut warming) = state.warming.lock() {
                 for sample in warming.take().unwrap_or_default() {
                     state.on_sample(sample, false);
@@ -672,18 +602,14 @@ impl SampleSubscriber {
         })
     }
 
-    /// The stream.
     pub fn spec(&self) -> &StreamSpec {
         &self.state.spec
     }
 
-    /// The counters so far.
     pub fn stats(&self) -> SampleStats {
         self.state.stats.lock().map(|s| *s).unwrap_or_default()
     }
 
-    /// The latest sample with its age; `stale` when older than the stream's
-    /// `max_age` (never, without one).
     pub fn latest(&self) -> Option<Fresh> {
         let received = self.state.latest.lock().ok()?.clone()?;
         let age_ns = self
@@ -702,8 +628,6 @@ impl SampleSubscriber {
         })
     }
 
-    /// The bounded window, oldest first (the latest only, for a window of
-    /// one).
     pub fn window(&self) -> Vec<Received> {
         if self.state.depth <= 1 {
             return self

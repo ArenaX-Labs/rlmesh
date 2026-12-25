@@ -3,20 +3,17 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard},
 };
+use crate::border::{Handle, Out};
 use crate::cancel::RLMeshExtCancelToken;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVectorEnv};
-use crate::env_factory::{RLMeshEnvFactory, borrow_factory};
+use crate::env_factory::{FactoryBorrow, RLMeshEnvFactory, Scope, borrow_factory};
 use crate::env_server::RLMeshEnvServer;
 use crate::ffi;
-use crate::model_api::{RLMeshModel, require};
+use crate::model_api::RLMeshModel;
 use crate::run_hooks::{self, RLMeshRunHooks};
 use crate::run_results::{self, RLMeshRunResult};
-use crate::value::handle::write_out;
 use std::ffi::{c_char, c_void};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, Mutex};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshModelTarget {
@@ -31,10 +28,10 @@ pub struct RLMeshEnvTarget {
     pub address: *const c_char,
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_model_target(p: *mut RLMeshModel) -> RLMeshModelTarget {
+pub extern "C" fn rlmesh_model_target(p: Handle<RLMeshModel>) -> RLMeshModelTarget {
     RLMeshModelTarget {
         kind: 1,
-        handle: p.cast(),
+        handle: p.as_ptr().cast(),
     }
 }
 #[unsafe(no_mangle)]
@@ -48,10 +45,10 @@ pub extern "C" fn rlmesh_address_target(p: *const c_char) -> RLMeshEnvTarget {
 macro_rules! target {
     ($f:ident,$ty:ty,$kind:expr) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn $f(p: *const $ty) -> RLMeshEnvTarget {
+        pub extern "C" fn $f(p: Handle<$ty>) -> RLMeshEnvTarget {
             RLMeshEnvTarget {
                 kind: $kind,
-                handle: p.cast(),
+                handle: p.as_ptr().cast(),
                 address: std::ptr::null(),
             }
         }
@@ -67,8 +64,8 @@ pub struct RLMeshRunOptions {
     pub struct_size: usize,
     pub seeds: *const i64,
     pub seeds_len: usize,
-    pub hooks: *mut RLMeshRunHooks,
-    pub cancel: *const RLMeshExtCancelToken,
+    pub hooks: Handle<RLMeshRunHooks>,
+    pub cancel: Handle<RLMeshExtCancelToken>,
     pub episodes: u64,
     pub max_episode_steps: u64,
     pub max_episode_seconds: f64,
@@ -86,10 +83,12 @@ pub struct RLMeshRunOptions {
     pub suites: *const *const c_char,
     pub suites_len: usize,
 }
-pub(crate) unsafe fn options(
+type HeldHooks = Arc<Mutex<run_hooks::Hooks>>;
+unsafe fn options(
     p: *const RLMeshRunOptions,
-) -> Result<rlmesh::RunOptions<'static>, CapiError> {
+) -> Result<(rlmesh::RunOptions<'static>, Option<HeldHooks>), CapiError> {
     let mut r = rlmesh::RunOptions::default();
+    let mut hooks = None;
     if let Some(o) = unsafe { sizing::read(p, "RLMeshRunOptions") }? {
         if o._reserved != [0; 1] {
             return Err(CapiError::type_error(
@@ -116,14 +115,18 @@ pub(crate) unsafe fn options(
         r.post_quantum_integrity = o.post_quantum_integrity;
         r.instruction = unsafe { ffi::text(o.instruction) }?;
         r.trial_index_base = o.trial_index_base;
-        r.cancel = unsafe { o.cancel.as_ref() }.map(|c| c.0.clone());
+        r.cancel = o.cancel.get().map(|c| c.0.clone());
+        hooks = run_hooks::hold(&o.hooks);
     }
-    Ok(r)
+    Ok((r, hooks))
 }
-/// The model a target names, held for as long as the run or binding lives; `None` is random.
+/// Held for as long as the run or binding lives; `None` is random.
 pub(crate) unsafe fn model(t: RLMeshModelTarget) -> Result<Option<Box<RLMeshModel>>, CapiError> {
     match t.kind {
-        1 => Ok(Some(Box::new(unsafe { require(t.handle.cast()) }?.clone()))),
+        1 => {
+            let model = unsafe { Handle::of(t.handle.cast::<RLMeshModel>()) };
+            Ok(Some(Box::new(model.require("model")?.clone())))
+        }
         3 => Ok(None),
         _ => Err(CapiError::invalid_arg(
             "invalid or unsupported model target",
@@ -138,49 +141,93 @@ pub(crate) unsafe fn target<'a>(model: &Option<Box<RLMeshModel>>) -> rlmesh::Mod
         None => rlmesh::RANDOM_SAMPLE.into(),
     }
 }
-pub(crate) unsafe fn with_env<R>(
-    t: RLMeshEnvTarget,
-    f: impl FnOnce(rlmesh::EnvTarget<'_>) -> Result<R, CapiError>,
-) -> Result<R, CapiError> {
-    match t.kind {
-        1 => f(unsafe { ffi::text(t.address) }?
-            .ok_or_else(|| CapiError::invalid_arg("null address"))?
-            .into()),
-        2 => f(unsafe { crate::env_server::require(t.handle.cast()) }?
-            .server()
-            .into()),
-        5 => {
-            let h = unsafe { t.handle.cast::<RLMeshEnv>().as_ref() }
-                .ok_or_else(|| CapiError::invalid_arg("null env"))?;
-            let _claim = Claim::new(&h.leased)?;
-            let mut env = BorrowedEnv {
-                inner: Arc::clone(&h.inner),
-                stopped: Arc::new(AtomicBool::new(false)),
-            };
-            let result = f((&mut env).into());
-            env.stopped.store(true, Ordering::Release);
-            env.finish(false);
-            result
+/// What a run or a binding borrows its env from, in allocations that stay in place. It drops after
+/// the run or binding: a local env first stops the callbacks they left behind.
+pub(crate) enum Backing {
+    Address(String),
+    Server(Arc<crate::env_server::Served>),
+    Env {
+        ptr: *mut BorrowedEnv,
+        _claim: Claim,
+    },
+    Vector {
+        ptr: *mut BorrowedVectorEnv,
+        _claim: Claim,
+    },
+    Factory(*mut FactoryBorrow),
+}
+// SAFETY: the pointers own Send allocations, which only the run or the locked binding drives.
+unsafe impl Send for Backing {}
+impl Backing {
+    /// # Safety
+    /// `t` came from C, and its handle is live.
+    pub(crate) unsafe fn new(t: RLMeshEnvTarget) -> Result<Self, CapiError> {
+        Ok(match t.kind {
+            1 => Self::Address(
+                unsafe { ffi::text(t.address) }?
+                    .ok_or_else(|| CapiError::invalid_arg("null address"))?,
+            ),
+            2 => Self::Server(crate::env_server::require(&unsafe {
+                Handle::of(t.handle.cast())
+            })?),
+            5 => {
+                let env = unsafe { Handle::of(t.handle.cast::<RLMeshEnv>()) };
+                let h = env.require("env")?;
+                Self::Env {
+                    _claim: Claim::new(&h.leased)?,
+                    ptr: Box::into_raw(Box::new(BorrowedEnv::new(Arc::clone(&h.inner)))),
+                }
+            }
+            6 => {
+                let env = unsafe { Handle::of(t.handle.cast::<RLMeshVectorEnv>()) };
+                let h = env.require("vector env")?;
+                Self::Vector {
+                    _claim: Claim::new(&h.leased)?,
+                    ptr: Box::into_raw(Box::new(BorrowedVectorEnv::new(Arc::clone(&h.inner)))),
+                }
+            }
+            7 => Self::Factory(Box::into_raw(Box::new(borrow_factory(&unsafe {
+                Handle::of(t.handle.cast())
+            })?))),
+            _ => return Err(CapiError::invalid_arg("invalid or unsupported env target")),
+        })
+    }
+    /// The factory's hooks find it through the scope, which a caller keeps around each call.
+    pub(crate) fn scope(&self) -> Option<Scope> {
+        if let Self::Factory(p) = self {
+            Some(unsafe { FactoryBorrow::scope(*p) })
+        } else {
+            None
         }
-        6 => {
-            let h = unsafe { t.handle.cast::<RLMeshVectorEnv>().as_ref() }
-                .ok_or_else(|| CapiError::invalid_arg("null vector env"))?;
-            let _claim = Claim::new(&h.leased)?;
-            let mut env = BorrowedVectorEnv {
-                inner: Arc::clone(&h.inner),
-                stopped: Arc::new(AtomicBool::new(false)),
-            };
-            let result = f(rlmesh::EnvTarget::vector(&mut env));
-            env.stopped.store(true, Ordering::Release);
-            env.finish(false);
-            result
+    }
+    /// # Safety
+    /// Called once, and this backing outlives the target.
+    pub(crate) unsafe fn target(&self) -> rlmesh::EnvTarget<'static> {
+        match self {
+            Self::Address(address) => address.clone().into(),
+            Self::Server(s) => unsafe { &*Arc::as_ptr(s) }.server().into(),
+            Self::Env { ptr, .. } => unsafe { &mut **ptr }.into(),
+            Self::Vector { ptr, .. } => rlmesh::EnvTarget::vector(unsafe { &mut **ptr }),
+            Self::Factory(p) => unsafe { FactoryBorrow::target(*p) },
         }
-        7 => {
-            let mut factory = borrow_factory(t.handle.cast())?;
-            let _scope = factory.scope();
-            f(factory.target())
+    }
+}
+impl Drop for Backing {
+    fn drop(&mut self) {
+        match self {
+            Self::Address(_) | Self::Server(_) => {}
+            Self::Env { ptr, .. } => {
+                let env = unsafe { Box::from_raw(*ptr) };
+                env.stop();
+                env.finish(false);
+            }
+            Self::Vector { ptr, .. } => {
+                let env = unsafe { Box::from_raw(*ptr) };
+                env.stop();
+                env.finish(false);
+            }
+            Self::Factory(p) => drop(unsafe { Box::from_raw(*p) }),
         }
-        _ => Err(CapiError::invalid_arg("invalid or unsupported env target")),
     }
 }
 #[unsafe(no_mangle)]
@@ -188,29 +235,26 @@ pub unsafe extern "C" fn rlmesh_run(
     model_target: RLMeshModelTarget,
     env: RLMeshEnvTarget,
     p: *const RLMeshRunOptions,
-    out: *mut *mut RLMeshRunResult,
+    out: Out<*mut RLMeshRunResult>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
+        out.clear()?;
         let held = unsafe { model(model_target) }?;
-        let opts = unsafe { options(p) }?;
-        let raw = unsafe { sizing::read(p, "RLMeshRunOptions") }?;
-        let hooks = raw.and_then(|o| unsafe { run_hooks::hold(o.hooks) });
+        let (opts, hooks) = unsafe { options(p) }?;
+        let token = opts.cancel.clone().unwrap_or_default();
         let mut hooks = hooks.as_deref().map(run_hooks::lock).transpose()?;
         let options = rlmesh::RunOptions {
-            hooks: hooks.as_deref_mut().map(|h| h as &mut dyn rlmesh::RunHooks),
+            hooks: hooks.as_deref_mut().map(run_hooks::Hooks::inner),
+            cancel: Some(token.clone()),
             ..opts
         };
-        let token = options.cancel.clone().unwrap_or_default();
-        let options = rlmesh::RunOptions {
-            cancel: Some(token.clone()),
-            ..options
-        };
-        let result = rlmesh::binding::interruptible(&token, || unsafe {
-            with_env(env, |e| Ok(rlmesh::run(target(&held), e, options)?))
+        let cancelled = |err: &CapiError| err.status == RLMeshStatus::Cancelled;
+        let result = rlmesh::binding::interruptible(&token, cancelled, || {
+            let backing = unsafe { Backing::new(env) }?;
+            let _scope = backing.scope();
+            // SAFETY: the model and the backing outlive the run.
+            let (model, env) = unsafe { (target(&held), backing.target()) };
+            Ok::<_, CapiError>(rlmesh::run(model, env, options)?)
         })?;
         run_results::output(out, result)
     })

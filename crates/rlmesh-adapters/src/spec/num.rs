@@ -1,5 +1,4 @@
-//! Deserialization of the spec's non-negative integer fields (dim, count, index) with an error
-//! that names the field's domain instead of the Rust type; the wire form stays a JSON integer.
+//! A refusal here names what the field takes, not the Rust type.
 
 use std::fmt;
 

@@ -3,19 +3,14 @@ use alloc::vec::Vec;
 
 use rlmesh_protocol::wire::PartPath;
 
-/// One part as its map declares it: what a robot knows of it before a host has normalised it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Authored {
-    /// Its path.
     pub path: String,
-    /// Whether it takes commands.
     pub commanded: bool,
-    /// Its declared safe behaviour.
     pub safe: Option<String>,
 }
 
-/// The parts of `json`, in order, or `None` when `json` isn't one JSON object (well formed
-/// throughout) whose keys are distinct valid part paths.
+/// `None` unless all of `json` is well formed and its keys are distinct part paths.
 pub fn parts(json: &str) -> Option<Vec<Authored>> {
     let mut s = Scanner {
         b: json.as_bytes(),

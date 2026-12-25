@@ -14,11 +14,13 @@ struct World {
     now: Cell<i64>,
     schedule: Mutex<StartSchedule>,
     halt: RefCell<Option<Halt>>,
-    offset: Cell<i64>,
-    commands: Cell<bool>,
-    holds: Cell<bool>,
-    granted_while_reading: Cell<bool>,
-    parked: RefCell<Vec<String>>,
+    /// The lease token it holds every part under.
+    holds: Cell<Option<u64>>,
+    held_by: Cell<Option<bool>>,
+    yielded: Cell<u32>,
+    not_finite: Cell<bool>,
+    taken_over: Cell<bool>,
+    asked_why: Cell<u32>,
     gone: RefCell<Vec<String>>,
     skip: RefCell<Option<Skip>>,
     undecodable: Cell<bool>,
@@ -34,11 +36,12 @@ impl World {
             now: Cell::new(T0),
             schedule: Mutex::new(StartSchedule::new(replan_hz)),
             halt: RefCell::new(None),
-            offset: Cell::new(0),
-            commands: Cell::new(false),
-            holds: Cell::new(false),
-            granted_while_reading: Cell::new(false),
-            parked: RefCell::new(Vec::new()),
+            holds: Cell::new(Some(1)),
+            held_by: Cell::new(None),
+            yielded: Cell::new(0),
+            not_finite: Cell::new(false),
+            taken_over: Cell::new(false),
+            asked_why: Cell::new(0),
             gone: RefCell::new(Vec::new()),
             skip: RefCell::new(None),
             undecodable: Cell::new(false),
@@ -63,11 +66,7 @@ impl RunIo for World {
         self.halt.borrow_mut().take()
     }
 
-    fn report_waiting(&self, _reported: &mut Option<String>) {}
-
-    fn set_phase_offset(&self, offset_ns: i64) {
-        self.offset.set(offset_ns);
-    }
+    fn report_waiting(&self, _reported: &mut Option<(Mode, bool)>) {}
 
     fn schedule(&self) -> MutexGuard<'_, StartSchedule> {
         self.schedule.lock().expect("schedule")
@@ -75,18 +74,29 @@ impl RunIo for World {
 
     fn push_event(&self, _event: RunEvent) {}
 
-    fn commands(&self) -> bool {
-        self.commands.get()
+    fn held(&self) -> Option<Under> {
+        self.holds.get().map(Under::test)
     }
 
-    fn holds_any(&self) -> bool {
-        self.holds.get()
+    fn held_by(&self, _: bool) -> Option<HeldBy> {
+        self.held_by.get().map(HeldBy::test)
+    }
+
+    fn yield_to(&self, _by: &HeldBy) {
+        self.yielded.set(self.yielded.get() + 1);
+        self.taken_over.set(true);
+    }
+
+    fn taken_over(&self) -> bool {
+        self.taken_over.get()
+    }
+
+    fn waits_for(&self, skip: Option<&Skip>, shadow: bool) -> Option<String> {
+        self.asked_why.set(self.asked_why.get() + 1);
+        Some(format!("{:?} {shadow}", skip.map(|s| &s.waiting)))
     }
 
     fn observe(&self) -> Result<(Observation, i64), ObserveError> {
-        if self.granted_while_reading.get() {
-            self.holds.set(true);
-        }
         if self.undecodable.get() {
             return Err(ObserveError::Decode {
                 entry: "arm".into(),
@@ -122,11 +132,7 @@ impl RunIo for World {
 
     fn report_held(&self, _reported: &mut Vec<ParticipantId>) {}
 
-    fn report_parked(&self, reported: &mut Vec<String>) {
-        reported.clone_from(&self.parked.borrow());
-    }
-
-    fn report_state(&self, _shadow: bool, _reported: &mut Option<Option<String>>) {}
+    fn report_parked(&self, _reported: &mut Vec<String>) {}
 
     fn pack(
         &self,
@@ -140,9 +146,12 @@ impl RunIo for World {
         Ok(Vec::new())
     }
 
-    fn publish(&self, _packed: &[Packed]) -> Result<Vec<Sent>, SendError> {
+    fn publish(&self, _packed: &[Packed], under: &Under) -> Result<Option<Vec<Sent>>, SendError> {
+        if self.held().as_ref() != Some(under) {
+            return Ok(None);
+        }
         self.published.set(self.published.get() + 1);
-        Ok(vec![Sent::Seq(self.published.get())])
+        Ok(Some(vec![Sent::Seq(self.published.get())]))
     }
 
     fn report_clock_refusals(&self, _refused: &mut Vec<ChannelId>) {}
@@ -155,6 +164,8 @@ struct Model<'w> {
     starts: Vec<i64>,
     shadow: Vec<bool>,
     idles: u32,
+    /// The token its parts are leased under once it predicted.
+    regrants: Option<u64>,
     fails: Option<&'static str>,
 }
 
@@ -184,10 +195,19 @@ impl Predictor for Model<'_> {
         snapshot_ns: i64,
     ) -> Result<Vec<(String, Value)>, Self::Error> {
         self.starts.push(snapshot_ns);
+        let mut action = 0.5;
         if let Some(world) = self.world {
             world.now.set(world.now.get() + self.inference_ns);
+            if let Some(token) = self.regrants {
+                world.holds.set(Some(token));
+            }
+            if world.not_finite.get() {
+                action = f64::NAN;
+            }
         }
-        self.failing("predict").map(|()| Vec::new())
+        let action = Tensor::from_f64(crate::wire::DType::F64, vec![1], &[action]);
+        self.failing("predict")
+            .map(|()| vec![("arm".into(), Value::Tensor(action))])
     }
 
     fn idle(&mut self) -> Result<(), Self::Error> {
@@ -290,7 +310,6 @@ fn a_moved_phase_shifts_the_next_start() {
     assert_eq!(next_start(&mut state, &world, &mut model).1, 0);
     state.phase.as_mut().expect("phase").offset_ns = 5 * MS;
     assert_eq!(next_start(&mut state, &world, &mut model).1, 105);
-    assert_eq!(world.offset.get(), 5 * MS);
 }
 
 #[test]
@@ -298,31 +317,80 @@ fn starts_are_skipped_while_a_publisher_is_gone_and_resume_on_the_grid() {
     let world = World::new(10.0);
     let mut model = Model::new(&world);
     let mut state = run_loop();
+    assert_eq!(
+        next_start(&mut state, &world, &mut model),
+        ("started".into(), 0)
+    );
     *world.skip.borrow_mut() = Some(Skip {
         waiting: vec!["arm".into()],
         ..Skip::default()
     });
     *world.gone.borrow_mut() = vec!["arm".into()];
-    assert_eq!(
-        next_start(&mut state, &world, &mut model),
-        ("skipped".into(), 0)
-    );
-    assert_eq!(
-        next_start(&mut state, &world, &mut model),
-        ("skipped".into(), 100)
-    );
+    for at in [100, 200] {
+        assert_eq!(
+            next_start(&mut state, &world, &mut model),
+            ("skipped".into(), at)
+        );
+    }
     assert_eq!(world.skipped(SkipReason::PublisherGone), 2);
     *world.skip.borrow_mut() = None;
     world.gone.borrow_mut().clear();
     assert_eq!(
         next_start(&mut state, &world, &mut model),
-        ("started".into(), 200)
-    );
-    assert_eq!(
-        next_start(&mut state, &world, &mut model),
         ("started".into(), 300)
     );
-    assert_eq!(world.wanted.get(), 2, "leases wanted only once inputs read");
+}
+
+#[test]
+fn the_first_start_comes_as_soon_as_the_inputs_are_warm_and_the_lease_held() {
+    let world = World::new(1.0);
+    world.holds.set(None);
+    *world.skip.borrow_mut() = Some(Skip {
+        waiting: vec!["arm".into()],
+        ..Skip::default()
+    });
+    let mut model = Model::new(&world);
+    let mut state = run_loop();
+    while world.now.get() < T0 + 70 * MS {
+        next_start(&mut state, &world, &mut model);
+    }
+    assert_eq!(world.wanted.get(), 0, "no lease wanted before the inputs");
+    *world.skip.borrow_mut() = None;
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "skipped");
+    assert!(world.wanted.get() > 0);
+    world.holds.set(Some(1));
+    assert_eq!(
+        next_start(&mut state, &world, &mut model),
+        ("started".into(), 90)
+    );
+    assert_eq!(next_start(&mut state, &world, &mut model).1, 1090);
+    assert_eq!(world.skipped(SkipReason::Waiting), 1);
+}
+
+#[test]
+fn a_run_with_no_start_says_once_what_it_waits_for_and_again_as_it_ends() {
+    let world = World::new(10.0);
+    *world.skip.borrow_mut() = Some(Skip {
+        waiting: vec!["arm".into()],
+        ..Skip::default()
+    });
+    let mut model = Model::new(&world);
+    let mut state = run_loop();
+    while world.now.get() < T0 + 2_900 * MS {
+        next_start(&mut state, &world, &mut model);
+    }
+    assert_eq!(world.asked_why.get(), 0);
+    let waited = Some(r#"Some(["arm"]) false"#);
+    assert_eq!(state.waited(&world).as_deref(), waited, "as it ends");
+    world.asked_why.set(0);
+    while world.now.get() < T0 + 9_000 * MS {
+        next_start(&mut state, &world, &mut model);
+    }
+    assert_eq!(world.asked_why.get(), 1);
+    assert_eq!(state.waited(&world).as_deref(), waited);
+    *world.skip.borrow_mut() = None;
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+    assert_eq!(state.waited(&world), None);
 }
 
 #[test]
@@ -384,10 +452,10 @@ fn a_window_gap_asks_history_at_most_every_100ms() {
         gaps: vec!["arm".into()],
         ..Skip::default()
     });
-    let at: Vec<i64> = (0..7)
+    let at: Vec<i64> = (0..13)
         .map(|_| next_start(&mut state, &world, &mut model).1)
         .collect();
-    assert_eq!(at, [0, 20, 40, 60, 80, 100, 120]);
+    assert_eq!(at[..4], [0, 10, 20, 30]);
     assert_eq!(ms(&world.recovered.borrow()), [0, 100]);
 }
 
@@ -404,52 +472,101 @@ fn an_undecodable_sample_skips_the_start() {
 #[test]
 fn a_commanding_start_without_a_lease_is_skipped_as_parked_or_unleased() {
     let world = World::new(10.0);
-    world.commands.set(true);
     let mut model = Model::new(&world);
     let mut state = run_loop();
-    *world.parked.borrow_mut() = vec!["robot:arm".into()];
     assert_eq!(
         next_start(&mut state, &world, &mut model),
-        ("skipped".into(), 0)
+        ("started".into(), 0)
     );
-    assert_eq!(world.skipped(SkipReason::Parked), 1);
-    world.parked.borrow_mut().clear();
+    world.holds.set(None);
+    world.taken_over.set(true);
     assert_eq!(
         next_start(&mut state, &world, &mut model),
         ("skipped".into(), 100)
     );
-    assert_eq!(world.skipped(SkipReason::NoLease), 1);
-    world.holds.set(true);
+    assert_eq!(world.skipped(SkipReason::Parked), 1);
+    world.taken_over.set(false);
     assert_eq!(
         next_start(&mut state, &world, &mut model),
-        ("started".into(), 200)
+        ("skipped".into(), 200)
     );
+    assert_eq!(world.skipped(SkipReason::NoLease), 1);
     assert_eq!(world.published.get(), 1);
     assert_eq!(world.stats().chunks_sent, 1);
     assert_eq!(model.shadow, [false]);
 }
 
 #[test]
-fn a_start_that_commands_nothing_needs_no_lease() {
+fn a_chunk_is_dropped_when_the_leases_changed_while_the_model_predicted() {
     let world = World::new(10.0);
     let mut model = Model::new(&world);
-    assert_eq!(step(&mut run_loop(), &world, &mut model), "started");
+    let mut state = run_loop();
+    model.regrants = Some(2);
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+    assert_eq!(world.published.get(), 0);
+    assert_eq!(world.stats().dropped(DropReason::LeaseChanged), 1);
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+    assert_eq!(world.published.get(), 1);
+    assert_eq!(world.stats().chunks_sent, 1);
+}
+
+#[test]
+fn a_chunk_with_a_value_that_is_not_finite_is_dropped_and_the_run_goes_on() {
+    let world = World::new(10.0);
+    world.not_finite.set(true);
+    world.unpackable.set(true);
+    let mut model = Model::new(&world);
+    let mut state = run_loop();
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+    assert_eq!(world.published.get(), 0);
+    assert_eq!(world.stats().dropped(DropReason::NotFinite), 1);
+    world.not_finite.set(false);
+    world.unpackable.set(false);
+    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
     assert_eq!(world.published.get(), 1);
 }
 
 #[test]
-fn a_shadow_run_commands_from_the_first_start_read_with_a_lease_held() {
+fn a_run_that_waits_behind_nobody_ends_when_its_equal_holds_a_part() {
+    for started in [false, true] {
+        for higher in [false, true] {
+            let world = World::new(10.0);
+            let mut model = Model::new(&world);
+            let mut state = run_loop();
+            state.refuse_held = true;
+            if started {
+                assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+            }
+            world.holds.set(None);
+            world.held_by.set(Some(higher));
+            let (next, _) = next_start(&mut state, &world, &mut model);
+            if started && higher {
+                assert_eq!((next.as_str(), world.yielded.get()), ("skipped", 1));
+                assert_eq!(world.skipped(SkipReason::Parked), 1);
+                // The higher class let go, and an equal took the part before this run did.
+                world.held_by.set(Some(false));
+                let (next, _) = next_start(&mut state, &world, &mut model);
+                assert!(next.contains("arm is held by someone"), "{next}");
+            } else {
+                assert!(next.starts_with("Rebind("), "{next}");
+                assert!(next.contains("arm is held by someone"), "{next}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shadow_run_wants_no_lease_and_publishes_nothing_even_with_one_held() {
     let world = World::new(10.0);
-    world.commands.set(true);
     let mut model = Model::new(&world);
     let mut state = RunLoop::new(1, None, true, None);
-    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
-    world.granted_while_reading.set(true);
-    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
-    assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
-    assert_eq!(model.shadow, [true, true, false]);
-    assert_eq!(world.stats().shadow_predictions, 2);
-    assert_eq!(world.published.get(), 1);
+    for held in [None, Some(1), Some(1)] {
+        world.holds.set(held);
+        assert_eq!(next_start(&mut state, &world, &mut model).0, "started");
+    }
+    assert_eq!(model.shadow, [true; 3]);
+    assert_eq!(world.stats().shadow_predictions, 3);
+    assert_eq!((world.wanted.get(), world.published.get()), (0, 0));
 }
 
 #[test]

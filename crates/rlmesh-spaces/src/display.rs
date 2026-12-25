@@ -1,9 +1,7 @@
-//! Human-readable, Gymnasium-style [`Display`] for space specs.
-
 use core::fmt;
 
 use crate::dtype::DType;
-use crate::scalar::decode_scalars;
+use crate::scalar::{Scalar, decode_scalars, encode_scalars};
 use crate::types::{BoxBounds, BoxSpec, SpaceKind, SpaceSpec};
 
 impl fmt::Display for SpaceSpec {
@@ -85,23 +83,30 @@ fn fmt_shape(shape: &[i64]) -> String {
 
 fn box_bounds_summary(spec: &BoxSpec, dtype: DType) -> (String, String) {
     match &spec.bounds {
-        Some(BoxBounds::Uniform(bounds)) => (fmt_f64(bounds.low), fmt_f64(bounds.high)),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            typed_one(&bounds.low, dtype),
-            typed_one(&bounds.high, dtype),
-        ),
-        Some(BoxBounds::Elementwise(_)) | Some(BoxBounds::TypedElementwise(_)) => {
-            ("[…]".to_string(), "[…]".to_string())
-        }
-        Some(BoxBounds::Unbounded(_)) | None => ("-inf".to_string(), "inf".to_string()),
+        Some(BoxBounds::Uniform { low, high }) => (one(low, dtype), one(high, dtype)),
+        Some(BoxBounds::Elementwise { .. }) => ("[…]".to_string(), "[…]".to_string()),
+        Some(BoxBounds::Unbounded) | None => ("-inf".to_string(), "inf".to_string()),
     }
 }
 
-fn typed_one(bytes: &[u8], dtype: DType) -> String {
+fn one(bytes: &[u8], dtype: DType) -> String {
     match decode_scalars(bytes, dtype) {
-        Ok(scalars) if !scalars.is_empty() => fmt_f64(scalars[0].to_f64(dtype)),
+        Ok(scalars) if !scalars.is_empty() => fmt_f64(shortest(scalars[0], dtype)),
         _ => "?".to_string(),
     }
+}
+
+/// The value with the fewest digits that `dtype` holds as `scalar`.
+fn shortest(scalar: Scalar, dtype: DType) -> f64 {
+    let value = scalar.to_f64(dtype);
+    if !dtype.is_float() {
+        return value;
+    }
+    let held = encode_scalars(&[scalar], dtype);
+    (0..17)
+        .filter_map(|digits| format!("{value:.digits$e}").parse::<f64>().ok())
+        .find(|short| encode_scalars(&[Scalar::Float(*short)], dtype) == held)
+        .unwrap_or(value)
 }
 
 fn fmt_f64(value: f64) -> String {
@@ -163,6 +168,30 @@ mod tests {
                 .unwrap()
                 .to_string(),
             "MultiDiscrete([3, 2])"
+        );
+    }
+
+    #[test]
+    fn a_float_bound_prints_as_the_shortest_text_its_dtype_reads_back() {
+        let text = |low, high, dtype| {
+            let space = BoxSpaceBuilder::scalar(low, high, vec![1]).dtype(dtype);
+            space.build().unwrap().to_string()
+        };
+        assert_eq!(
+            text(-0.1, 0.1, DType::Float32),
+            "Box(-0.1, 0.1, (1,), float32)"
+        );
+        assert_eq!(
+            text(0.05, 0.7, DType::Float16),
+            "Box(0.05, 0.7, (1,), float16)"
+        );
+        assert_eq!(
+            text(-1.0 / 3.0, 0.1, DType::Float64),
+            "Box(-0.3333333333333333, 0.1, (1,), float64)"
+        );
+        assert_eq!(
+            text(0.0, 255.0, DType::Uint8),
+            "Box(0.0, 255.0, (1,), uint8)"
         );
     }
 

@@ -32,7 +32,6 @@ use render::{Style, write_error, write_heading, write_key_value};
 use rlmesh_managed::cli::ProfileStore;
 pub use rlmesh_managed::cli::Settings;
 
-/// Runs the CLI with settings taken from the environment.
 pub async fn run_cli(
     argv: Vec<OsString>,
     stdout: &mut impl Write,
@@ -51,8 +50,6 @@ pub async fn run_cli(
     .await
 }
 
-/// Runs the CLI with explicit settings (file locations, API key), so a test
-/// or an embedder can confine it without touching the process environment.
 pub async fn run_cli_in(
     settings: Settings,
     argv: Vec<OsString>,
@@ -72,8 +69,7 @@ pub async fn run_cli_in(
     .await
 }
 
-/// `settings` is asked only by the commands that load a profile, and by `doctor`, which reports
-/// its error: a broken variable stops no other command.
+/// `settings` is asked only by the commands that need it: a broken variable stops no other.
 async fn run(
     settings: impl Fn() -> Result<Settings>,
     argv: Vec<OsString>,
@@ -250,8 +246,6 @@ fn eval_report(args: &cli::EvalReportArgs, stdout: &mut impl Write) -> Result<()
     Ok(())
 }
 
-/// The arguments the binary stands for when started under another name
-/// (a `docker-credential-rlmesh` or `rlmeshd` link to `rlmesh`).
 pub fn invoked_as(argv0: &OsStr) -> &'static [&'static str] {
     match std::path::Path::new(argv0)
         .file_stem()
@@ -263,8 +257,6 @@ pub fn invoked_as(argv0: &OsStr) -> &'static [&'static str] {
     }
 }
 
-/// Terminal entrypoint shared by the `rlmesh` and `docker-credential-rlmesh`
-/// binaries; `prefix` routes the latter to its subcommand.
 pub async fn run_terminal(prefix: &[&str]) -> i32 {
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();

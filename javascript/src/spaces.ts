@@ -103,7 +103,6 @@ export const isLeaf = (space: Space): space is Box | Discrete | Text =>
 export const elementsOf = (shape: readonly number[]) =>
   shape.reduce((product, n) => product * n, 1);
 
-/** Refuses what is no space, or has one among its spaces that is none. */
 export function checkSpace(what: string, space: unknown): void {
   if (typeof space !== "object" || space === null)
     throw refusal(what, space, "a space, such as spaces.box");
@@ -133,7 +132,6 @@ function arrangeGroup(space: object, value: unknown, path: string): unknown {
   return Array.isArray(space) ? arranged.map(([, one]) => one) : Object.fromEntries(arranged);
 }
 
-/** A space in the form that every language of RLMesh reads. */
 export function spaceJson(space: Space): object {
   if (Array.isArray(space))
     return { kind: "tuple", shape: [], details: { spaces: space.map(spaceJson) } };
@@ -157,8 +155,5 @@ export function spaceJson(space: Space): object {
       details: { min_length: 0, max_length: space.maxLength, charset: "" },
     };
   const { low, high, dtype, shape } = space;
-  const bounds = dtype.startsWith("float")
-    ? { bounds_kind: "uniform", low, high }
-    : { bounds_kind: "typed_uniform", low: [low], high: [high] };
-  return { kind: "box", shape, dtype, details: bounds };
+  return { kind: "box", shape, dtype, details: { bounds_kind: "uniform", low, high } };
 }

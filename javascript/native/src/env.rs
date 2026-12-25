@@ -1,5 +1,3 @@
-//! An environment whose code is JavaScript: served at an address, or run in this process.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +12,7 @@ use rlmesh::{ENV_TICK_HZ_KEY, EnvServer, EnvServerOptions, InfoDict, Metadata, V
 use rlmesh_adapters::v1::space_spec_from_json;
 use tokio_util::sync::CancellationToken;
 
-use crate::call::{Callback, ask, blocking};
+use crate::call::{Callback, Thrown, ask, blocking};
 use crate::errors::{core_err, invalid};
 use crate::value::{Js, shaped};
 
@@ -26,15 +24,18 @@ pub struct ResetCall {
     pub copy: u32,
     pub seed: Option<i64>,
     pub options: Js,
+    /// Whether the call names this copy alone, so that a server told to stop meanwhile refuses it.
+    pub alone: bool,
 }
 
 #[napi(object, object_from_js = false)]
 pub struct StepCall {
     pub copy: u32,
     pub action: Js,
+    pub alone: bool,
 }
 
-/// What `reset` or `step` answered. A reset has only the first two.
+/// A reset has only the first two.
 #[napi(object, object_to_js = false)]
 pub struct Transition {
     pub observation: Js,
@@ -42,10 +43,11 @@ pub struct Transition {
     pub reward: Option<f64>,
     pub terminated: Option<bool>,
     pub truncated: Option<bool>,
+    /// The server was told to stop before the call reached the environment.
+    pub late: Option<bool>,
 }
 
-/// An environment as the package describes it. Spaces and tags are JSON. Each function serves every
-/// copy, and takes the copy's number.
+/// Spaces and tags are JSON. Each function serves every copy, and takes the copy's number.
 #[napi(object, object_to_js = false)]
 pub struct NativeEnv {
     pub copies: u32,
@@ -64,7 +66,7 @@ pub fn space(json: &str) -> Result<Space> {
     Ok(Space::new(space_spec_from_wire(spec)))
 }
 
-/// One copy, called from a thread of the library.
+/// Called from a thread of the library.
 struct JsEnv {
     env: Arc<NativeEnv>,
     copy: u32,
@@ -74,7 +76,6 @@ struct JsEnv {
 }
 
 impl NativeEnv {
-    /// Its copies, with its tags in their contract.
     pub fn into_copies(self, stop: &CancellationToken) -> Result<Vec<Box<dyn rlmesh::Env + Send>>> {
         let (observation_space, action_space) =
             (space(&self.observation_space)?, space(&self.action_space)?);
@@ -102,6 +103,17 @@ impl NativeEnv {
 }
 
 impl JsEnv {
+    fn answered(answer: std::result::Result<Transition, Thrown>) -> rlmesh::Result<Transition> {
+        match answer.map_err(|thrown| thrown.in_environment())? {
+            Transition {
+                late: Some(true), ..
+            } => Err(rlmesh::Error::environment(
+                rlmesh::lockstep::STOPPED_SERVING,
+            )),
+            next => Ok(next),
+        }
+    }
+
     fn observed(&self, next: Transition) -> (Value, InfoDict) {
         let observation = shaped(self.observation_space.spec(), next.observation.0);
         let info = match next.info.0 {
@@ -138,9 +150,10 @@ impl rlmesh::Env for JsEnv {
             copy: self.copy,
             seed,
             options: Js(Value::Dict(options.cloned().unwrap_or_default())),
+            alone: rlmesh::binding::env::call_stop().is_some(),
         };
         let next = ask(&self.env.reset, call, &self.stop, CALL_GRACE)?;
-        Ok(self.observed(next.map_err(|thrown| thrown.in_environment())?))
+        Ok(self.observed(Self::answered(next)?))
     }
 
     fn step(
@@ -150,9 +163,9 @@ impl rlmesh::Env for JsEnv {
         let call = StepCall {
             copy: self.copy,
             action: Js(action.unwrap_or(Value::None)),
+            alone: rlmesh::binding::env::call_stop().is_some(),
         };
-        let next = ask(&self.env.step, call, &self.stop, CALL_GRACE)?
-            .map_err(|thrown| thrown.in_environment())?;
+        let next = Self::answered(ask(&self.env.step, call, &self.stop, CALL_GRACE)?)?;
         let (reward, terminated, truncated) = (
             next.reward.unwrap_or(0.0),
             next.terminated.unwrap_or(false),
@@ -174,14 +187,12 @@ impl rlmesh::Env for JsEnv {
     }
 }
 
-/// A served environment.
 #[napi]
 pub struct NativeEnvServer {
     server: Arc<EnvServer>,
     stop: CancellationToken,
 }
 
-/// Serves every copy of `env` at `address`, from the library's own threads.
 #[napi]
 pub async fn serve_env(env: NativeEnv, address: Option<String>) -> Result<NativeEnvServer> {
     let stop = CancellationToken::new();
@@ -207,7 +218,6 @@ impl NativeEnvServer {
         self.server.address().to_string()
     }
 
-    /// Resolves once the server has stopped, or rejects with why it failed.
     #[napi]
     pub async fn wait(&self) -> Result<()> {
         let stopped = self.server.wait_async(None).await;

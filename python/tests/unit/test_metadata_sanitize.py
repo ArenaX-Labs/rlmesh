@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import time
 from collections import namedtuple
-from collections.abc import Callable
 from enum import Enum, IntEnum
-from typing import Any, TypeVar, cast
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -120,26 +118,11 @@ class _RichInfoEnv:
         return None
 
 
-RemoteT = TypeVar("RemoteT")
-
-
-def _connect_with_retry(factory: Callable[[str], RemoteT], address: str) -> RemoteT:
-    deadline = time.monotonic() + 3.0
-    last_error: BaseException | None = None
-    while time.monotonic() < deadline:
-        try:
-            return factory(address)
-        except Exception as exc:
-            last_error = exc
-            time.sleep(0.05)
-    raise AssertionError(f"failed to connect to {address}") from last_error
-
-
 def test_sanitized_info_survives_a_served_reset() -> None:
     server = rlmesh.EnvServer(_RichInfoEnv(), ":0/env")
     server.start()
     try:
-        remote = _connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         try:
             _obs, info = remote.reset(seed=1)
             assert info["pose"] == "Pose([0, 0, 0], [1, 0, 0, 0])"
@@ -183,7 +166,7 @@ def test_the_metadata_codec_carries_a_tensor_as_an_array() -> None:
     server = rlmesh.EnvServer(_TensorInfoEnv(), ":0/env")
     server.start()
     try:
-        remote = _connect_with_retry(rlmesh.RemoteEnv, server.address)
+        remote = rlmesh.RemoteEnv(server.address)
         try:
             _obs, info = remote.reset(seed=1)
             assert np.asarray(info["grid"]).dtype == np.int32

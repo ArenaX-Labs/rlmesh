@@ -1,7 +1,4 @@
-//! The facade [`Model`](super::Model) on the engine's seams: a
-//! [`PredictFn`] that queues each corner and hook call on the model's
-//! thread, a [`RouteResolver`] that resolves the model's spec per route, and
-//! the route-kind dispatch of a spec-less route.
+#![allow(missing_docs)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,9 +12,10 @@ use super::handler::PredictFrames;
 use super::policy::{Corners, SpecArg};
 use super::predict_fn::{Corner, PredictFn, Preprocessed, RouteConfig, RouteResolver};
 use super::types::{EpisodeInfo, ModelObservation};
-use crate::binding::spaces::{EnvContract, SpaceValue};
 use crate::ext::TensorExt;
+use crate::lockstep::robot_env::Drives;
 use crate::{DType, Error, Metadata, Result, Tensor, Value};
+use rlmesh_spaces::{EnvContract, SpaceValue};
 
 pub(crate) fn engine_handler(shared: Arc<Shared>) -> AdaptedModelHandler {
     let trust = shared.decl.trust_entrypoints;
@@ -56,7 +54,7 @@ pub(crate) fn engine_handler_configured(
     )
 }
 
-pub(crate) fn to_adapter(value: &Value) -> Result<AdapterValue> {
+pub fn to_adapter(value: &Value) -> Result<AdapterValue> {
     Ok(match value {
         Value::Tensor(tensor) => AdapterValue::Tensor(tensor.core().clone()),
         Value::Text(text) => AdapterValue::Text(text.clone()),
@@ -81,7 +79,7 @@ pub(crate) fn to_adapter(value: &Value) -> Result<AdapterValue> {
     })
 }
 
-pub(crate) fn from_adapter(value: AdapterValue) -> Result<Value> {
+pub fn from_adapter(value: AdapterValue) -> Result<Value> {
     Ok(match value {
         AdapterValue::None => Value::None,
         AdapterValue::Bool(b) => Value::Bool(b),
@@ -348,11 +346,7 @@ impl ModelPredict {
         self.shared.decl.corners
     }
 
-    fn encode_action(
-        &self,
-        value: &Value,
-        space: &crate::binding::spaces::SpaceSpec,
-    ) -> Result<SpaceValue> {
+    fn encode_action(&self, value: &Value, space: &rlmesh_spaces::SpaceSpec) -> Result<SpaceValue> {
         let action = crate::value::space_codec::value_at_edge(space, value, Some(&self.edge))?;
         for note in self.edge.take_notes() {
             let text = format!("the model: {note}");
@@ -365,16 +359,13 @@ impl ModelPredict {
 struct SpecLessLanes {
     lanes: Vec<Value>,
     rows: Vec<Row>,
-    action_space: crate::binding::spaces::SpaceSpec,
+    action_space: rlmesh_spaces::SpaceSpec,
     num_envs: usize,
     route: String,
 }
 
 type SpecLessMember = (usize, ModelObservation, u32);
-type SpecLessBucket = (
-    (u32, Option<crate::binding::spaces::SpaceSpec>),
-    Vec<SpecLessMember>,
-);
+type SpecLessBucket = ((u32, Option<rlmesh_spaces::SpaceSpec>), Vec<SpecLessMember>);
 
 /// Fused calls stack their inputs, so a bucket holds one horizon and one observation space.
 fn join_bucket(buckets: &mut Vec<SpecLessBucket>, horizon: u32, member: SpecLessMember) {
@@ -446,8 +437,7 @@ impl ModelPredict {
         })
     }
 
-    /// The fused bucket a spec-less group joins at `horizon`: `1` for the batched corner,
-    /// the horizon for the batched chunk corner, `None` when it has no batched corner.
+    /// `None` without a batched corner.
     fn spec_less_bucket(&self, horizon: u32) -> Option<u32> {
         let horizon = horizon.max(1);
         if horizon > 1 && self.shared.decl.has_chunk() {
@@ -459,9 +449,7 @@ impl ModelPredict {
         }
     }
 
-    /// Serve several spec-less groups' lanes in ONE batched corner call: `predict_batch`
-    /// without a horizon, `predict_chunk_batch` with one. Each group keeps its own
-    /// outcome; a corner failure fails every group in the call.
+    /// Each group keeps its own outcome; a corner failure fails every group in the call.
     fn predict_spec_less_fused(
         &self,
         groups: Vec<SpecLessLanes>,
@@ -542,14 +530,12 @@ impl ModelPredict {
             .collect()
     }
 
-    /// One lane's native chunk as its executed frames: checked against a declared
-    /// `native_chunk`, warned once per episode when short, cut to `horizon`.
     fn chunk_lane(
         &self,
         chunk: Value,
         horizon: u32,
         warn_key: &str,
-        action_space: &crate::binding::spaces::SpaceSpec,
+        action_space: &rlmesh_spaces::SpaceSpec,
     ) -> Result<Vec<SpaceValue>> {
         let mut frames = split_frames(chunk)?;
         match self.shared.decl.native_chunk {
@@ -947,6 +933,13 @@ struct SpecResolver {
 
 #[async_trait]
 impl RouteResolver for SpecResolver {
+    fn drives(&self) -> Result<Drives> {
+        Ok(match &self.spec {
+            Some(SpecArg::ModelSpec(spec)) => Drives::Spec(Box::new(spec.clone())),
+            _ => Drives::NoSpec,
+        })
+    }
+
     async fn resolve(
         &self,
         route_key: &str,

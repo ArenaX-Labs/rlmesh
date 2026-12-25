@@ -1,13 +1,6 @@
-"""One model's call queue and lifecycle: corner and hook calls run one at a time.
+"""One model's calls and lifecycle: every corner and hook call runs one at a time.
 
-Every corner and hook call on one :class:`~rlmesh.Model` -- from its local
-sessions, its native ``run`` loop and its ``serve`` -- passes through the
-model's :class:`ModelCalls`, so two threaded sessions never overlap inside the
-model, and a corner that calls back into its own model fails with
-``RuntimeError`` instead of deadlocking. ``close()`` is terminal: it stops a
-running ``serve``, waits for in-flight calls, fires the close hook once, and
-every later corner call, ``run``, ``session`` or ``serve`` raises
-``RuntimeError``.
+A corner that calls back into its own model raises, since it would deadlock.
 """
 
 from __future__ import annotations
@@ -28,59 +21,53 @@ def _reentry_text(what: str) -> str:
     )
 
 
-def _ignore(*_args: object) -> None:
-    return None
-
-
 class ModelCalls:
-    """The serialized call gate and close state of one model.
-
-    ``on_admit(ticket)`` and ``on_closing()`` run under the gate's lock when a
-    call takes its place in the queue and when ``close()`` starts refusing.
-    """
-
-    def __init__(
-        self,
-        *,
-        on_admit: Callable[[int], object] = _ignore,
-        on_closing: Callable[[], object] = _ignore,
-    ) -> None:
-        self._on_admit = on_admit
-        self._on_closing = on_closing
+    def __init__(self) -> None:
         self._next_ticket = 0
         self._serving_ticket = 0
         self._state = threading.Condition()
         self._owner: int | None = None
         self._phase: str = "open"
         self._closing_thread: int | None = None
-        self._refuse = False
         self._serves: dict[int, Callable[[], None]] = {}
         self._next_serve = 0
+        self._limit_s: float | None = None
+        self.gave_up = False
         self._inside: Callable[[], bool] = lambda: False
+        self.preprocess = threading.Lock()
+
+    def renew_in_child(self) -> None:
+        """Forget the parent's other threads: none is here to end its call or to give back a lock."""
+        here = threading.get_ident()
+        self._state, self.preprocess = threading.Condition(), threading.Lock()
+        self._serves = {}
+        self._next_ticket = self._serving_ticket
+        if self._owner == here:
+            self._next_ticket += 1
+        else:
+            self._owner = None
+        if self._phase == "closing" and self._closing_thread != here:
+            self._phase, self._closing_thread = "closed", None
 
     def also_inside(self, check: Callable[[], bool]) -> None:
         """Count threads ``check`` claims, the model's own predict threads, as inside a call."""
         self._inside = check
 
     def in_call(self) -> bool:
-        """Whether the current thread is inside one of this model's calls."""
         return self._owner == threading.get_ident() or self._inside()
 
     def check_not_reentrant(self, what: str) -> None:
-        """Refuse ``what`` from inside this model's own corner or hook."""
         if self.in_call():
             raise RuntimeError(_reentry_text(what))
 
     def check_open(self, what: str) -> None:
-        """Refuse ``what`` once ``close()`` has begun, or from inside a call."""
         self.check_not_reentrant(what)
-        if self._phase != "open":
+        if self.closed:
             raise RuntimeError(CLOSED_TEXT)
 
     @property
     def closed(self) -> bool:
-        """Whether ``close()`` has begun refusing calls."""
-        return self._refuse
+        return self._phase != "open"
 
     def _run(
         self,
@@ -91,13 +78,12 @@ class ModelCalls:
         hook: bool = False,
     ) -> _R | None:
         with self._state:
-            if self._refuse:
+            if self.closed:
                 if hook:
                     return None
                 raise RuntimeError(CLOSED_TEXT)
             ticket = self._next_ticket
             self._next_ticket += 1
-            self._on_admit(ticket)
             self._state.notify_all()
             self._state.wait_for(lambda: self._serving_ticket == ticket)
             self._owner = threading.get_ident()
@@ -110,21 +96,19 @@ class ModelCalls:
                 self._state.notify_all()
 
     def call(self, fn: Callable[..., _R], *args: Any, **kwargs: Any) -> _R:
-        """Run one corner call behind every call already running."""
         self.check_not_reentrant("a corner call")
-        if self._refuse:
+        if self.closed:
             raise RuntimeError(CLOSED_TEXT)
         return self._run(fn, args, kwargs)  # type: ignore[return-value]
 
     def hook(self, fn: Callable[..., object], *args: Any) -> None:
-        """Run one episode hook; after ``close()`` it submits nothing."""
-        if self._refuse:
+        """Run one episode hook; after ``close()`` it does nothing."""
+        if self.closed:
             return
         self.check_not_reentrant("a model hook")
         self._run(fn, args, hook=True)
 
     def gated(self, fn: Callable[..., _R] | None) -> Callable[..., _R] | None:
-        """``fn`` with every call through :meth:`call`."""
         if fn is None:
             return None
         corner = fn
@@ -136,10 +120,9 @@ class ModelCalls:
         return through_gate
 
     def register_serve(self, stop: Callable[[], None]) -> int:
-        """Record a running serve that ``close()`` stops; refused once closing."""
         self.check_open("serve()")
         with self._state:
-            if self._phase != "open":
+            if self.closed:
                 raise RuntimeError(CLOSED_TEXT)
             token = self._next_serve
             self._next_serve += 1
@@ -147,7 +130,6 @@ class ModelCalls:
             return token
 
     def deregister_serve(self, token: int) -> None:
-        """A serve stopped."""
         with self._state:
             self._serves.pop(token, None)
             self._state.notify_all()
@@ -157,36 +139,32 @@ class ModelCalls:
         return self._closing_thread == threading.get_ident()
 
     def begin_close(self) -> bool:
-        """Start the one close: stop every serve and refuse new calls.
-
-        Returns ``False`` when another close ran or is running (after waiting
-        for it), so the caller fires nothing.
-        """
+        """``False`` when another close ran or is running, after waiting for it, or at the exit's limit."""
         self.check_not_reentrant("close()")
         with self._state:
             if self._phase == "closed":
                 return False
             if self._phase == "closing":
-                # Another thread's close; finish_close() flips the phase.
-                self._state.wait_for(lambda: self._phase == "closed")
+                self._state.wait_for(lambda: self._phase == "closed", self._limit_s)
                 return False
             self._phase = "closing"
-            self._refuse = True
-            self._on_closing()
             admitted = self._next_ticket
             self._closing_thread = threading.get_ident()
             stops = list(self._serves.values())
         for stop in stops:
             stop()
         with self._state:
-            self._state.wait_for(
-                lambda: not self._serves and self._serving_ticket == admitted
+            self.gave_up = not self._state.wait_for(
+                lambda: not self._serves and self._serving_ticket == admitted,
+                self._limit_s,
             )
-        self._refuse = True
-        return True
+        return not self.gave_up
+
+    def close_within(self, limit_s: float) -> None:
+        """For the program's exit: a close that waits longer for the calls in progress fires no hook."""
+        self._limit_s = limit_s
 
     def run_close_hook(self, hook: Callable[[], object]) -> None:
-        """Fire the close hook behind every in-flight call."""
         self._owner = threading.get_ident()
         try:
             hook()
@@ -194,9 +172,7 @@ class ModelCalls:
             self._owner = None
 
     def finish_close(self) -> None:
-        """Mark the model closed."""
         with self._state:
-            self._refuse = True
             self._phase = "closed"
             self._closing_thread = None
             self._state.notify_all()

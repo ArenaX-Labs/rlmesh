@@ -7,17 +7,30 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, MutableMapping
+from pathlib import Path
 from typing import cast
 
-from ._cli.main import find_repo_root
-
 _DISTRIBUTION_ENV = "RLMESH_CLI_DISTRIBUTION"
-#: Interpreter `rlmesh check` / `rlmesh describe` run `rlmesh._describe` in.
 _PYTHON_ENV = "RLMESH_PYTHON"
+_CHECKOUT_FILES = (
+    "Cargo.toml",
+    "python/pyproject.toml",
+    "crates/rlmesh-cli/Cargo.toml",
+)
+
+
+def find_repo_root() -> Path | None:
+    try:
+        module = Path(__file__).resolve()
+    except OSError:
+        return None
+    for parent in module.parents:
+        if all((parent / name).exists() for name in _CHECKOUT_FILES):
+            return parent
+    return None
 
 
 def _load_extension_cli() -> Callable[[list[str]], int]:
-    """Import and return the native ``run_cli``, or raise ``ImportError``."""
     import rlmesh._rlmesh as _rlmesh
 
     run_cli = cast(
@@ -31,7 +44,7 @@ def _load_extension_cli() -> Callable[[list[str]], int]:
 
 
 def _bundled_cli() -> str | None:
-    """The signed standalone CLI a macOS wheel ships, when it has one."""
+    """The signed standalone CLI a macOS wheel ships."""
     if sys.platform != "darwin":
         return None
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_bin", "rlmesh")
@@ -39,7 +52,6 @@ def _bundled_cli() -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Forward the Python entrypoint directly to the Rust CLI."""
     argv = sys.argv[1:] if argv is None else argv
     repo_root = find_repo_root()
     _ensure_distribution_marker(
@@ -92,13 +104,11 @@ def _ensure_distribution_marker(
 
 
 def daemon_main(argv: list[str] | None = None) -> int:
-    """The rlmeshd entrypoint: ``rlmesh host`` under its own name."""
     argv = sys.argv[1:] if argv is None else argv
     return main(["host", *argv])
 
 
 def credential_helper_main(argv: list[str] | None = None) -> int:
-    """Docker credential-helper entrypoint (installed as docker-credential-rlmesh)."""
     argv = sys.argv[1:] if argv is None else argv
     return main(["registry", "credential-helper", *argv])
 

@@ -1,5 +1,3 @@
-//! Part declarations: fields, commands and channel priorities.
-
 use super::convert::{bad_enum, collect};
 use super::pb;
 use crate::prelude::*;
@@ -9,8 +7,7 @@ use core::time::Duration;
 use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, ParticipantId};
 use crate::wire::part::{
-    ChannelPriority, CommandSpec, DType, Encoding, FieldLimit, FieldSpec, MergePolicy, PartLimits,
-    PartSpec,
+    ChannelPriority, CommandSpec, DType, Encoding, FieldLimit, FieldSpec, PartLimits, PartSpec,
 };
 use crate::wire::path::PartPath;
 
@@ -58,9 +55,7 @@ fn command_to_pb(c: &CommandSpec) -> pb::Command {
         hold_max_ns: duration_ns(c.hold_max),
         max_action_age_ns: duration_ns(c.max_action_age),
         max_clock_error_ns: duration_ns(c.max_clock_error),
-        merge: match c.merge {
-            MergePolicy::Replace => pb::MergePolicy::Replace,
-        } as i32,
+        merge: pb::MergePolicy::Replace as i32,
         reference: c.reference.clone(),
         group: c.group.clone().unwrap_or_default(),
         binary: c.binary,
@@ -70,9 +65,16 @@ fn command_to_pb(c: &CommandSpec) -> pb::Command {
 }
 
 fn command_from_pb(c: pb::Command, path: &str) -> Result<CommandSpec, WireError> {
+    let fields = collect(c.fields, field_from_pb)?;
+    if pb::MergePolicy::try_from(c.merge).is_err() {
+        return Err(WireError::unknown(format!(
+            "the command of the part {path} has the merge policy {}",
+            c.merge
+        )));
+    }
     Ok(CommandSpec {
         mode: c.mode,
-        fields: collect(c.fields, field_from_pb)?,
+        fields,
         limits: c
             .limits
             .into_iter()
@@ -87,15 +89,6 @@ fn command_from_pb(c: pb::Command, path: &str) -> Result<CommandSpec, WireError>
         hold_max: Duration::from_nanos(c.hold_max_ns),
         max_action_age: Duration::from_nanos(c.max_action_age_ns),
         max_clock_error: Duration::from_nanos(c.max_clock_error_ns),
-        merge: match pb::MergePolicy::try_from(c.merge) {
-            Ok(pb::MergePolicy::Replace | pb::MergePolicy::Unspecified) => MergePolicy::Replace,
-            Err(_) => {
-                return Err(WireError::unknown(format!(
-                    "the command of the part {path} has the merge policy {}",
-                    c.merge
-                )));
-            }
-        },
         reference: c.reference,
         group: (!c.group.is_empty()).then_some(c.group),
         binary: c.binary,

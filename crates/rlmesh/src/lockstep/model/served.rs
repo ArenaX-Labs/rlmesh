@@ -1,6 +1,3 @@
-//! A served model as a [`ModelHandler`] ([`ServedModel`]): drives a model at
-//! a participant address over the pair channel, connecting on first use.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,10 +14,6 @@ use crate::model::handler::{
 };
 use crate::model::types::{EpisodeInfo, ModelObservation};
 
-/// A served model as a [`ModelHandler`]: drives the model at a participant
-/// address over this process's one pair connection to it, dialled on first use
-/// and shared by every route and driver here. Runs and bindings drive a
-/// `Model(address)` through it.
 pub struct ServedModel {
     remote: Arc<Remote>,
 }
@@ -28,10 +21,10 @@ pub struct ServedModel {
 struct Remote {
     address: String,
     timeout: Duration,
-    suites: std::sync::Mutex<Option<rlmesh_session::crypto::Suites>>,
-    post_quantum_integrity: std::sync::atomic::AtomicBool,
+    suites: Option<rlmesh_session::crypto::Suites>,
+    post_quantum_integrity: bool,
     policy: std::sync::Mutex<Option<super::link::PairPolicy>>,
-    deadline: std::sync::Mutex<Duration>,
+    deadline: Duration,
     connection: std::sync::Mutex<Option<Arc<ModelConnection>>>,
     spaces: std::sync::Mutex<HashMap<String, SpaceSpec>>,
     resolved: std::sync::Mutex<HashMap<String, u64>>,
@@ -45,8 +38,7 @@ fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The routes a request acts on, each of which must have been resolved on the connection it
-/// goes over: the server keeps a route's state, which a lost connection may have lost.
+/// The server keeps a route's state, which a lost connection may have lost.
 fn routes_of(request: &ModelRequest) -> Vec<&str> {
     match request {
         ModelRequest::Predict(groups) => groups.iter().map(|g| g.route.as_str()).collect(),
@@ -58,8 +50,8 @@ fn routes_of(request: &ModelRequest) -> Vec<&str> {
 }
 
 impl Remote {
-    /// The connection it holds, once it has let go of one that is no longer open: the server
-    /// may live, and keeps that one's routes for as long as somebody holds it.
+    /// Lets go of a closed one: a server that lives keeps its routes for as long as somebody holds
+    /// it.
     fn open(&self) -> Option<Arc<ModelConnection>> {
         let mut held = locked(&self.connection);
         let gone = held.take_if(|connection| !connection.link.is_open());
@@ -69,8 +61,6 @@ impl Remote {
         open
     }
 
-    /// The answer to a request on a route that was resolved on another connection than `on`, which
-    /// the server then no longer holds.
     fn stale(&self, request: &ModelRequest, on: Option<u64>) -> Option<Result<ModelReply, Lost>> {
         let route = routes_of(request).into_iter().find(|route| {
             locked(&self.resolved)
@@ -106,19 +96,15 @@ impl Remote {
         Ok(shared)
     }
 
-    /// The pair policy its connection is dialled under, resolved on first use and kept, so a
-    /// later change to the environment never moves this driver to another connection.
+    /// Kept once resolved, so a later change to the environment never moves this driver.
     fn policy(&self) -> Result<super::link::PairPolicy, Error> {
         let mut held = locked(&self.policy);
         if let Some(policy) = held.as_ref() {
             return Ok(policy.clone());
         }
-        let policy = super::link::PairPolicy::resolve(
-            locked(&self.suites).as_ref(),
-            self.post_quantum_integrity
-                .load(std::sync::atomic::Ordering::Relaxed),
-        )
-        .map_err(link_error)?;
+        let policy =
+            super::link::PairPolicy::resolve(self.suites.as_ref(), self.post_quantum_integrity)
+                .map_err(link_error)?;
         *held = Some(policy.clone());
         Ok(policy)
     }
@@ -142,8 +128,7 @@ impl Remote {
         envelope_workflow_edition(&envelope)
     }
 
-    /// Sends `request`. A describe, which holds no state on the server, is sent once more on a
-    /// fresh connection when the one it went over is lost; nothing else is.
+    /// Only a describe is sent again on a fresh connection: it holds no state on the server.
     async fn call(&self, request: ModelRequest) -> Result<ModelReply, Error> {
         match self.call_once(request).await {
             Err(Lost::Describe(_)) => self
@@ -157,7 +142,6 @@ impl Remote {
     async fn call_once(&self, request: ModelRequest) -> Result<ModelReply, Lost> {
         let describe = matches!(request, ModelRequest::Describe);
         let predict = matches!(request, ModelRequest::Predict(_));
-        let deadline = *locked(&self.deadline);
         let open = self.open().map(|connection| connection.link.id());
         if let Some(answer) = self.stale(&request, open) {
             return answer;
@@ -176,7 +160,7 @@ impl Remote {
             }
             _ => None,
         };
-        let called = connection.link.call(request, Some(deadline)).await;
+        let called = connection.link.call(request, Some(self.deadline)).await;
         let (reply, timing) = match called {
             Err(err @ GymError::Closed(_)) => {
                 self.lost(&connection);
@@ -211,7 +195,6 @@ impl Remote {
     }
 }
 
-/// A failed call, and whether it was a describe on a connection found lost.
 enum Lost {
     Describe(Error),
     Other(Error),
@@ -232,19 +215,15 @@ impl From<Error> for Lost {
 }
 
 impl ServedModel {
-    /// The model at the participant address `address`; connecting (dialling
-    /// it and waiting for it to answer) waits up to `timeout` for it. Each request after that waits up to
-    /// [`DEFAULT_TIMEOUT`](super::DEFAULT_TIMEOUT) for its answer, unless
-    /// [`with_request_timeout`](Self::with_request_timeout) sets another bound.
     pub fn new(address: impl Into<String>, timeout: Duration) -> Self {
         Self {
             remote: Arc::new(Remote {
                 address: address.into(),
                 timeout,
-                suites: std::sync::Mutex::default(),
-                post_quantum_integrity: std::sync::atomic::AtomicBool::new(false),
+                suites: None,
+                post_quantum_integrity: false,
                 policy: std::sync::Mutex::default(),
-                deadline: std::sync::Mutex::new(super::DEFAULT_TIMEOUT),
+                deadline: super::DEFAULT_TIMEOUT,
                 connection: std::sync::Mutex::default(),
                 spaces: std::sync::Mutex::default(),
                 resolved: std::sync::Mutex::default(),
@@ -254,40 +233,28 @@ impl ServedModel {
         }
     }
 
-    /// Dials only under these crypto suites (`None`: as `RLMESH_PAIR_SUITES` names, else
-    /// classical), and with `post_quantum_integrity`, even when every one has a post-quantum
-    /// key exchange and payloads may be integrity-only. A connection this process already holds
-    /// to the model is shared only by drivers with the same suites, least protection and
-    /// override.
+    fn settings(&mut self) -> &mut Remote {
+        Arc::get_mut(&mut self.remote).expect("a setting comes before the first use")
+    }
+
     #[must_use]
     pub fn with_suites(
-        self,
+        mut self,
         suites: Option<rlmesh_session::crypto::Suites>,
         post_quantum_integrity: bool,
     ) -> Self {
-        *locked(&self.remote.suites) = suites;
-        self.remote
-            .post_quantum_integrity
-            .store(post_quantum_integrity, std::sync::atomic::Ordering::Relaxed);
+        let remote = self.settings();
+        remote.suites = suites;
+        remote.post_quantum_integrity = post_quantum_integrity;
         self
     }
 
-    /// Bounds each request to the model once connected (a predict, a route's
-    /// resolve, reset or release, a describe) by `deadline`, apart from the
-    /// connect's timeout: a model that has not answered by then fails the request
-    /// with [`Error::Timeout`], which a retry may get past. A model or link that
-    /// goes away fails it at once, with [`Error::Connection`].
     #[must_use]
-    pub fn with_request_timeout(self, deadline: Duration) -> Self {
-        *self
-            .remote
-            .deadline
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = deadline;
+    pub fn with_request_timeout(mut self, deadline: Duration) -> Self {
+        self.settings().deadline = deadline;
         self
     }
 
-    /// The model's describe envelope (JSON; empty when it has none).
     pub async fn describe(&self) -> Result<String, Error> {
         match self.remote.call(ModelRequest::Describe).await? {
             ModelReply::Described(json) => Ok(json),
@@ -295,19 +262,12 @@ impl ServedModel {
         }
     }
 
-    /// The execution horizon this model runs at when a run names none, read from its describe
-    /// envelope over the connection its later requests share: the horizon its `load()` chose,
-    /// else its spec's `timing.execution`, or `None` when it declares neither.
+    /// The horizon its `load()` chose, else its spec's `timing.execution`.
     pub async fn execution_horizon(&self) -> Result<Option<u32>, Error> {
         envelope_execution_horizon(&self.describe().await?)
     }
 
-    /// The most bytes one request may take on this model's connection, as its server stated
-    /// when the connection opened: 64 MiB unless the server states less. A predict counts
-    /// [`predict_bytes`](Self::predict_bytes), and one over the limit fails without being sent.
-    /// `None` while this driver holds no open connection: before its first request (a
-    /// [`describe`](Self::describe) opens one), and after a lost connection until its next
-    /// request dials again.
+    /// `None` while this driver holds no open connection.
     pub fn max_message_bytes(&self) -> Option<u32> {
         locked(&self.remote.connection)
             .as_ref()
@@ -315,10 +275,6 @@ impl ServedModel {
             .map(|connection| connection.link.max_message_bytes())
     }
 
-    /// The bytes a [`predict_grouped`](ModelHandler::predict_grouped) of `observations` counts
-    /// against the connection's [`max_message_bytes`](Self::max_message_bytes), whatever the
-    /// connection: a predict at or under the limit is sent, and one over it fails without being
-    /// sent, with an [`Error::Protocol`] that names both.
     pub fn predict_bytes(observations: &[ModelObservation]) -> usize {
         let groups = observations.iter().cloned().map(group_of).collect();
         rlmesh_session::channel::core::call_len(&rlmesh_session::wire::channel::Operation::Model(
@@ -326,22 +282,25 @@ impl ServedModel {
         ))
     }
 
-    /// Whether the model computes chunks of actions, from the corners its describe envelope
-    /// lists; `None` when it lists none.
     pub(crate) async fn chunks(&self) -> Result<Option<bool>, Error> {
         envelope_chunks(&self.describe().await?)
     }
 }
 
-/// Whether a describe envelope's model computes chunks of actions (a `predict_chunk` or
-/// `predict_chunk_batch` corner); `None` when it lists no corners, or an empty list: it has not
-/// said.
-pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
+fn envelope_json(envelope: &str) -> Result<Option<serde_json::Value>, Error> {
     if envelope.trim().is_empty() {
         return Ok(None);
     }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    serde_json::from_str(envelope)
+        .map(Some)
+        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))
+}
+
+/// `None` when it lists no corners: it has not said.
+pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
+    let Some(envelope) = envelope_json(envelope)? else {
+        return Ok(None);
+    };
     Ok(envelope
         .get("corners")
         .and_then(serde_json::Value::as_array)
@@ -354,13 +313,10 @@ pub(crate) fn envelope_chunks(envelope: &str) -> Result<Option<bool>, Error> {
         }))
 }
 
-/// The workflow edition a describe envelope's runtime declares (`None`: it declares none).
 pub(crate) fn envelope_workflow_edition(envelope: &str) -> Result<Option<String>, Error> {
-    if envelope.trim().is_empty() {
+    let Some(envelope) = envelope_json(envelope)? else {
         return Ok(None);
-    }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    };
     Ok(envelope
         .pointer("/runtime/workflow_edition")
         .and_then(serde_json::Value::as_str)
@@ -369,11 +325,9 @@ pub(crate) fn envelope_workflow_edition(envelope: &str) -> Result<Option<String>
 }
 
 pub(crate) fn envelope_execution_horizon(envelope: &str) -> Result<Option<u32>, Error> {
-    if envelope.trim().is_empty() {
+    let Some(envelope) = envelope_json(envelope)? else {
         return Ok(None);
-    }
-    let envelope: serde_json::Value = serde_json::from_str(envelope)
-        .map_err(|why| Error::Protocol(format!("model describe envelope: {why}")))?;
+    };
     let declared = |name: &str, pointer: &str| {
         envelope
             .pointer(pointer)
@@ -569,6 +523,15 @@ impl ModelHandler for ServedModel {
         Ok(ServedModel::chunks(self).await?)
     }
 
+    async fn drives(&mut self) -> crate::Result<crate::lockstep::robot_env::Drives> {
+        let envelope = envelope_json(&self.describe().await?)?;
+        Ok(
+            envelope.map_or(crate::lockstep::robot_env::Drives::Unknown, |envelope| {
+                crate::lockstep::robot_env::Drives::of_envelope(&envelope)
+            }),
+        )
+    }
+
     async fn takes_chunk_starts(&mut self) -> crate::Result<bool> {
         let connection = self.remote.connection().await?;
         Ok(connection
@@ -660,6 +623,7 @@ impl ModelRouteSetup for ServedRoutes {
         };
         Ok(crate::model::handler::RouteNeeds {
             chunks,
+            reads: None,
             native_chunk: resolved.native_chunk,
             history: resolved
                 .history

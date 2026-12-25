@@ -1,8 +1,4 @@
-"""Sandbox source classification: gym id vs Docker image, and image probing.
-
-Lifecycle-free helpers used by :mod:`rlmesh._sandbox.session` and
-:mod:`rlmesh._sandbox._model`.
-"""
+"""What a sandbox source means: a gym id to build, or a Docker image to run."""
 
 from __future__ import annotations
 
@@ -11,40 +7,25 @@ import shlex
 import subprocess
 import sys
 import warnings
-from collections.abc import Mapping
 from typing import Literal
 
 from . import _docker
 
 SourceKind = Literal["build", "prebuilt"]
 
-#: Upper bound for a quick Docker CLI call, so a wedged daemon errors instead of hanging.
 DOCKER_TIMEOUT_SECONDS = 60.0
 
-#: Upper bound for ``docker run -d`` of a local image. The daemon first mounts the image and sets up
-#: its devices, which took over 60 s for a 40 GB image on a busy machine. Ctrl-C ends the wait
-#: at any time, so this limit is only for a daemon that never answers.
+#: A 40 GB image took over 60 s to mount on a busy machine.
 DOCKER_RUN_TIMEOUT_SECONDS = 300.0
 
-#: Upper bound for ``docker pull``; a large image over a slow link is legitimate.
 DOCKER_PULL_TIMEOUT_SECONDS = 1800.0
 
 
 def run_docker(
-    cmd: list[str],
-    *,
-    timeout: float = DOCKER_TIMEOUT_SECONDS,
-    env: Mapping[str, str] | None = None,
+    cmd: list[str], *, timeout: float = DOCKER_TIMEOUT_SECONDS
 ) -> subprocess.CompletedProcess[str]:
-    """Run a Docker CLI command with a hang guard.
-
-    ``env`` adds to the CLI's environment: a secret a ``-e NAME`` passes on
-    without putting it in argv.
-
-    A timeout becomes a ``RuntimeError`` naming the command and the wait.
-    """
     try:
-        return _docker.DOCKER.run(cmd, timeout=timeout, env=env)
+        return _docker.DOCKER.run(cmd, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
             f"waited {timeout:.0f}s for {shlex.join(cmd)!r}, and Docker has not "
@@ -55,7 +36,7 @@ def run_docker(
 
 _GYM_VERSION_RE = re.compile(r"-v\d+$")
 
-#: Docker-valid tagless name. Gymnasium ids are CamelCase or ``module:Env-v0``, which Docker refuses.
+#: Gymnasium ids are CamelCase or ``module:Env-v0``, which Docker refuses.
 _COMPONENT = r"[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*"
 _DOCKER_NAME_RE = re.compile(rf"^{_COMPONENT}(?:/{_COMPONENT})*$")
 
@@ -65,21 +46,12 @@ def resolve_source_kind(
 ) -> tuple[SourceKind, str]:
     """Classify a sandbox source and return ``(kind, resolved_ref)``.
 
-    * ``gym://`` / ``hf://`` -> build from source, never probed as a Docker image.
-    * gym-versioned bare id (``-v<int>``) -> build from source, unless it is
-      also a valid tagless Docker image name and a local image of it exists:
-      then a registered gym id (or ``prefer_build``, set when build options
-      were given) still builds, with a warning naming ``docker://``, and an id
-      no installed gym package registers runs the image.
-    * ``docker://img`` / ``image://img`` -> prebuilt (explicit).
-    * bare image-shaped (``:tag`` / ``@sha256:``), local image -> prebuilt.
-    * bare image-shaped, not local -> ``docker pull`` then prebuilt, else error.
-    * bare tagless name (no scheme, no tag/digest, no gym version suffix) ->
-      prebuilt only when the image exists locally (``docker image inspect``, no
-      auto-pull); otherwise an error naming both ``docker://`` and ``gym://``.
-
-    A bare source's resolved kind is logged. An explicit ``gym://`` / ``docker://``
-    scheme overrides the bare-source guess.
+    * ``gym://``, ``hf://``: build. ``docker://``, ``image://``: run.
+    * ``...-v<int>``: build, also when a local image has that name and a gym package registers the id
+      or build options were given, with a warning; else that image runs.
+    * ``img:tag`` or a digest: run, pulled if needed.
+    * Any other name: run a local image of that name, never pulled; else an error naming
+      ``docker://`` and ``gym://``.
     """
     value = source.strip()
     if not value:
@@ -120,11 +92,6 @@ def resolve_source_kind(
 
 
 def _resolve_tagless(source: str, value: str) -> tuple[SourceKind, str]:
-    """Classify a bare tagless name by probing local Docker images only.
-
-    A local ``docker image inspect`` hit resolves it to prebuilt; anything else
-    is an error naming both explicit spellings. Never auto-pulls.
-    """
     if not _docker.DOCKER.available():
         raise ValueError(
             f"cannot classify sandbox source {source!r} (Docker CLI not on PATH "
@@ -146,12 +113,6 @@ def _resolve_tagless(source: str, value: str) -> tuple[SourceKind, str]:
 def _resolve_gym_shaped(
     source: str, value: str, *, prefer_build: bool
 ) -> tuple[SourceKind, str]:
-    """Classify a bare id with Gymnasium's ``-v<int>`` suffix.
-
-    Builds from source unless a local image of the same tagless name exists.
-    Then a registered gym id, or a build requested via build options, still
-    builds and warns naming ``docker://``; any other id runs the image.
-    """
     if (
         _DOCKER_NAME_RE.match(value) is None
         or not _docker.DOCKER.available()
@@ -179,12 +140,7 @@ def _resolve_gym_shaped(
 
 
 def gym_id_registered(value: str) -> bool:
-    """Whether a gym package installed here registers ``value``.
-
-    Reads Gymnasium's registry without importing any other module, so an id
-    a package registers only when imported reads as unregistered. ``False``
-    when Gymnasium is not installed.
-    """
+    """Imports nothing, so an id that a package registers on import reads as unregistered."""
     try:
         from gymnasium.envs.registration import registry
     except ImportError:
@@ -193,39 +149,23 @@ def gym_id_registered(value: str) -> bool:
 
 
 def looks_like_gym_id(value: str) -> bool:
-    """Whether a bare source carries Gymnasium's mandatory ``-v<int>`` suffix.
-
-    The reliable signal that a colon-bearing source is a gym env id (``pkg:Env-v0``,
-    ``ALE/Pong-v5``) rather than a Docker image ref -- so it routes to the build
-    path / is rejected as a model image instead of being probed as an image.
-    """
+    """Every Gymnasium id ends in ``-v<int>``; a colon alone could be ``pkg:Env-v0`` or an image."""
     return _GYM_VERSION_RE.search(value) is not None
 
 
 def _is_image_shaped(value: str) -> bool:
-    """Whether a bare source looks like a Docker image ref rather than a gym id.
-
-    An image ref carries a ``:tag`` (a colon in the final path segment) or an
-    ``@sha256:`` digest. The gym id form ``pkg:Env-v0`` also carries a colon, so
-    the gym version suffix is checked first.
-    """
     if looks_like_gym_id(value):
         return False
     return "@sha256:" in value or ":" in value.rsplit("/", 1)[-1]
 
 
 def docker_image_exists(image: str) -> bool:
-    """Whether a Docker image is present locally (``docker image inspect``)."""
     proc = run_docker(["docker", "image", "inspect", image])
     return proc.returncode == 0
 
 
 def docker_pull(image: str) -> tuple[bool, str]:
-    """Attempt ``docker pull``; return ``(ok, stderr_tail)``.
-
-    Announces the pull on stderr and returns its trailing stderr so a failure
-    can be surfaced verbatim.
-    """
+    """``(ok, last lines of stderr)``."""
     print(f"rlmesh: pulling image {image!r}...", file=sys.stderr, flush=True)
     proc = run_docker(["docker", "pull", image], timeout=DOCKER_PULL_TIMEOUT_SECONDS)
     stderr_tail = "\n".join(proc.stderr.strip().splitlines()[-5:])

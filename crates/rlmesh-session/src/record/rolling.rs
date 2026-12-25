@@ -1,5 +1,3 @@
-//! Always-on capture: rolling segments, their purge, and kept incidents.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,33 +9,20 @@ use crate::record::{RecordError, RecordStats};
 use crate::wire::{Health, SessionId};
 use tracing::{debug, info, warn};
 
-/// Budgets for always-on recording ([`Recorder::start_rolling`]).
 #[derive(Clone, Debug)]
 pub struct Rolling {
-    /// The recordings root; segments go under `rolling/{session}/`.
     pub dir: PathBuf,
-    /// How much session time one segment covers.
     pub segment: Duration,
-    /// Segments older than this go.
     pub max_age: Duration,
-    /// The oldest segments go while all of them together exceed this.
     pub max_bytes: u64,
-    /// Below this much free space on the disk, capture pauses.
     pub min_free_bytes: u64,
-    /// How far back an incident reaches.
     pub incident_before: Duration,
-    /// How long after an automatic incident segments are still kept.
     pub incident_after: Duration,
-    /// Incidents older than this go.
     pub incident_max_age: Duration,
-    /// The oldest incidents go while all of them together exceed this.
     pub incident_max_bytes: u64,
 }
 
 impl Rolling {
-    /// The defaults (newest 30 min or 20 GB, one-minute segments, pause
-    /// below 2 GB free; incidents of the 2 min before and 30 s after, kept
-    /// 14 days or 10 GB) under `dir`.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
@@ -52,13 +37,10 @@ impl Rolling {
         }
     }
 
-    /// The user's default recordings root (`rlmesh/recordings` in the data
-    /// directory), where `rlmesh host` records.
     pub fn default_dir() -> Option<PathBuf> {
         dirs::data_dir().map(|d| d.join("rlmesh").join("recordings"))
     }
 
-    /// Where `session`'s rolling segments are.
     pub fn session_dir(&self, session: SessionId) -> PathBuf {
         self.dir.join("rolling").join(session.to_string())
     }
@@ -169,11 +151,7 @@ impl RollingSink {
     }
 }
 
-/// Keeps `session`'s rolling segments of the last
-/// [`Rolling::incident_before`] as an incident named `label`, in
-/// `incidents/{session}/{unix_ms}-{label}/`, out of the rolling purge's
-/// reach; returns that directory. The segments are hard links, so the one
-/// being written keeps growing in the incident until it rotates.
+/// Hard links: the segment being written keeps growing in the incident until it rotates.
 pub fn keep(rolling: &Rolling, session: SessionId, label: &str) -> Result<PathBuf, RecordError> {
     let now = std::time::SystemTime::now();
     let since = now.checked_sub(rolling.incident_before).unwrap_or(now);
@@ -289,7 +267,7 @@ fn purge(rolling: &Rolling) {
     let now = std::time::SystemTime::now();
     let open = now.checked_sub(rolling.segment).unwrap_or(now);
     for (modified, len, path) in segments {
-        // A segment written within the last period may be another session's open one: never removed.
+        // One written within the last period may be another session's open one.
         if modified >= open {
             break;
         }
@@ -366,8 +344,7 @@ fn free_bytes(dir: &Path) -> Option<u64> {
     Some(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
 }
 
-// TODO: no free-space floor off unix; add GetDiskFreeSpaceExW when the
-// recorder runs on Windows hosts.
+// TODO: no free-space floor off unix; add GetDiskFreeSpaceExW when Windows hosts record.
 #[cfg(not(unix))]
 fn free_bytes(_: &Path) -> Option<u64> {
     None

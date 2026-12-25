@@ -1,14 +1,10 @@
-//! Build identity and release information.
-
 use std::fmt;
 
 /// This crate's version, in SemVer (`0.1.0-rc.12`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// How this build was made: `release`, `package`, or `git`.
 pub(crate) const BUILD_SOURCE: &str = env!("RLMESH_BUILD_SOURCE");
 
-/// The short git commit a source build was stamped from; empty otherwise.
 pub(crate) const BUILD_GIT: &str = env!("RLMESH_BUILD_GIT");
 
 /// How a build was made.

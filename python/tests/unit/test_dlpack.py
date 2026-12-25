@@ -14,6 +14,33 @@ _PyCapsule_IsValid.restype = ctypes.c_int
 _PyCapsule_IsValid.argtypes = [ctypes.py_object, ctypes.c_char_p]
 
 
+class DLDevice(ctypes.Structure):
+    _fields_: ClassVar = [
+        ("device_type", ctypes.c_int32),
+        ("device_id", ctypes.c_int32),
+    ]
+
+
+class DLDataType(ctypes.Structure):
+    _fields_: ClassVar = [
+        ("code", ctypes.c_uint8),
+        ("bits", ctypes.c_uint8),
+        ("lanes", ctypes.c_uint16),
+    ]
+
+
+class DLTensor(ctypes.Structure):
+    _fields_: ClassVar = [
+        ("data", ctypes.c_void_p),
+        ("device", DLDevice),
+        ("ndim", ctypes.c_int32),
+        ("dtype", DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
 def _capsule_name_is(capsule: object, name: bytes) -> bool:
     return _PyCapsule_IsValid(capsule, name) == 1
 
@@ -234,30 +261,6 @@ def test_from_dlpack_rejects_non_dlpack_objects() -> None:
 def test_from_dlpack_rejects_non_cpu_devices(versioned: bool) -> None:
     import rlmesh
 
-    class DLDevice(ctypes.Structure):
-        _fields_: ClassVar = [
-            ("device_type", ctypes.c_int32),
-            ("device_id", ctypes.c_int32),
-        ]
-
-    class DLDataType(ctypes.Structure):
-        _fields_: ClassVar = [
-            ("code", ctypes.c_uint8),
-            ("bits", ctypes.c_uint8),
-            ("lanes", ctypes.c_uint16),
-        ]
-
-    class DLTensor(ctypes.Structure):
-        _fields_: ClassVar = [
-            ("data", ctypes.c_void_p),
-            ("device", DLDevice),
-            ("ndim", ctypes.c_int32),
-            ("dtype", DLDataType),
-            ("shape", ctypes.POINTER(ctypes.c_int64)),
-            ("strides", ctypes.POINTER(ctypes.c_int64)),
-            ("byte_offset", ctypes.c_uint64),
-        ]
-
     class DLManagedTensor(ctypes.Structure):
         _fields_: ClassVar = [
             ("dl_tensor", DLTensor),
@@ -375,30 +378,6 @@ def test_dlpack_capsule_lifecycle_does_not_leak() -> None:
 
 def test_dlpack_capsule_data_pointer_and_strides() -> None:
     import rlmesh
-
-    class DLDevice(ctypes.Structure):
-        _fields_: ClassVar = [
-            ("device_type", ctypes.c_int32),
-            ("device_id", ctypes.c_int32),
-        ]
-
-    class DLDataType(ctypes.Structure):
-        _fields_: ClassVar = [
-            ("code", ctypes.c_uint8),
-            ("bits", ctypes.c_uint8),
-            ("lanes", ctypes.c_uint16),
-        ]
-
-    class DLTensor(ctypes.Structure):
-        _fields_: ClassVar = [
-            ("data", ctypes.c_void_p),
-            ("device", DLDevice),
-            ("ndim", ctypes.c_int32),
-            ("dtype", DLDataType),
-            ("shape", ctypes.POINTER(ctypes.c_int64)),
-            ("strides", ctypes.POINTER(ctypes.c_int64)),
-            ("byte_offset", ctypes.c_uint64),
-        ]
 
     get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
     get_pointer.restype = ctypes.c_void_p

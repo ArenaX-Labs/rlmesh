@@ -39,7 +39,6 @@ impl Rng for Counter {
     }
 }
 
-/// The IO a decision waits on: what `keep` answers and was asked, and the datagram path's routes.
 struct TestIo {
     keep: Result<String, String>,
     kept: Vec<String>,
@@ -69,6 +68,7 @@ impl Io for TestIo {
 
 fn settings(seed: u64) -> Settings {
     Settings {
+        kept: Kept::default(),
         tenant: TenantId::new("test").expect("tenant"),
         session: SessionId::named("host-state"),
         identity: Arc::new(HostIdentity::generate(&mut Counter(seed)).expect("identity")),
@@ -89,7 +89,6 @@ fn settings(seed: u64) -> Settings {
     }
 }
 
-/// A host on synthetic time, driven by protocol-level clients.
 struct Host {
     state: HostState,
     io: TestIo,
@@ -155,7 +154,6 @@ impl Host {
         self.state.config.identity.local_credential()
     }
 
-    /// Msg 1 from `credential` as `name`, edited by `edit`: the host's answer, and its outputs.
     fn shake(
         &mut self,
         now: i64,
@@ -240,7 +238,6 @@ impl Host {
         (reply, outputs)
     }
 
-    /// A call by a robot that asked for its device view: answered with its view.
     fn call_view(
         &mut self,
         now: i64,
@@ -342,7 +339,6 @@ impl Host {
         }
     }
 
-    /// Acknowledges every key delivery to `robot` in `outputs`: the outputs of each ack.
     fn ack(
         &mut self,
         now: i64,
@@ -492,7 +488,6 @@ fn state_published(outputs: &[Output]) -> bool {
     !published(outputs, &Topic::HostState).is_empty()
 }
 
-/// Each output, in order, as `what subject`.
 fn labels(outputs: &[Output]) -> Vec<String> {
     outputs
         .iter()
@@ -530,13 +525,10 @@ fn labelled(expected: &[&str]) -> Vec<String> {
     expected.iter().map(ToString::to_string).collect()
 }
 
-/// A robot with an `arm`, and a controller bound to it in an armed session.
 fn armed() -> (Host, Client, Client, ChannelId, Fingerprint) {
     armed_on(Host::new().0, &[], ARM)
 }
 
-/// [`armed`] on `host`, its robot supporting `supports` with `parts`, the controller bound to
-/// every commandable part: the first is returned.
 fn armed_on(
     mut host: Host,
     supports: &[&str],
@@ -587,13 +579,11 @@ fn grant_of(channels: Vec<ChannelId>, binding: Fingerprint) -> Command {
     }
 }
 
-/// `armed`, with the controller's lease granted at `T0`: the host, the robot, the controller.
 fn leased() -> (Host, Client, Client) {
     let (host, robot, controller, arm, binding) = armed();
     granted(host, robot, controller, arm, binding)
 }
 
-/// The controller's lease on `arm` granted at `T0`, its robot acknowledging its keys.
 fn granted(
     mut host: Host,
     mut robot: Client,

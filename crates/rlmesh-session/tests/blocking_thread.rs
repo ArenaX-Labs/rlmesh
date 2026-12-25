@@ -4,7 +4,9 @@ use std::future::Future;
 use std::task::Poll;
 use std::time::Duration;
 
-use rlmesh_session::transport::{Transport, TransportConfig, TransportTuning, open_local_listener};
+use rlmesh_session::channel::{DialOptions, ListenOptions, connect, handler_fn, listen};
+use rlmesh_session::transport::{Transport, TransportConfig, open_local_listener};
+use rlmesh_session::wire::{CtlError, CtlStatus, ServerKind};
 
 fn timer_survives(sibling: impl Future<Output = ()> + Send + 'static) -> bool {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -38,13 +40,6 @@ fn timer_survives(sibling: impl Future<Output = ()> + Send + 'static) -> bool {
     survived
 }
 
-fn client_of(base: std::net::SocketAddr) -> TransportConfig {
-    TransportConfig::per_class_tcp(base).with_tuning(TransportTuning {
-        client: true,
-        ..TransportTuning::default()
-    })
-}
-
 #[test]
 fn opening_a_transport_takes_no_wakeup_of_another_future() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -52,7 +47,7 @@ fn opening_a_transport_takes_no_wakeup_of_another_future() {
         .block_on(open_local_listener([127, 0, 0, 1].into()))
         .unwrap();
     let opened = timer_survives(async move {
-        let _ = Transport::open(&client_of(base)).await;
+        let _ = Transport::open(&TransportConfig::per_class_tcp(base)).await;
     });
     assert!(opened, "a transport's open took a pending wakeup");
     drop(host);
@@ -64,8 +59,33 @@ fn dropping_a_transport_takes_no_wakeup_of_another_future() {
     let (host, base) = runtime
         .block_on(open_local_listener([127, 0, 0, 1].into()))
         .unwrap();
-    let client = runtime.block_on(Transport::open(&client_of(base))).unwrap();
+    let client = runtime
+        .block_on(Transport::open(&TransportConfig::per_class_tcp(base)))
+        .unwrap();
     let dropped = timer_survives(async move { drop(client) });
     assert!(dropped, "a transport's close took a pending wakeup");
     drop(host);
+}
+
+#[test]
+fn dropping_a_pair_connection_takes_no_wakeup_of_another_future() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (serving, client) = runtime.block_on(async {
+        let refusing = handler_fn(|_| async { Err(CtlError::new(CtlStatus::Unsupported, "no")) });
+        let options = ListenOptions::default();
+        let serving = listen("127.0.0.1:0/eval/env", ServerKind::Env, refusing, options)
+            .await
+            .unwrap();
+        let dial = DialOptions {
+            ride: false,
+            ..DialOptions::default()
+        };
+        let client = connect(&serving.invite().unwrap(), ServerKind::Env, dial)
+            .await
+            .unwrap();
+        (serving, client)
+    });
+    let dropped = timer_survives(async move { drop(client) });
+    assert!(dropped, "a dropped connection took a pending wakeup");
+    drop(serving);
 }

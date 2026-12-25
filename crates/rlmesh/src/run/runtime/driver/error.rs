@@ -53,14 +53,6 @@ pub enum RuntimeError {
         source: Option<BoxError>,
     },
 
-    #[error(
-        "model endpoint {component_id} returned mismatched route identity for request {request_id}"
-    )]
-    ModelRouteMismatch {
-        component_id: String,
-        request_id: String,
-    },
-
     #[error("protocol error: {0}")]
     Protocol(String),
 
@@ -77,6 +69,18 @@ fn closed_hint(message: &str) -> &'static str {
 }
 
 impl RuntimeError {
+    /// Whether the env's server went away or was told to stop.
+    pub(super) fn is_env_gone(&self) -> bool {
+        let Self::EnvRpc {
+            source: Some(source),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        matches!(source.downcast_ref(), Some(crate::Error::Connection(_)))
+    }
+
     pub(crate) fn at_step(mut self, at: i64) -> Self {
         if let Self::EnvRpc { step, .. } = &mut self {
             *step = at;

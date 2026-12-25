@@ -43,10 +43,8 @@ export class Session implements Disposable {
   private readonly known = new Map<string, SessionPart>();
   private readonly workers = new Map<Channel, ReturnType<Platform["worker"]>>();
   private readonly listeners = new Set<() => void>();
-  /** Settles each request that the host has not answered, by its number. */
   private readonly pending = new Map<number, (error?: RLMeshError) => void>();
   private requests = 0;
-  /** What the gateway last complained of. */
   private warning = "";
   private over = false;
   private settleClosed!: (error?: RLMeshError) => void;
@@ -133,9 +131,21 @@ export class Session implements Disposable {
   rearm(robot: string): Promise<void> {
     return this.verb("rearm", robot);
   }
-  /** Stop every robot in the session. A robot on the machine that hosts the session can clear it. */
-  estop(reason = "estop"): Promise<void> {
-    return this.verb("estop", reason);
+  /**
+   * Stop every robot in the session, at once. Resolves once each one has confirmed it: with `control`, that
+   * the `safe` of every part worked, and with a loop of its own or on a board, only that the loop was told
+   * and came back. Rejects with `UNSAFE` when one has not after 2 seconds, and names it, also one that is
+   * gone and may still move, or says that no robot is there. After any other error nobody knows whether
+   * they stopped. A robot on the machine that hosts the session can clear the stop.
+   */
+  async estop(reason = "estop"): Promise<void> {
+    try {
+      await this.verb("estop", reason);
+    } catch (error) {
+      if (error instanceof RLMeshError && error.code === "FAILED")
+        throw new RLMeshError("UNSAFE", error.message);
+      throw error;
+    }
   }
 
   close(): void {
@@ -145,7 +155,6 @@ export class Session implements Disposable {
     this.close();
   }
 
-  /** Waits until `isDone`, looking again at each change. */
   private until(isDone: () => boolean, missing: () => string): Promise<void> {
     return new Promise((resolve, reject) => {
       const stopLooking = () => {
@@ -171,7 +180,6 @@ export class Session implements Disposable {
     await this.ask((id) => ({ op: "verb", id, verb, arg }));
   }
 
-  /** Sends a request with a number of its own, and resolves with that number once the host agreed. */
   private ask(message: (id: number) => ToWorker): Promise<number> {
     this.requests++;
     const id = this.requests;

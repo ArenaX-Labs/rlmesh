@@ -1,12 +1,10 @@
-"""Environment loaders shared by serving and sandbox entrypoints."""
-
 from __future__ import annotations
 
 import importlib
 import importlib.util
 import itertools
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
@@ -26,7 +24,6 @@ from .spec_resolution import (
     expect_str_list,
     expect_vectorization_mode,
     mapping_to_kwargs,
-    optional_any_mapping,
     optional_mapping,
     optional_str,
     select_mapping_item,
@@ -34,14 +31,12 @@ from .spec_resolution import (
 )
 
 if TYPE_CHECKING:
-    from rlmesh.numpy import NumpyValue
     from rlmesh.params import ParamSpec
 
 _HF_ENV_MODULE_COUNTER = itertools.count()
 
 
 def load_env_from_spec(spec: Mapping[str, object]) -> object:
-    """Load an environment from a sandbox bootstrap spec (gym, hf, or factory)."""
     kind = expect_str(spec.get("kind"), "bootstrap spec.kind")
     if kind == "gym":
         return load_gym_env(spec)
@@ -53,7 +48,6 @@ def load_env_from_spec(spec: Mapping[str, object]) -> object:
 
 
 def declared_edition(spec: Mapping[str, object]) -> str | None:
-    """The workflow edition a bootstrap spec's factory declares, if any."""
     if spec.get("kind") != "factory":
         return None
     entrypoint = expect_str(spec.get("entrypoint"), "bootstrap spec.entrypoint")
@@ -64,15 +58,6 @@ def declared_edition(spec: Mapping[str, object]) -> str | None:
 
 
 def load_factory_env(spec: Mapping[str, object]) -> object:
-    """Construct an :class:`~rlmesh.EnvFactory` env from a bootstrap spec.
-
-    Lets a prebuilt EnvFactory image boot any binding: the ``entrypoint``
-    (``module:Class``) is resolved and constructed with the spec's ``kwargs`` as
-    the ``make`` binding. The binding is validated against the factory's declared
-    ``params`` (if any) inside :func:`construct_authored_env`, before construction.
-    ``num_envs``/``vectorization_mode`` fan the factory out into a vector env, the
-    same as the gym/hf paths.
-    """
     import_packages(expect_str_list(spec.get("imports"), "bootstrap imports"))
     entrypoint = expect_str(spec.get("entrypoint"), "bootstrap spec.entrypoint")
     kwargs = mapping_to_kwargs(spec.get("kwargs"), "bootstrap spec.kwargs")
@@ -90,13 +75,7 @@ def load_factory_env(spec: Mapping[str, object]) -> object:
 
 
 def load_gym_env(spec: Mapping[str, object]) -> object:
-    """Load a Gymnasium/Gym environment from a sandbox bootstrap spec.
-
-    Only a genuine lookup miss (the id is not registered) falls through to the
-    next gym module: a construction error is
-    raised as-is rather than re-running side-effecting construction against
-    ``gym`` and blaming both modules.
-    """
+    """Only an unknown id tries the next gym module; an env that fails to build raises as it is."""
     import_packages(expect_str_list(spec.get("imports"), "bootstrap imports"))
 
     env_id = expect_str(spec.get("env_id"), "bootstrap spec.env_id")
@@ -133,16 +112,7 @@ def load_gym_env(spec: Mapping[str, object]) -> object:
 
 
 def load_hf_env(spec: Mapping[str, object]) -> object:
-    """Load an HF-materialized environment from a sandbox bootstrap spec.
-
-    ``source_subdir`` is normally relative to the container's ``/opt/rlmesh``
-    materialization root; an absolute ``source_subdir`` is accepted and used
-    as-is (``Path.__truediv__`` discards the base for an absolute right-hand
-    side), which host-side tests rely on to load from a temp directory.
-
-    Each load imports ``env.py`` under a fresh module name so loading two hf
-    envs in one process never clobbers the other's ``sys.modules`` entry.
-    """
+    """Each ``env.py`` is imported under a new name, so two in one process stay apart."""
     import_packages(expect_str_list(spec.get("imports"), "bootstrap imports"))
 
     source_subdir = expect_str(
@@ -180,7 +150,6 @@ def load_hf_env(spec: Mapping[str, object]) -> object:
 
 
 def import_packages(package_names: Sequence[str]) -> None:
-    """Import packages that register environments on import."""
     for module_name in package_names:
         try:
             _ = importlib.import_module(module_name)
@@ -190,7 +159,6 @@ def import_packages(package_names: Sequence[str]) -> None:
 
 
 def is_env_lookup_error(exc: Exception) -> bool:
-    """Return whether an exception means the env id was not registered."""
     return exc.__class__.__name__ in {
         "NameNotFound",
         "NamespaceNotFound",
@@ -199,7 +167,6 @@ def is_env_lookup_error(exc: Exception) -> bool:
 
 
 def normalize_hf_env(envs: object, *, suite: str | None, task: str | None) -> object:
-    """Select the served environment from an HF make_env result."""
     if looks_like_env(envs):
         return envs
 
@@ -216,11 +183,9 @@ def normalize_hf_env(envs: object, *, suite: str | None, task: str | None) -> ob
             )
         return suite_value
 
-    task_mapping = optional_any_mapping(
-        suite_value, f"task mapping for suite {suite_key!r}"
-    )
-    if task_mapping is not None:
-        task_key, task_value = select_task_item(task_mapping, task, suite_key)
+    if isinstance(suite_value, Mapping):
+        tasks = cast("Mapping[object, object]", suite_value)
+        task_key, task_value = select_task_item(tasks, task, suite_key)
         if looks_like_env(task_value):
             return task_value
         raise TypeError(
@@ -234,7 +199,6 @@ def normalize_hf_env(envs: object, *, suite: str | None, task: str | None) -> ob
 
 
 def load_module_from_path(name: str, path: Path) -> ModuleType:
-    """Import a module from a concrete Python source path."""
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"failed to create module spec for {path}")
@@ -245,38 +209,18 @@ def load_module_from_path(name: str, path: Path) -> ModuleType:
 
 
 def looks_like_env(value: object) -> bool:
-    """Return whether a value has the minimum env methods RLMesh serves."""
     return hasattr(value, "reset") and hasattr(value, "step")
 
 
-def load_predict(entrypoint: str) -> Callable[[NumpyValue], NumpyValue]:
-    """Load a model prediction callable from ``module:callable`` syntax."""
-    value = resolve_entrypoint(entrypoint, label="model entrypoint")
-    return cast(Callable[[Any], Any], value)
-
-
 def looks_like_policy(value: object) -> bool:
-    """Return whether a value exposes a predict callable (a duck-typed policy object).
-
-    Matches both a policy *class* (its ``predict`` is an unbound function) and an
-    instance (a bound method); a bare predict callable has no ``predict`` attribute.
-    """
     return callable(getattr(value, "predict", None))
 
 
 def construct_authored_model(source: Any, /, **kwargs: object) -> Any:
-    """Instantiate a model/policy (class or instance) and return it ready to serve.
+    """Build a model or policy and load it once, with ``kwargs``.
 
-    A ``rlmesh.Model`` subclass is the bootstrap-authoritative path: it is
-    instantiated with the eager ``__init__`` auto-load suppressed (it builds its
-    worker but does not load weights), then the binding is validated against the
-    declared ``params`` and ``load(**resolved)`` runs exactly once.
-
-    A duck-typed (non-``Model``) policy constructs entirely in its own ``__init__``
-    -- which we cannot suppress -- so ``__init__`` is authoritative and ``load()``
-    is NOT called again here (calling it would load weights a second time). A
-    binding has no channel on such a policy, so a non-empty one is rejected rather
-    than silently dropped.
+    A policy that is no ``Model`` loads in its own ``__init__``, so its ``load()`` is not called again and
+    ``kwargs`` are refused.
     """
     from rlmesh._models.base import ModelBase, suppress_autoload
     from rlmesh.params import ParamSpec
@@ -300,7 +244,7 @@ def construct_authored_model(source: Any, /, **kwargs: object) -> Any:
     model = cast("ModelBase[Any, Any]", inst)
     spec = model.params if model.params is not None else ParamSpec(extra="passthrough")
     resolved = resolve(spec, model.load, kwargs)
-    # The default ModelBase.load is a no-op: a non-empty binding would be silently swallowed, so fail loudly.
+    # The default load() takes the keywords and does nothing with them.
     load_attr = "load"
     if resolved and getattr(type(model), load_attr) is getattr(ModelBase, load_attr):
         raise TypeError(
@@ -309,7 +253,7 @@ def construct_authored_model(source: Any, /, **kwargs: object) -> Any:
             "apply them; implement load(**kwargs) to consume the binding"
         )
     model.load(**resolved)
-    model._finish_load()  # pyright: ignore[reportPrivateUsage]
+    model._read_declarations()  # pyright: ignore[reportPrivateUsage]
     return model
 
 
@@ -321,20 +265,10 @@ def construct_authored_env(
     vectorization_mode: str | None = None,
     **kwargs: object,
 ) -> Any:
-    """Instantiate an EnvFactory class (or accept an instance), ``prepare()``, ``make()``.
+    """Build a factory's env: ``prepare()``, then ``make()`` with ``kwargs`` checked first.
 
-    The binding is validated against the factory's declared ``params`` (a
-    :class:`~rlmesh.ParamSpec`, or ``None`` for blind passthrough) *before*
-    ``make`` runs, so a typo'd or out-of-range key fails pre-construction. The
-    resolved binding is then published into the env's ``metadata`` (under
-    :data:`rlmesh.params.PARAM_METADATA_KEY`) via the same merge rail as tags, so
-    the operator can read back exactly what was sent.
-
-    ``num_envs > 1`` runs ``make`` once per lane and returns the list; the server
-    hosts the instances as the independently stepped lanes of one endpoint (tags
-    and framework carry through unchanged). An explicit ``vectorization_mode``
-    (``"sync"``/``"async"``) instead fans ``make`` out into a gym vector wrapper
-    (see :func:`rlmesh._bootstrap.gym_support.vectorize`), stepped in lockstep.
+    The arguments are published in the env's metadata. ``num_envs`` above 1 returns a list of envs, or
+    one gym vector env with a ``vectorization_mode``.
     """
     from rlmesh.params._resolve import resolve, to_metadata
 

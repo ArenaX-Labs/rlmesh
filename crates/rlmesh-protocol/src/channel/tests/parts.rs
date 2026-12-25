@@ -3,7 +3,7 @@ use crate::testing::failing_from;
 use crate::wire::channel::{ChannelBody, ChannelPart, ChannelReply};
 use crate::wire::version::PAIR_PARTS;
 
-/// An answer whose whole reply, as the last to request 2 and its only one, is `len` bytes.
+/// Its whole reply, as the last to request 2 and its only one, is `len` bytes.
 fn answer(len: usize) -> Answer {
     let of = |n: usize| {
         let bytes = (0..n).map(|i| (i % 251) as u8).collect::<Vec<_>>();
@@ -36,7 +36,6 @@ fn rig(security: Security) -> (Rig, ChannelClient) {
     (rig, client)
 }
 
-/// Request 2, sent and running.
 fn ask(rig: &mut Rig, client: &mut ChannelClient) -> QueryId {
     let out = client.request(step(1), rig.now).expect("request");
     assert_eq!(out.request_id, 2);
@@ -50,7 +49,6 @@ fn answers(rig: &mut Rig, query: QueryId, answer: &Answer, last: bool) -> Answer
     answered(&events, query)
 }
 
-/// What one message of request 2 was: its index, and the answer it completed.
 fn took(incoming: Incoming) -> (u32, Option<(Answer, bool)>) {
     match incoming {
         Incoming::Part { index, .. } => (index, None),
@@ -70,7 +68,6 @@ fn took(incoming: Incoming) -> (u32, Option<(Answer, bool)>) {
     }
 }
 
-/// The replies in `events`, in order, not sealed.
 fn messages(events: &[ServerEvent]) -> Vec<Outgoing> {
     events
         .iter()
@@ -90,7 +87,6 @@ fn part(index: u32, last: bool, part: ChannelPart) -> ChannelReply {
     }
 }
 
-/// `whole` cut into parts of `sizes`, and what is left in one more.
 fn cut(whole: &[u8], sizes: &[usize]) -> Vec<ChannelReply> {
     let mut rest = Bytes::copy_from_slice(whole);
     let mut parts: Vec<Bytes> = sizes.iter().map(|size| rest.split_to(*size)).collect();
@@ -167,7 +163,7 @@ fn cutting_and_keeping_parts_copies_no_large_slab_and_reading_them_copies_each_o
     let joined = failing_from(small, || {
         let mut last = None;
         for message in messages {
-            let inbound = client.inbound_received(Box::new(message)).open();
+            let inbound = client.inbound(Box::new(message)).open();
             last = Some(client.take(inbound, rig.now).expect("takes"));
         }
         last.expect("a last part")
@@ -195,12 +191,11 @@ fn a_client_joins_parts_of_any_size() {
             ask(&mut rig, &mut client);
             for (n, reply) in cut(&whole, sizes).iter().enumerate() {
                 let msg = Bytes::from(rig.server.seal_raw(1, reply));
-                // As a transport hands it over: in buffers cut anywhere.
                 let msg: Vec<Bytes> = (0..msg.len())
                     .step_by(7_001)
                     .map(|at| msg.slice(at..(at + 7_001).min(msg.len())))
                     .collect();
-                let inbound = client.inbound_received(Box::new(msg)).open();
+                let inbound = client.inbound(Box::new(msg)).open();
                 let taken = took(client.take(inbound, rig.now).expect("takes"));
                 let done = (n == sizes.len()).then(|| (answer.clone(), true));
                 assert_eq!(taken, (n as u32, done), "{sizes:?}");
@@ -236,7 +231,6 @@ fn a_lost_repeated_or_swapped_part_never_makes_a_wrong_answer() {
         matches!(client.open(first, rig.now), Err(ChannelError::Open(_))),
         "the same message again is a replay"
     );
-    // A retry repeats the first part under a seal of its own.
     let again = client.retry(2, rig.now).expect("retry");
     let (_, got) = rig.send(&again);
     let taken = rig.take(&mut client, &got);
@@ -438,7 +432,6 @@ fn an_interim_answer_in_parts_keeps_its_place_between_whole_ones() {
     ] {
         got.extend(answers(&mut rig, query, &answer, last).messages);
     }
-    // A working notice may come between two parts of an answer.
     let notice = ChannelReply {
         request_id: 2,
         result: Ok(Some(ChannelBody::Working)),

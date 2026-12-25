@@ -1,5 +1,3 @@
-//! What the authority reports: the events its verbs cause and why a participant left.
-
 use core::fmt;
 
 use crate::prelude::*;
@@ -8,170 +6,103 @@ use crate::wire::{
     ReasonCode, Role,
 };
 
-/// Why a participant left the roster.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetachReason {
-    /// It sent `Detach`.
     Requested,
-    /// Its heartbeats lapsed (crash, network loss).
     Lost,
-    /// Its device's entry changed: it re-attaches under the new one.
     AccessChanged,
-    /// Its device was revoked.
     Revoked,
 }
 
-/// Something the authority state did, for publication, logging and evidence.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AuthorityEvent {
-    /// A participant joined (or re-joined) the roster.
     Attached {
-        /// Who.
         participant: ParticipantId,
-        /// Its roles.
         roles: Vec<Role>,
-        /// Its lease class.
         priority: PriorityClass,
     },
-    /// A participant left the roster.
     Detached {
-        /// Who.
         participant: ParticipantId,
-        /// Why.
         reason: DetachReason,
     },
-    /// The session mode changed.
     ModeChanged {
-        /// The old mode.
         from: Mode,
-        /// The new mode.
         to: Mode,
-        /// The epoch after the change.
         epoch: Epoch,
-        /// Why.
         reason: Reason,
     },
-    /// A stopped mode (SAFE or ESTOP) recorded a later cause without changing.
+    /// A stopped mode recorded a later cause without changing.
     ModeReason {
-        /// The mode.
         mode: Mode,
-        /// The cause.
         reason: Reason,
     },
-    /// A lease was granted on a free part.
     LeaseGranted {
-        /// The lease.
         lease: Lease,
-        /// Its part, `robot:path`.
         part: String,
     },
-    /// A higher class took a held lease (on the part itself, or on another member of its
-    /// command group).
+    /// On the part itself, or on another member of its command group.
     LeasePreempted {
-        /// The fenced lease.
         previous: Lease,
-        /// Its part, `robot:path`.
         part: String,
-        /// The new lease.
         by: Lease,
-        /// Its part, `robot:path`.
         by_part: String,
     },
-    /// A rebinding re-issued a lease under a fresh token.
     LeaseRebound {
-        /// The fenced lease.
         previous: Lease,
-        /// The lease under the new binding.
         lease: Lease,
-        /// Its part, `robot:path`.
         part: String,
     },
-    /// A lease ended.
     LeaseEnded {
-        /// The lease.
         lease: Lease,
-        /// Its part, `robot:path`.
         part: String,
-        /// The cause.
         reason: Reason,
     },
-    /// A lease holder went away: the leases it held ended, and nothing else stopped for it.
+    /// Nothing else stopped for it.
     HolderLost {
-        /// The holder.
         holder: ParticipantId,
-        /// How it went (`HOLDER_LOST`, `HEARTBEAT_LAPSE`, `HOLDER_DETACHED`).
         code: ReasonCode,
-        /// The parts released, each `robot:part`.
         parts: Vec<String>,
     },
-    /// A robot stopped on its own: it takes no lease until re-armed by name.
+    /// It takes no lease until re-armed by name.
     RobotHeld {
-        /// The robot.
         robot: ParticipantId,
-        /// Why.
         reason: Reason,
     },
-    /// A robot's hold was cleared.
     RobotRearmed {
-        /// The robot.
         robot: ParticipantId,
-        /// Who re-armed it.
         by: ParticipantId,
     },
-    /// An e-stop latched.
     EstopLatched {
-        /// Who sent it.
         by: ParticipantId,
-        /// Why.
         reason: String,
     },
-    /// An embodiment cleared the latch.
     EstopCleared {
-        /// The embodiment.
         by: ParticipantId,
     },
-    /// Parts joined the table.
     PartsDeclared {
-        /// Their robot.
         owner: ParticipantId,
-        /// Their new stream ids.
         channels: Vec<ChannelId>,
-        /// The parts, each `robot:path`.
         parts: Vec<String>,
     },
-    /// Parts left the table (removed, re-declared with another schema, or their owner
-    /// detached); their ids are retired.
+    /// Removed, re-declared with another schema, or their owner detached: their ids are retired.
     PartsRemoved {
-        /// Their robot.
         owner: ParticipantId,
-        /// The retired stream ids.
         channels: Vec<ChannelId>,
-        /// The parts, each `robot:path`.
         parts: Vec<String>,
     },
-    /// A controller declared a new binding.
     BindingDeclared {
-        /// The controller.
         participant: ParticipantId,
-        /// Its fingerprint.
         fingerprint: Fingerprint,
     },
-    /// A stream's publication plan changed (or went away: `None`).
     DemandChanged {
-        /// The stream.
         channel: ChannelId,
-        /// Its part, `robot:path`.
         part: String,
-        /// Its new demand.
+        /// `None`: the demand went away.
         demand: Option<Demand>,
     },
-    /// A publisher installed a stream's plan.
     DemandInstalled {
-        /// The stream.
         channel: ChannelId,
-        /// Its part, `robot:path`.
         part: String,
-        /// The installed revision.
         revision: u64,
     },
 }

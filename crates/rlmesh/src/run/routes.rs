@@ -1,8 +1,7 @@
-//! Many routes against one model in one process: each route is one env target.
-//! Routes start together, retry their env connect, and end with a verdict of their
-//! own: one route failing never stops its siblings. A served model batches across
-//! routes on its own side; an in-process [`Model`](crate::Model) drives one route
-//! at a time.
+//! Routes start together, and one that fails never stops its siblings. A served model batches
+//! across routes on its own side; an in-process [`Model`](crate::Model) drives one route at a time.
+
+#![allow(missing_docs)]
 
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,31 +20,23 @@ use crate::{Error, Result};
 
 const START_BARRIER_TIMEOUT: Duration = Duration::from_secs(180);
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 const RETRY_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_BACKOFF: Duration = Duration::from_secs(2);
 
-/// One route of [`run_routes`]: an env target, the run options it is driven
-/// with, and how its reset seeds derive.
 #[derive(Debug)]
 pub struct Route<'a> {
-    /// The env this route drives.
     pub env: EnvTarget<'a>,
-    /// This route's options: its episode budget or seeds, step and time
-    /// caps, clock, first trial ordinal, hooks and cancellation.
     pub options: RunOptions<'a>,
-    /// Derive each episode's reset seed from this base, the seed key and the
-    /// episode's trial slot (`trial_index_base` + the route's slot), so
+    /// Derives with the seed key and the trial slot (`trial_index_base` + the route's slot), so
     /// routes that split one trial range draw the episodes one route would.
     pub base_seed: Option<i64>,
-    /// What the seeds key on besides the base and the slot; `None` keys on
-    /// the env's own id, which every container of one env image shares.
+    /// `None` keys on the env's own id, which every container of one env image shares.
     pub seed_key: Option<String>,
 }
 
 impl<'a> Route<'a> {
-    /// A route over `env` with `options` and no seed base.
     pub fn new(env: impl Into<EnvTarget<'a>>, options: RunOptions<'a>) -> Self {
         Route {
             env: env.into(),
@@ -60,9 +51,8 @@ thread_local! {
     static IN_ROUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this thread is running a route of a [`run_routes`] call. Routes
-/// started there would never see the outer call's cancellation or signals,
-/// so the outer call could not finish: they are refused.
+/// Routes started there would never see the outer call's cancellation or signals, so the outer call
+/// could not finish.
 pub fn in_route() -> bool {
     IN_ROUTE.with(std::cell::Cell::get)
 }
@@ -78,12 +68,8 @@ fn refuse_in_route() -> Result<()> {
     Ok(())
 }
 
-/// Drive `model` against every route at once and return each route's own result, in route
-/// order: a route that fails holds its error while the others run to completion. The outer
-/// error is one refused before any route starts. An in-process [`Model`](crate::Model) drives
-/// one route; reach a shared model at its served address (a
-/// [`RemoteModel`](crate::RemoteModel)) to fan it out. Each route runs on a thread of its own,
-/// so its hooks and local env are called there.
+/// The outer error is one refused before any route starts; a route that fails holds its own. Each
+/// route runs on a thread of its own, where its hooks and local env are called.
 pub fn run_routes<'a>(
     model: impl Into<ModelTarget<'a>>,
     routes: Vec<Route<'a>>,
@@ -94,8 +80,6 @@ pub fn run_routes<'a>(
     Ok(run_sync(driven.into_iter().zip(routes).collect()))
 }
 
-/// [`run_routes`] for a binding's handlers, one per route: each answers its
-/// own route, as each would a single run.
 pub fn run_routes_prepared(
     routes: Vec<(crate::binding::model::PreparedModel, Route<'_>)>,
 ) -> Vec<Result<RunResult>> {
@@ -107,10 +91,7 @@ pub fn run_routes_prepared(
     )
 }
 
-/// Several results as one: episodes in order, indexed afresh from 0 (each
-/// keeps its seed, trial ordinal and end reason), telemetry merged per series as
-/// [`RunResult::load`] merges workloads, advisories once each, the first
-/// stop reason, and the routes' clock ([`merge_clocks`](crate::clock::merge_clocks)).
+/// Of the stepped clock only: a wall-clock run's counters are of one robot.
 pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> RunResult {
     let results: Vec<&RunResult> = results.into_iter().collect();
     let episodes = results
@@ -134,6 +115,7 @@ pub fn merge_results<'r>(results: impl IntoIterator<Item = &'r RunResult>) -> Ru
         advisories,
         stop_reason: results.iter().find_map(|r| r.stop_reason.clone()),
         clock: crate::clock::merge_clocks(results.iter().map(|r| r.clock.as_ref())),
+        wall: None,
     }
 }
 
@@ -173,7 +155,7 @@ fn run_sync(routes: Vec<(Driven<'_>, Route<'_>)>) -> Vec<Result<RunResult>> {
                     .spawn_scoped(scope, move || {
                         let _finished = finished;
                         IN_ROUTE.with(|cell| cell.set(true));
-                        drive::run_sync(run_one(model, route, Mode::Sync, arrival))
+                        drive::run_sync(run_one(model, route, arrival))
                     })
             })
             .collect();
@@ -205,12 +187,7 @@ impl Drop for Finished<'_> {
     }
 }
 
-async fn run_one(
-    model: Driven<'_>,
-    route: Route<'_>,
-    mode: Mode,
-    arrival: Arrival,
-) -> Result<RunResult> {
+async fn run_one(model: Driven<'_>, route: Route<'_>, arrival: Arrival) -> Result<RunResult> {
     let Route {
         env,
         options,
@@ -221,12 +198,9 @@ async fn run_one(
         model,
         env,
         options,
-        mode,
+        Mode::Sync,
         RouteSpec {
-            start: Some(RouteStart {
-                arrival,
-                connect_timeout: CONNECT_TIMEOUT,
-            }),
+            start: Some(arrival),
             base_seed,
             seed_key,
         },
@@ -236,14 +210,9 @@ async fn run_one(
 
 #[derive(Default)]
 pub(crate) struct RouteSpec {
-    pub(crate) start: Option<RouteStart>,
+    pub(crate) start: Option<Arrival>,
     pub(crate) base_seed: Option<i64>,
     pub(crate) seed_key: Option<String>,
-}
-
-pub(crate) struct RouteStart {
-    pub(crate) arrival: Arrival,
-    pub(crate) connect_timeout: Duration,
 }
 
 pub(crate) struct Arrival(Option<Arc<StartBarrier>>);

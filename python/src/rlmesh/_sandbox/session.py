@@ -1,4 +1,4 @@
-"""Docker-backed sandbox container lifecycle, shared by the env sessions."""
+"""The life of a sandbox's Docker container."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields
 from os import PathLike, fspath
-from typing import TYPE_CHECKING, TypedDict, cast
+from typing import TYPE_CHECKING, Any
 
 from .._client._endpoint import redact_address
 from .._rlmesh import names_revision_mismatch as _names_revision_mismatch
 from .._rlmesh import redact_secrets as _redact_secrets
+from ..launch import HOST_IDENTITY_VAR
 from . import _docker, _sources
 from ._sources import (
     docker_image_exists,
@@ -25,24 +26,29 @@ from ._sources import (
     run_docker,
 )
 
-#: Seconds to wait for a container to start serving; the server joins only after the env ``make()`` or model ``load()`` returns, which can be slow.
+#: The container answers only after the env's ``make()`` or the model's ``load()``.
 SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS = 30.0
 
-#: Env var a container's session host reads its keys from.
-HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 
 _READY_ATTEMPT_SECONDS = 1.0
 #: Held from picking free ports until ``docker run`` binds them.
-_PORTS_LOCK = threading.Lock()
+_ports_lock = threading.Lock()
+OF_ANOTHER_PROCESS = (
+    "this {} belongs to the process it was made in: make one in this process, or start it with "
+    "spawn or forkserver"
+)
+
+
+def _renew_in_child() -> None:
+    global _ports_lock
+    _ports_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_renew_in_child)
 
 
 def normalize_gpus(gpus: str | int | None) -> str | None:
-    """Normalize the ``gpus`` knob into a docker ``--gpus`` value, or None.
-
-    Passes straight through to ``docker run --gpus``: ``"all"``, a count
-    (``2`` / ``"2"``), or a device selector (``"device=0,1"``). Shared by the
-    model and env prebuilt paths so the two never drift.
-    """
     if gpus is None:
         return None
     value = str(gpus).strip()
@@ -52,12 +58,6 @@ def normalize_gpus(gpus: str | int | None) -> str | None:
 
 
 def normalize_user(user: str | int | None) -> str | None:
-    """Normalize the ``user`` knob into a docker ``--user`` value, or None.
-
-    Passes straight through to ``docker run --user``: an int uid (``1000``) or a
-    ``"uid[:gid]"`` string (``"1000:1000"``). Shared by the model and env
-    prebuilt paths so the two never drift.
-    """
     if user is None:
         return None
     if isinstance(user, int):
@@ -72,12 +72,7 @@ def normalize_user(user: str | int | None) -> str | None:
 
 @dataclass(frozen=True)
 class SandboxBuild:
-    """Build-from-source infrastructure for a sandbox image.
-
-    Configures the build from a ``gym://``/``hf://`` source (base image, extra
-    packages, the rlmesh pin, ...). Ignored with a warning for a prebuilt image.
-    Pair with :class:`SandboxRuntime` for ``docker run`` settings.
-    """
+    """How to build a sandbox image from a ``gym://`` or ``hf://`` source; ignored for an image."""
 
     base_image: str | None = None
     rlmesh_package: str | PathLike[str] | None = None
@@ -90,24 +85,14 @@ class SandboxBuild:
 
 @dataclass(frozen=True)
 class SandboxRuntime:
-    """Container run-time settings for a sandbox -- ``docker run`` flags.
+    """``docker run`` flags for a sandbox that runs an image.
 
-    Applies whenever the container is run. Host-resource knobs for sim
-    envs/models:
-
-    - ``gpus``: ``docker run --gpus`` (``"all"`` / a count / ``"device=0,1"``) --
-      legacy GPU injection (CUDA compute only). NOTE: this does *not* inject the
-      graphics/Vulkan driver; for SAPIEN/Vulkan use ``devices`` with a CDI ref.
-    - ``devices``: ``docker run --device`` entries, e.g. ``["nvidia.com/gpu=all"]``
-      (a CDI device ref -- the full graphics+compute driver) or a ``/dev`` node.
-    - ``volumes``: ``docker run -v`` mounts, e.g.
-      ``["/host/assets:/ctr/assets", "/host/ro:/ctr/ro:ro"]``.
-    - ``user``: ``docker run --user`` passthrough -- an int uid or a
-      ``"uid[:gid]"`` string. Set it to the owner of writable volume mounts
-      (typically ``os.getuid()``); the container runs ``--cap-drop ALL``, so
-      even root inside it obeys the mount's permission bits.
-
-    Set these only for a prebuilt image source.
+    - ``gpus``: ``--gpus`` (``"all"``, a count, ``"device=0,1"``), for CUDA. It does not bring the
+      graphics driver.
+    - ``devices``: ``--device``. ``["nvidia.com/gpu=all"]`` brings the full driver, for SAPIEN or Vulkan.
+    - ``volumes``: ``-v`` mounts, such as ``["/host/assets:/ctr/assets:ro"]``.
+    - ``user``: ``--user``. Give the owner of a volume the container writes to: it runs without
+      capabilities, so even root obeys the mount's permissions.
     """
 
     gpus: str | int | None = None
@@ -118,7 +103,7 @@ class SandboxRuntime:
 
 @dataclass(frozen=True, repr=False)
 class SandboxInfo:
-    """Information about a running RLMesh sandbox container."""
+    """A running sandbox container."""
 
     requested_source: str
     resolved_source: str
@@ -134,38 +119,22 @@ class SandboxInfo:
         )
 
 
-class _SandboxStartInfo(TypedDict):
-    requested_source: str
-    resolved_source: str
-    address: str
-    container_id: str
-
-
 _TRANSIENT_DIAL_ERRORS = (ConnectionError, TimeoutError, OSError)
 
 
-def _base(address: str) -> tuple[str, int]:
-    """The host and base port of a sandbox's ``host:port[#key]/name`` address."""
+def _host_and_port(address: str) -> tuple[str, int]:
     host, _, port = address.split("/", 1)[0].split("#", 1)[0].rpartition(":")
     return host, int(port)
 
 
-def _accepts(address: str) -> bool:
-    """Whether something listens on the base port behind ``address``.
-
-    Until then, joining would host the session here instead of reaching the
-    container's.
-    """
-    return _docker.DOCKER.accepts(_base(address))
+def _is_listening(address: str) -> bool:
+    """Until something listens, joining would host the session here instead of in the container."""
+    return _docker.DOCKER.is_listening(_host_and_port(address))
 
 
 def _answers_v1(address: str) -> bool:
-    """Whether the container behind ``address`` answers the v1 gRPC wire.
-
-    An image built with rlmesh 0.1 serves gRPC (HTTP/2) where a 0.2 one hosts
-    its session: it answers an HTTP/2 preface with a SETTINGS frame.
-    """
-    return _docker.DOCKER.answers_v1(_base(address))
+    """Whether the image was built with rlmesh 0.1, which serves gRPC."""
+    return _docker.DOCKER.answers_v1(_host_and_port(address))
 
 
 def wait_serving(
@@ -175,20 +144,13 @@ def wait_serving(
     *,
     role: str = "env",
 ) -> None:
-    """Wait up to ``timeout`` seconds for the container to serve, or raise.
-
-    ``ready(attempt_timeout)`` connects to what it serves, raising a dial error
-    until it answers. An image built with rlmesh 0.1, or with a release on
-    another wire or pair revision, is refused at once naming it. If the
-    container exited, the error leads with its exit code and last log lines.
-    """
     deadline = time.monotonic() + timeout
     short_id = sandbox.container_id[:12]
     source = sandbox.requested_source
     while True:
         attempt = min(_READY_ATTEMPT_SECONDS, max(deadline - time.monotonic(), 0.1))
         try:
-            if not _accepts(sandbox.address):
+            if not _is_listening(sandbox.address):
                 raise ConnectionError(
                     f"nothing listens at {redact_address(sandbox.address)} yet"
                 )
@@ -218,7 +180,7 @@ def wait_serving(
                 raise
             if state is not None and not state.running:
                 raise RuntimeError(
-                    _exited_during_startup(role, source, sandbox.container_id, state)
+                    _exited(role, source, sandbox.container_id, state, "startup")
                 ) from None
             if not transient:
                 raise
@@ -236,15 +198,14 @@ def wait_serving(
             time.sleep(0.1)
 
 
-def _exited_during_startup(
-    role: str, source: str, container_id: str, state: ContainerState
+def _exited(
+    role: str, source: str, container_id: str, state: ContainerState, during: str
 ) -> str:
-    """The error of a container that exited before its session answered."""
     short_id = container_id[:12]
     exited = (
-        f"the {role} container exited with code {state.exit_code} during startup"
+        f"the {role} container exited with code {state.exit_code} during {during}"
         if state.exit_code is not None
-        else f"the {role} container stopped during startup"
+        else f"the {role} container stopped during {during}"
     )
     logs = _container_logs(container_id)
     shown = f"its last log lines:\n{logs}" if logs else "it logged nothing"
@@ -253,19 +214,12 @@ def _exited_during_startup(
 
 @dataclass(frozen=True)
 class ContainerState:
-    """A container's run state, as ``docker inspect`` reports it."""
-
     running: bool
     exit_code: int | None
 
 
 def _container_state(container_id: str) -> ContainerState | None:
-    """The container's run state, or ``None`` if unknowable.
-
-    ``None`` means the inspect itself failed (daemon busy/erroring), which
-    callers must surface as "could not inspect" rather than misreporting
-    the container as exited.
-    """
+    """``None`` when Docker did not answer, which says nothing about the container."""
     proc = run_docker(
         [
             "docker",
@@ -292,35 +246,22 @@ def container_stopped(container_id: str) -> bool:
     return state is not None and not state.running
 
 
-CONTAINER_LOG_TAIL = 40
-
-
-def _container_logs(container_id: str, tail: int = CONTAINER_LOG_TAIL) -> str:
-    """Recent container logs for error messages, degrading instead of raising.
-
-    Only ever called while building a failure message, so a stalled daemon
-    yields a placeholder rather than masking the original error. A secret
-    the container printed (its address key, its host identity) reads ``…``.
-    """
+def _container_logs(container_id: str) -> str:
+    """For error messages: a placeholder instead of raising, and no secrets."""
     try:
-        proc = run_docker(["docker", "logs", "--tail", str(tail), container_id])
+        proc = run_docker(["docker", "logs", "--tail", "40", container_id])
     except RuntimeError as exc:
         return f"<no logs: {exc}>"
     return _redact_secrets((proc.stdout + proc.stderr).strip())
 
 
 def with_container_logs(exc: BaseException, container_id: str, role: str) -> None:
-    """Add the last lines ``role``'s container logged to ``exc``, in place.
+    """Add the last lines ``role``'s container logged to ``exc``, in place."""
+    if logs := _container_logs(container_id):
+        _add_text(exc, f"the {role} container's last log lines:\n{logs}")
 
-    For a failure the container caused (a model's predict raised), read
-    before the container goes, since its logs go with it. The lines join
-    the exception's message when it has one (so ``str(exc)`` shows them),
-    else its notes.
-    """
-    logs = _container_logs(container_id)
-    if not logs:
-        return
-    text = f"the {role} container's last log lines:\n{logs}"
+
+def _add_text(exc: BaseException, text: str) -> None:
     args = exc.args
     add_note: Callable[[str], None] | None = getattr(exc, "add_note", None)
     if len(args) == 1 and isinstance(args[0], str):
@@ -329,19 +270,28 @@ def with_container_logs(exc: BaseException, container_id: str, role: str) -> Non
         add_note(text)
 
 
-class SandboxLifecycle:
-    """Container-lifecycle mixin for Docker-backed env sessions.
+class _Dead:
+    """Stands in for the client of a sandbox whose container died: any use of it says how."""
 
-    Combined with a ``Remote*EnvBase``; closing detaches the client and stops the
-    container. The subclass supplies :meth:`_detach` (its remote base's ``close``)
-    and starts the container in ``__init__`` before attaching ``self``.
-    """
+    def __init__(self, death: str) -> None:
+        self._death = death
+
+    def __getattr__(self, name: str) -> Any:
+        raise RuntimeError(self._death)
+
+
+class SandboxLifecycle:
+    """Mixed into a remote env: closing it also stops the container."""
 
     _source: str
     _closed: bool
     _connect_timeout: float
     sandbox: SandboxInfo
     _on_loan: bool = False
+    _death: str | None = None
+    #: The one whose container it is: a forked child leaves it alone.
+    _process: int | None = None
+    _client: Any
 
     if TYPE_CHECKING:
 
@@ -354,17 +304,18 @@ class SandboxLifecycle:
         ) -> None: ...
 
     def _detach(self) -> None:
-        """Detach the remote client; supplied by the ``Remote*EnvBase`` mixed in."""
-        raise NotImplementedError
+        super().close()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
 
     @contextlib.contextmanager
-    def _lent(self) -> Iterator[str]:
-        """Lend the container to a run on its address, then attach again.
+    def _lend_to_run(self) -> Iterator[str]:
+        """Let go of the env for a run and take it back after.
 
-        This handle lets go of its lease (and episode) for the run and takes it
-        back after, unless the run closed the sandbox. A second loan is refused
-        before it lets go of anything.
+        A second loan is refused before anything is let go.
         """
+        if self._process not in (None, os.getpid()):
+            raise RuntimeError(OF_ANOTHER_PROCESS.format(type(self).__name__))
+        if self._death is not None:
+            raise RuntimeError(self._death)
         if self._on_loan:
             raise RuntimeError(
                 "the env is held by another driver (a binding, a run or a "
@@ -376,18 +327,40 @@ class SandboxLifecycle:
             yield self.sandbox.address
         finally:
             self._on_loan = False
+            if (died := self._died()) is not None:
+                self._discard()
+                self._client = _Dead(died)
+                raise RuntimeError(died)
             if not self._closed:
                 self._attach(self._connect_timeout)
 
-    def _attach(self, connect_timeout_seconds: float) -> None:
-        """Attach the client to the started container once it serves.
+    def _died(self) -> str | None:
+        """How the container ended, if it did so by itself. Its log goes with it once it is stopped."""
+        if self._death is None and not self._closed:
+            container_id = self.sandbox.container_id
+            with contextlib.suppress(Exception):
+                state = _container_state(container_id)
+                if state is not None and not state.running:
+                    self._death = _exited(
+                        "env", self._source, container_id, state, "use"
+                    )
+        return self._death
 
-        Stops the container on any failure so it is never leaked; ``_closed``
-        is only set once that stop succeeds, so ``close()``/``__del__`` can
-        retry a failed stop instead of leaking the container for the process
-        lifetime (mirroring :meth:`_stop`).
-        """
+    def _explain(self, exc: BaseException) -> None:
+        """Add to ``exc``, the failure of a run on this env, that the container died."""
+        died = self._died()
+        if died is not None and died not in str(exc):
+            _add_text(exc, died)
+
+    def _discard(self) -> None:
+        with contextlib.suppress(BaseException):
+            _docker.DOCKER.stop(container_id=self.sandbox.container_id, kill=True)
+            self._closed = True
+
+    def _attach(self, connect_timeout_seconds: float) -> None:
+        """Stops the container on a failure; ``_closed`` only once that worked, so a later close tries again."""
         sandbox = self.sandbox
+        self._process = os.getpid()
         self._connect_timeout = connect_timeout_seconds
         try:
             wait_serving(
@@ -398,25 +371,20 @@ class SandboxLifecycle:
                 ),
             )
         except BaseException:
-            try:
-                _docker.DOCKER.stop(container_id=sandbox.container_id, kill=True)
-            except BaseException:
-                pass
-            else:
-                self._closed = True
+            self._discard()
             raise
 
     @property
     def source(self) -> str:
-        """Original sandbox source string requested by the caller."""
+        """The source it was made from."""
         return self._source
 
     def close(self) -> None:
-        """Detach the remote client and stop the owned sandbox container."""
+        """Let go of the env and stop the container."""
         self._stop()
 
     def _stop(self) -> None:
-        if self._closed:
+        if self._closed or self._process not in (None, os.getpid()):
             return
         sandbox = getattr(self, "sandbox", None)
         remote_error: BaseException | None = None
@@ -456,16 +424,6 @@ def start_sandbox_container(
     binding: Mapping[str, object],
     render_size: tuple[int, int] | None = None,
 ) -> SandboxInfo:
-    """Resolve the source, then build-from-source or run a prebuilt image.
-
-    A ``gym://``/``hf://`` (or bare gym id) source is built from source; a
-    ``docker://``/``image://`` or bare image-shaped source runs as a prebuilt
-    image, with the binding injected as ``RLMESH_MAKE_KWARGS``.
-
-    :class:`SandboxRuntime` applies to the prebuilt path only; the build path
-    rejects a set runtime flag. ``render_size`` is the model's camera size, bound
-    on a prebuilt image's camera dial.
-    """
     build = build or SandboxBuild()
     run = runtime or SandboxRuntime()
     gpus = normalize_gpus(run.gpus)
@@ -505,13 +463,7 @@ def start_sandbox_container(
 
 
 def model_render_size(model: object, timeout_seconds: float) -> tuple[int, int] | None:
-    """The camera size ``model``'s ``Image(render=...)`` inputs assert, or ``None``.
-
-    ``model`` is a :class:`~rlmesh.adapters.ModelSpec`, a model carrying one as
-    its ``spec``, a served model (``Model("host:port/name")``) or a
-    :class:`~rlmesh.SandboxModel` -- served first, so its own spec is read off
-    its describe envelope. A model with no spec asserts nothing.
-    """
+    """The camera size a model's spec asks for; a sandboxed model is served first, to read it."""
     from .._rlmesh import adapters_render_size, model_describe
     from ..adapters import ModelSpec
     from ._model import SandboxModel
@@ -548,18 +500,6 @@ def start_prebuilt_container(
     volumes: Sequence[str] | None = None,
     user: str | None = None,
 ) -> SandboxInfo:
-    """Run a prebuilt rlmesh-serving image and return its connection info.
-
-    The image runs as-is (its own ``CMD``), hosting a session on
-    ``RLMESH_ADDRESS`` and serving in it as ``RLMESH_NAME`` (``name``); the
-    binding and eval shape are injected as environment variables
-    (``RLMESH_MAKE_KWARGS`` etc.), and the session's ports are published on
-    consecutive loopback ports.
-
-    ``num_envs`` / ``vectorization_mode`` are the vectorized-env eval shape; when
-    ``None`` the matching env vars are not injected. A missing image is pulled
-    here, announced on stderr.
-    """
     docker = _docker.DOCKER
     if not docker.available():
         raise RuntimeError(
@@ -574,7 +514,7 @@ def start_prebuilt_container(
             raise RuntimeError(f"could not pull prebuilt image {image!r}{detail}")
     # The secret reaches docker through its environment, never argv.
     identity, key = docker.host_identity()
-    with _PORTS_LOCK:
+    with _ports_lock:
         host_port = docker.session_port()
         env_vars = {
             "RLMESH_ADDRESS": f"0.0.0.0:{host_port}",
@@ -635,7 +575,7 @@ def start_prebuilt_container(
 
 @contextlib.contextmanager
 def _discarded_on_ctrl_c(container: str) -> Iterator[None]:
-    """Removes ``container`` when a Ctrl-C comes once its start was confirmed, too late for that."""
+    """For a Ctrl-C after the start was confirmed, when the start no longer cleans up."""
     try:
         yield
     except KeyboardInterrupt:
@@ -658,14 +598,7 @@ def prebuilt_run_cmd(
     user: str | None = None,
     pass_env: Sequence[str] = (),
 ) -> list[str]:
-    """Build the ``docker run`` argv for a prebuilt sandbox container (pure).
-
-    Container hardening lives here (``--cap-drop ALL``, ``--security-opt
-    no-new-privileges``, owner labels for orphan reaping). The session's port
-    publishes on loopback from ``host_port`` to the same number inside. The image
-    is always last and env vars precede it. ``pass_env`` names variables passed
-    from docker's own environment (``-e NAME``), so a secret stays out of argv.
-    """
+    """``pass_env`` names variables taken from docker's own environment, so a secret stays out of argv."""
     cmd = [
         "docker",
         "run",
@@ -702,11 +635,6 @@ def prebuilt_run_cmd(
 
 
 def reap_orphans() -> None:
-    """Best-effort sweep of containers orphaned by a prior hard kill.
-
-    Delegates to the native ``sandbox_reap_orphans`` reaper; failures are
-    swallowed -- reaping is hygiene, never a reason to fail a start.
-    """
     try:
         _docker.DOCKER.reap_orphans()
     except Exception:
@@ -721,10 +649,6 @@ def pid_namespace_id() -> str | None:
 
 
 def _asks_for_build(options: SandboxBuild) -> bool:
-    """Whether ``options`` configure a from-source build.
-
-    A reason to build a source that names both a gym id and a local image.
-    """
     return (
         options.trust_remote_code
         or options.allow_unpinned_hf
@@ -742,11 +666,7 @@ def _asks_for_build(options: SandboxBuild) -> bool:
 
 
 def _warn_ignored_build_options(options: SandboxBuild) -> None:
-    """Reject or warn on build-only options set on a run-prebuilt (not built) source.
-
-    ``trust_remote_code`` / ``allow_unpinned_hf`` are security grants, so setting
-    either on a prebuilt source is a hard error; other build knobs only warn.
-    """
+    """The two that grant trust are refused, not ignored."""
     granted = [
         name
         for name in ("trust_remote_code", "allow_unpinned_hf")
@@ -791,33 +711,24 @@ def _start_build(
         fspath(build.rlmesh_package) if build.rlmesh_package is not None else None
     )
     kwargs_json = binding_json(binding) if binding else None
-    started = cast(
-        _SandboxStartInfo,
-        _docker.DOCKER.start_build(
-            source,
-            base_image=build.base_image,
-            rlmesh_package=rlmesh_package,
-            packages=string_sequence("packages", build.packages),
-            imports=string_sequence("imports", build.imports),
-            kwargs_json=kwargs_json,
-            num_envs=num_envs,
-            vectorization_mode=vectorization_mode,
-            trust_remote_code=build.trust_remote_code,
-            allow_unpinned_hf=build.allow_unpinned_hf,
-            build_memory=build.build_memory,
-        ),
+    started = _docker.DOCKER.start_build(
+        source,
+        base_image=build.base_image,
+        rlmesh_package=rlmesh_package,
+        packages=string_sequence("packages", build.packages),
+        imports=string_sequence("imports", build.imports),
+        kwargs_json=kwargs_json,
+        num_envs=num_envs,
+        vectorization_mode=vectorization_mode,
+        trust_remote_code=build.trust_remote_code,
+        allow_unpinned_hf=build.allow_unpinned_hf,
+        build_memory=build.build_memory,
     )
     return SandboxInfo(**started)
 
 
 def binding_json(binding: Mapping[str, object]) -> str:
-    """Serialize the construction-param binding to canonical JSON, or raise.
-
-    The one encoder for ``RLMESH_MAKE_KWARGS`` (prebuilt) and the native build's
-    ``kwargs_json``, so both emit identical, key-sorted JSON. A value JSON cannot
-    represent is named by its param -- a raw ``TypeError`` from ``json.dumps``
-    points at nothing the caller typed.
-    """
+    """Names the parameter JSON cannot hold, which ``json.dumps`` does not."""
     try:
         return json.dumps(dict(binding), sort_keys=True)
     except TypeError:
@@ -833,12 +744,7 @@ def binding_json(binding: Mapping[str, object]) -> str:
 
 
 def string_sequence(name: str, value: Sequence[str] | None) -> list[str]:
-    """Normalize a package/import sequence, rejecting a bare ``str``.
-
-    A bare ``str`` satisfies ``Sequence[str]`` but iterating it yields single
-    characters, which would silently forward one-letter package or import names
-    to the sandbox. Require an explicit list/tuple of names instead.
-    """
+    """Refuses a bare ``str``, which would pass as a list of letters."""
     if value is None:
         return []
     if isinstance(value, str):
@@ -858,12 +764,6 @@ def reject_single_env_vector_option(params: Mapping[str, object]) -> None:
 
 
 def reject_sandbox_option_params(params: Mapping[str, object]) -> None:
-    """Reject construction params that collide with a sandbox build/runtime field.
-
-    These names configure how the container is built or run, not the env/model;
-    falling into ``**params`` would silently drop the setting, so fail and point
-    at ``build=``/``runtime=``.
-    """
     reserved = {f.name for f in fields(SandboxBuild)} | {
         f.name for f in fields(SandboxRuntime)
     }

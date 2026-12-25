@@ -156,8 +156,8 @@ enum CtlStatus {
   CTL_STATUS_BUSY = 20;
 }
 
-// The level of a key's configured kinds (chunks, samples, applied entries, lockstep):
-// integrity only, or encrypted.
+// The level of a key's configured kinds (chunks, samples, applied entries): integrity only, or
+// encrypted.
 enum Security {
   SECURITY_UNSPECIFIED = 0;
   SECURITY_MAC = 1;
@@ -294,7 +294,6 @@ message PartValues {
 // succeeded: the env refuses any other, unrun, with a `failure` of code NOT_READY. A reset that
 // fails takes the right back for the lanes it names.
 message LockstepReset {
-  uint64 epoch = 1;
   // Empty = all lanes.
   repeated uint32 lanes = 2;
   // Aligned with lanes when present.
@@ -302,22 +301,20 @@ message LockstepReset {
   string options_json = 4;
   // Minted by the driver.
   repeated uint64 episode_ids = 5;
-  // The driver's lease token on the env's commandable parts: a reset needs the lease, like a
-  // step.
-  uint64 lease_token = 6;
+  reserved 1, 6;
+  reserved "epoch", "lease_token";
 }
 
 message LockstepStep {
-  uint64 epoch = 1;
   uint64 step = 2;
-  uint64 lease_token = 3;
   // Empty = all lanes.
   repeated uint32 lanes = 4;
   repeated PartValues commands = 5;
+  reserved 1, 3;
+  reserved "epoch", "lease_token";
 }
 
-// A lockstep request on `l/{robot}` (kind 11 under the lease's `k_cmd`): the operation
-// travels in the authenticated body.
+// One operation asked of an env, inside a pair's `ChannelRequest`.
 message LockstepRequest {
   uint64 request_id = 1;
   oneof op {
@@ -373,7 +370,7 @@ message LockstepDescription {
   reserved "participant";
 }
 
-// The env's answer (kind 12 under the `k_obs` of the request's token).
+// The env's answer, inside a pair's `ChannelReply`.
 message LockstepResponse {
   uint64 request_id = 1;
   oneof result {
@@ -393,7 +390,6 @@ message LockstepResponse {
 }
 
 message LockstepReply {
-  uint64 epoch = 1;
   uint64 step = 2;
   // Every published part that changed this step.
   repeated PartValues observations = 3;
@@ -408,6 +404,8 @@ message LockstepReply {
   // The env's info, as JSON; "" when it returned none.
   string info_json = 8;
   EndpointTiming timing = 9;
+  reserved 1;
+  reserved "epoch";
 }
 
 // What an endpoint measured answering one request, in ns: an absent
@@ -601,14 +599,8 @@ message ChannelRequest {
   // call order. The server keeps the outcome of its last `reply_window` calls and of its last
   // few keep-alives and cancels.
   uint64 request_id = 1;
-  // The session's epoch; a pair ignores it.
-  uint64 epoch = 2;
-  // The session's lease token; a pair ignores it.
-  uint64 lease_token = 3;
-  // Reserved; a pair ignores it.
-  uint64 tick = 5;
-  reserved 4;
-  reserved "sent_ns";
+  reserved 2 to 5;
+  reserved "epoch", "lease_token", "sent_ns", "tick";
   oneof op {
     // The first request of a connection: it confirms the handshake.
     ChannelHello hello = 10;
@@ -616,8 +608,8 @@ message ChannelRequest {
     ChannelClose close = 12;
     // Cancels a request in flight.
     ChannelCancel cancel = 13;
-    // Env servers only. Its `request_id` and any epoch or lease token in it are ignored: the
-    // outer `request_id` and the connection are what count.
+    // Env servers only. Its `request_id` is ignored: the outer one and the connection are what
+    // count.
     LockstepRequest env = 20;
     // Model servers only.
     ModelRequest model = 21;
@@ -638,10 +630,8 @@ message ChannelReply {
   uint32 index = 4;
   // The request's final reply.
   bool last = 5;
-  // Reserved; a pair leaves it 0.
-  uint64 tick = 7;
-  reserved 6;
-  reserved "sent_ns";
+  reserved 6, 7;
+  reserved "sent_ns", "tick";
   oneof body {
     ChannelWelcome welcome = 10;
     // Interim, never the last: the server is still working on the request.

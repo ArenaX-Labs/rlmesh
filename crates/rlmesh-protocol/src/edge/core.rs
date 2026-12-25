@@ -1,47 +1,5 @@
-//! The edge of one command group, sans-IO: chunk intake, the action queues, the fallback
-//! ladder and the applied stream.
-//!
-//! A group is the robot's commandable parts that drive the same actuators (`command.group`);
-//! an ungrouped part is a group of one. [`EdgeCore::accept`] validates each chunk on arrival
-//! against the edge's last-known authority view and its own clock and splices it into its
-//! part's queue; the control loop calls [`EdgeCore::tick`] once per control period. Neither
-//! waits on the network: the edge acts on its last-known lease until that lease expires by its
-//! own clock, then falls back.
-//!
-//! # Intake
-//!
-//! A chunk is rejected whole when it is for another part; a local e-stop is latched
-//! ([`EdgeCore::set_local_estop`]) or the session is in ESTOP; its epoch, token, source or
-//! binding is not the current lease's; the lease expired by the edge clock; it is past
-//! `valid_until` or fails the transit check; its seq is not above the last accepted for its
-//! token; its payload is not `count` × the command stride; or any value is invalid
-//! ([`crate::edge::command`]). Valid actions are clamped to the part's limits before they are
-//! queued, so the clamped value is what is dispatched and what `_applied` shows.
-//!
-//! # Answers
-//!
-//! A motor keeps the last command it was given, so no edge goes quiet after one: a group whose
-//! last answer was an action answers with its safe behaviour before it answers nothing, and so
-//! does the edge that replaces it ([`EdgeCore::owe_safe`]; [`crate::edge::fallback`], "No silence
-//! after a command"). Only a tick can say so: nothing here stops a motor while the control loop
-//! is blocked.
-//!
-//! # Clock safety
-//!
-//! Chunk times are session time. With the clock mapping `session = local + θ` within `± ε`:
-//!
-//! - slot positions (`t0`, `replace_from`) convert as `t − θ`;
-//! - deadlines (`valid_until`, the lease expiry) convert as `t − θ − ε`, so an offset error
-//!   can only shorten them;
-//! - a chunk's life ends at `min(valid_until − θ, receipt + max_action_age) − ε_ctrl − ε_edge`,
-//!   and a transit `receipt_session − publish_session + ε_ctrl + ε_edge` above
-//!   `max_action_age` rejects it;
-//! - with no mapping chunks are refused, unless [`EdgeConfig::require_clock_mapping`] is off;
-//! - either `ε` above the part's `max_clock_error` (a group's smallest) refuses the chunk, and
-//!   [`EdgeCore::clock_refused`] says by how much.
-//!
-//! In virtual and lockstep sessions every time is session time: the host times leases, and
-//! the edge's clock is the tick time it is driven at.
+//! An edge never waits on the network: it acts on its last-known lease until that runs out by its
+//! own clock. Only a tick stops a motor: nothing here does while the control loop is blocked.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -64,12 +22,10 @@ use crate::edge::queue::{
     ActionQueue, ChunkMeta, Delivery, QueueStats, QueuedAction, Splice, SpliceOutcome,
 };
 
-/// How an edge runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EdgeConfig {
-    /// Refuse chunks until this participant (and the chunk's source) has a clock mapping.
-    /// Turn off only when every participant shares one clock: without a mapping, times are
-    /// read as edge time and a delayed snapshot can extend the lease.
+    /// Off only where every participant shares one clock: without a mapping a late snapshot can
+    /// make a lease last longer.
     pub require_clock_mapping: bool,
 }
 
@@ -81,48 +37,32 @@ impl Default for EdgeConfig {
     }
 }
 
-/// Why the edge refused a chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rejection {
-    /// Not a decodable chunk, or its payload is not `count` actions.
     Malformed,
-    /// For a part outside this group.
     WrongChannel,
-    /// A local e-stop is latched, or the session is in ESTOP.
     Estop,
-    /// From another epoch.
     StaleEpoch,
-    /// The part has no lease.
     NoLease,
-    /// Fenced: not the current lease's token (a preempted or rebound holder).
     StaleToken,
-    /// Its source is not the holder of the lease its token names.
     WrongSource,
-    /// Its binding is not the lease's.
     WrongBinding,
-    /// The lease expired by the edge's own clock.
     LeaseExpired,
-    /// Its seq is not newer than one already accepted under the token.
     StaleSeq,
-    /// Already past `valid_until` on arrival.
+    /// Past its `valid_until`.
     Expired,
-    /// The transit check: older than `max_action_age` on arrival.
+    /// Past `max_action_age`, its transit counted, or from before the machine woke.
     TooOld,
-    /// No actions.
     Empty,
-    /// A value is invalid (not finite, a bad bool or rotation).
     InvalidValue,
-    /// No clock mapping yet ([`EdgeConfig::require_clock_mapping`]).
     NoClockMapping,
-    /// A clock's error bound exceeds the part's `max_clock_error`.
     ClockUncertain,
-    /// Not sealed under a command key this robot holds for the chunk's part, token and source:
-    /// not the lease holder's.
+    /// Not sealed by the lease's holder.
     Unauthenticated,
 }
 
 impl Rejection {
-    /// Every rejection, in stats order.
+    /// In declaration order, which [`Self::index`] is the place in.
     pub const ALL: [Self; 17] = [
         Self::Malformed,
         Self::WrongChannel,
@@ -143,7 +83,6 @@ impl Rejection {
         Self::Unauthenticated,
     ];
 
-    /// Its place in [`Self::ALL`] (stats order).
     pub fn index(self) -> usize {
         self as usize
     }
@@ -160,36 +99,24 @@ impl From<FenceError> for Rejection {
     }
 }
 
-/// Counts for one edge.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EdgeStats {
-    /// Chunks accepted.
     pub accepted: u64,
-    /// Chunks refused, by reason (non-zero only).
     pub rejected: Vec<(Rejection, u64)>,
-    /// What splicing and draining did to individual actions, over every member.
     pub queue: QueueStats,
-    /// Entries, ticks and time per edge mode.
     pub modes: Vec<(EdgeMode, ModeStats)>,
-    /// Times the edge went safe on its own account (and told the host).
     pub safe_reports: u64,
-    /// Accepted actions a limit, a norm bound or the binary snap changed.
     pub clamped: u64,
-    /// Handovers between group members.
     pub handovers: u64,
-    /// Set while the newest clock judgement refused a chunk.
     pub clock_refused: Option<ClockRefusal>,
-    /// How each member's chunks arrived.
     pub timing: Vec<ChunkTiming>,
 }
 
 impl EdgeStats {
-    /// How `channel`'s chunks arrived, if it is a member.
     pub fn timing(&self, channel: ChannelId) -> Option<&ChunkTiming> {
         self.timing.iter().find(|t| t.channel == channel)
     }
 
-    /// Chunks refused for `reason`.
     pub fn rejected(&self, reason: Rejection) -> u64 {
         self.rejected
             .iter()
@@ -197,12 +124,10 @@ impl EdgeStats {
             .map_or(0, |(_, n)| *n)
     }
 
-    /// Chunks refused for any reason.
     pub fn rejected_total(&self) -> u64 {
         self.rejected.iter().map(|(_, n)| n).sum()
     }
 
-    /// Ticks, entries and time in `mode`.
     pub fn mode(&self, mode: EdgeMode) -> ModeStats {
         self.modes
             .iter()
@@ -211,48 +136,32 @@ impl EdgeStats {
     }
 }
 
-/// One sample of a part's applied stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedSample {
-    /// The applied stream's id.
     pub stream: ChannelId,
-    /// The commandable part.
     pub part: ChannelId,
-    /// The envelope metadata.
     pub applied: Applied,
-    /// The dispatched value (empty when nothing was).
     pub value: Bytes,
 }
 
-/// The lease moved between members of the group: the robot switches its vendor control
-/// mode, neutralises the old member's target, then calls [`EdgeCore::handover_done`].
+/// The robot switches its control mode, neutralises `from`, then calls
+/// [`EdgeCore::handover_done`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupHandover {
-    /// The group.
     pub group: String,
-    /// The part that held the lease.
     pub from: ChannelId,
-    /// The part that holds it now.
     pub to: ChannelId,
 }
 
-/// What the embodiment does this tick.
 #[derive(Clone, Debug)]
 pub struct EdgeTick {
-    /// The mode.
     pub mode: EdgeMode,
-    /// The part the tick concerns (the active or last-driven member).
     pub channel: Option<ChannelId>,
-    /// The action to dispatch to that part, if any.
     pub action: Option<QueuedAction>,
-    /// The declared safe behaviour to run, if it must run.
     pub safe_behavior: Option<Arc<str>>,
-    /// Set on the tick the edge went safe on its own account, with the epoch it happened in:
-    /// the host must be told.
+    /// The edge went safe on its own account: the host must be told.
     pub report: Option<(Epoch, SafeCause)>,
-    /// Set on the tick a handover between members starts.
     pub handover: Option<GroupHandover>,
-    /// One applied sample per member.
     pub applied: Vec<AppliedSample>,
 }
 
@@ -270,6 +179,10 @@ struct ClockView {
 
 #[derive(Debug)]
 struct Member {
+    /// Whether its own safe function has worked since its last command and since an e-stop
+    /// began. `None` while no control loop says so.
+    made_safe: Option<bool>,
+    rest: Rest,
     part: PartSpec,
     applied: ChannelId,
     check: CommandCheck,
@@ -281,6 +194,29 @@ struct Member {
 }
 
 impl Member {
+    fn moves(&mut self) {
+        self.rest = Rest::Moving;
+        self.asked();
+    }
+
+    /// Its safe function has to work, again.
+    fn asked(&mut self) {
+        self.made_safe = self.made_safe.map(|_| false);
+    }
+
+    /// The loop was told to make it safe. One that says when it has is waited for.
+    fn told(&mut self) {
+        if self.made_safe.is_none() && self.rest != Rest::Safe {
+            self.rest = Rest::Told;
+        }
+    }
+
+    fn came_back(&mut self) {
+        if self.made_safe.is_none() && self.rest == Rest::Told {
+            self.rest = Rest::Safe;
+        }
+    }
+
     fn took(&mut self, id: (Epoch, LeaseToken, u64), receive_ns: i64, late_ns: i64) {
         let timing = &mut self.timing;
         timing.accepted += 1;
@@ -301,7 +237,38 @@ impl Member {
     }
 }
 
-/// The edge of one command group.
+/// Whether a part may still move on a command of this process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rest {
+    /// It took none.
+    #[default]
+    Untouched,
+    /// Its last command stands, or its safe function failed.
+    Moving,
+    /// Its loop was told to make it safe, and has not come back.
+    Told,
+    /// It was made safe after the last one, or its loop came back from doing so.
+    Safe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Under {
+    epoch: Epoch,
+    lease: Option<LeaseToken>,
+    /// A loop that catches up may hold under a lease that has lapsed.
+    lapsed: bool,
+}
+
+impl Under {
+    fn of(epoch: Epoch, lease: Option<LeaseView>, now_ns: i64) -> Self {
+        Self {
+            epoch,
+            lease: lease.map(|l| l.token),
+            lapsed: lease.is_some_and(|l| l.expires_ns.is_none_or(|expires| now_ns > expires)),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct EdgeCore {
     me: ParticipantId,
@@ -316,11 +283,15 @@ pub struct EdgeCore {
     accepted: u64,
     rejected: [u64; Rejection::ALL.len()],
     safe_reports: u64,
+    /// What the last tick's command was given under.
+    given_under: Option<Under>,
     unjudged: Option<Unjudged>,
     clamped: u64,
     handovers: u64,
 }
 
+/// A dry queue or a lapsed lease is reported only once the host renews that lease: it may be
+/// losing the holder itself.
 #[derive(Clone, Copy, Debug)]
 struct Unjudged {
     epoch: Epoch,
@@ -330,8 +301,6 @@ struct Unjudged {
 }
 
 impl EdgeCore {
-    /// The edge for `parts`: commandable parts of `me`, either one part or every member of one
-    /// command group (which share `safe` and `hold_max`).
     pub fn new(
         parts: Vec<PartSpec>,
         me: ParticipantId,
@@ -380,6 +349,8 @@ impl EdgeCore {
             });
             queues.push(ActionQueue::new(delivery));
             members.push(Member {
+                made_safe: None,
+                rest: Rest::default(),
                 applied: part
                     .applied_channel
                     .ok_or(GroupError::NotCommandable(part.channel))?,
@@ -408,34 +379,30 @@ impl EdgeCore {
             accepted: 0,
             rejected: [0; Rejection::ALL.len()],
             safe_reports: 0,
+            given_under: None,
             unjudged: None,
             clamped: 0,
             handovers: 0,
         })
     }
 
-    /// The group's parts.
     pub fn parts(&self) -> impl Iterator<Item = &PartSpec> {
         self.members.iter().map(|m| &m.part)
     }
 
-    /// The group's name, if the parts are grouped.
     pub fn group(&self) -> Option<&str> {
         self.group.as_deref()
     }
 
-    /// Queued actions, over every member.
     pub fn queue_depth(&self) -> usize {
         self.queues.iter().map(ActionQueue::len).sum()
     }
 
-    /// Counts a chunk refused before [`Self::accept`] (one that did not decode).
     pub fn count_rejection(&mut self, reason: Rejection) {
         self.rejected[reason.index()] += 1;
     }
 
-    /// Counts a chunk for member `channel` refused before [`Self::accept`] (one that did not
-    /// open or decode): it reached the edge all the same.
+    /// A chunk that did not open or decode reached the edge all the same.
     pub fn count_unread(&mut self, channel: ChannelId, reason: Rejection) {
         self.count_rejection(reason);
         if let Some(member) = self.members.iter_mut().find(|m| m.part.channel == channel) {
@@ -443,91 +410,172 @@ impl EdgeCore {
         }
     }
 
-    /// How each member's chunks arrived, without building [`Self::stats`]: a board reports
-    /// these on every heartbeat.
+    /// Without building [`Self::stats`]: a board reports these on every heartbeat.
     pub fn timing(&self) -> impl Iterator<Item = &ChunkTiming> {
         self.members.iter().map(|m| &m.timing)
     }
 
-    /// Chunks refused for `reason`, without building [`Self::stats`]: a board reports these on
-    /// every heartbeat.
     pub fn rejected(&self, reason: Rejection) -> u64 {
         self.rejected[reason.index()]
     }
 
-    /// Why the clocks are refusing chunks, while the newest judgement did.
     pub fn clock_refused(&self) -> Option<&ClockRefusal> {
         self.clock_refused.as_ref()
     }
 
-    /// The robot finished a handover: the group may dispatch again.
-    pub fn handover_done(&mut self) {
-        self.fallback.handover_done();
+    /// A control loop begins (`true`) that says of each part whether its safe function worked
+    /// ([`Self::made_safe`]), or ends.
+    pub fn reports_safe(&mut self, reports: bool) {
+        for member in &mut self.members {
+            member.made_safe = reports.then_some(false);
+        }
     }
 
-    /// The part that applied a command last, if any has: what an edge that replaces this one is
-    /// told ([`Self::owe_safe`]).
+    /// `part`'s own safe function has returned: it `worked`, or the part may still move. In an
+    /// e-stop that is an applied sample of its own, since the loop may not tick again.
+    pub fn made_safe(&mut self, part: ChannelId, worked: bool) -> Option<AppliedSample> {
+        let member = self.members.iter_mut().find(|m| m.part.channel == part)?;
+        member.rest = if worked { Rest::Safe } else { Rest::Moving };
+        member.made_safe = member.made_safe.map(|_| worked);
+        (member.made_safe == Some(true) && self.fallback.mode() == EdgeMode::Estop).then(|| {
+            AppliedSample {
+                stream: member.applied,
+                part,
+                applied: Applied {
+                    made_safe: member.made_safe,
+                    ..Applied::absent(EdgeMode::Estop)
+                },
+                value: Bytes::new(),
+            }
+        })
+    }
+
+    /// The mode of the last tick.
+    pub fn mode(&self) -> EdgeMode {
+        self.fallback.mode()
+    }
+
+    /// Whether each part may still move.
+    pub fn rests(&self) -> impl Iterator<Item = (ChannelId, Rest)> {
+        self.members.iter().map(|m| (m.part.channel, m.rest))
+    }
+
+    /// This edge replaces `before` on the same motors: it knows what that one knew of each part,
+    /// which `part_of` maps to its own.
+    pub fn carry(&mut self, before: &Self, part_of: impl Fn(ChannelId) -> Option<ChannelId>) {
+        for was in &before.members {
+            let part = part_of(was.part.channel);
+            if let Some(member) = self
+                .members
+                .iter_mut()
+                .find(|m| Some(m.part.channel) == part)
+            {
+                member.rest = was.rest;
+                member.made_safe = was.made_safe.map(|_| false);
+            }
+        }
+    }
+
+    pub fn handover_done(&mut self) {
+        if let Some(from) = self.fallback.handover_done() {
+            self.members[from].told();
+            self.members[from].came_back();
+        }
+    }
+
+    /// What the edge that replaces this one is told ([`Self::owe_safe`]).
     pub fn driven(&self) -> Option<ChannelId> {
         self.fallback.driven().map(|i| self.members[i].part.channel)
     }
 
-    /// The code of a local e-stop this edge is still behind: latched, or cleared with the
-    /// session not disarmed and armed since. An edge that replaces this one starts behind it
-    /// ([`Self::stop`]).
+    /// The code of a local e-stop this edge is behind: latched, or cleared with the session not
+    /// disarmed and armed since.
     pub fn stopped(&self) -> Option<ReasonCode> {
         self.fallback.stopped()
     }
 
-    /// Puts the edge behind a local e-stop that was latched and cleared before it existed: it
-    /// idles until the session is disarmed and armed.
+    /// Puts it behind an e-stop latched and cleared before it existed: it idles until the
+    /// session is disarmed and armed.
     pub fn stop(&mut self, code: ReasonCode) {
         let latch = self.fallback.latch();
         self.fallback.set_latch(Some(code));
         self.fallback.set_latch(latch);
     }
 
-    /// This edge replaces one that last drove `part` on the same actuators ([`Self::driven`]):
-    /// its next tick is the safe behaviour, whatever chunk waits. A part outside the group owes
-    /// nothing.
+    /// It replaces an edge that last drove `part`: its next tick is the safe behaviour, whatever
+    /// chunk waits.
     pub fn owe_safe(&mut self, part: ChannelId) {
         if let Some(member) = self.members.iter().position(|m| m.part.channel == part) {
             self.fallback.owe_safe(member);
         }
     }
 
-    /// Whether the next tick still has the safe behaviour to give for a part driven before
-    /// ([`Self::owe_safe`], [`Self::retire`]).
+    /// The machine was suspended, which its clock did not count: nobody knows what stands in front
+    /// of the robot now. The next tick is the safe behaviour, and the host is told, so that
+    /// someone has to re-arm the robot.
+    pub fn woke(&mut self) {
+        self.fallback.wake();
+    }
+
+    /// The last tick's command never went to a motor.
+    pub fn take_back(&mut self) {
+        self.fallback.take_back();
+    }
+
+    /// Whether the last tick's command may still go to a motor: nothing has stopped since, and the
+    /// lease it was given under stands.
+    pub fn counts<V: AuthorityView + ?Sized>(
+        &self,
+        now_ns: i64,
+        view: Option<&V>,
+        observed_local_ns: i64,
+    ) -> bool {
+        let Some(view) = view else { return false };
+        let lease = self.lease_view(view, observed_local_ns);
+        let stops = self.fallback.stops() || matches!(view.mode(), Mode::Safe | Mode::Estop);
+        !stops && self.given_under == Some(Under::of(view.epoch(), lease, now_ns))
+    }
+
     pub fn owes_safe(&self) -> bool {
         self.fallback.owes_safe()
     }
 
-    /// The part whose last command still stands: no safe behaviour has followed it.
-    pub fn standing(&self) -> Option<ChannelId> {
-        self.fallback
-            .standing()
-            .map(|i| self.members[i].part.channel)
+    /// What a control loop has to make safe: the part whose last command still stands, no safe
+    /// behaviour having followed it, and in an e-stop every part whose safe function has not
+    /// worked since it began.
+    pub fn standing(&self) -> impl Iterator<Item = ChannelId> {
+        let driven = self.fallback.standing();
+        let stopped = self.fallback.mode() == EdgeMode::Estop;
+        self.members
+            .iter()
+            .enumerate()
+            .filter(move |(i, m)| driven == Some(*i) || (stopped && m.made_safe == Some(false)))
+            .map(|(_, m)| m.part.channel)
     }
 
-    /// Another edge replaces this one, or the robot is closing: it dispatches nothing more, and
-    /// if it ever drove a part its next tick is the safe behaviour. Returns [`Self::driven`].
+    /// Replaced or closing: it dispatches nothing more, and its next tick is the safe behaviour if
+    /// it ever drove a part.
     pub fn retire(&mut self) -> Option<ChannelId> {
         self.fallback.retire();
         self.driven()
     }
 
-    /// The group's declared safe behaviour.
     pub fn safe_behavior(&self) -> &Arc<str> {
         &self.safe_behavior
     }
 
-    /// Latches (`Some`, with its code) or clears the robot process's local e-stop: while
-    /// latched every chunk is refused ([`Rejection::Estop`]) and every tick purges the queues
-    /// and runs Estop, with or without a host.
+    /// The code of the robot process's local e-stop, while it is latched.
+    pub fn local_estop(&self) -> Option<ReasonCode> {
+        self.fallback.latch()
+    }
+
+    /// It stops the group with or without a host.
     pub fn set_local_estop(&mut self, latch: Option<ReasonCode>) {
         self.fallback.set_latch(latch);
     }
 
     fn clock<V: AuthorityView + ?Sized>(&self, view: &V, who: &ParticipantId) -> ClockView {
+        // On a ticked clock every time is session time, and the host alone times leases.
         if view.clock_mode() != ClockMode::Wall {
             return ClockView {
                 offset_ns: 0,
@@ -564,6 +612,7 @@ impl EdgeCore {
             .filter_map(|(i, m)| view.lease(m.part.channel).map(|l| (i, l)))
             .max_by_key(|(_, l)| l.token)?;
         let clock = self.clock(view, &self.me);
+        // A clock's error only ever shortens a lease.
         let expires_ns = if clock.ticked {
             Some(i64::MAX)
         } else if clock.mapped {
@@ -585,8 +634,6 @@ impl EdgeCore {
         })
     }
 
-    /// Validates `chunk`, received at `receive_ns` (edge clock), against the view (observed at
-    /// `observed_local_ns`) and splices it.
     pub fn accept<V: AuthorityView + ?Sized>(
         &mut self,
         chunk: ActionChunk,
@@ -669,6 +716,7 @@ impl EdgeCore {
             } else {
                 (0, 0)
             };
+            // The error of both clocks counts as age.
             let age = receive_ns
                 .saturating_add(edge_offset)
                 .saturating_sub(chunk.publish_ns.saturating_add(source_offset))
@@ -689,6 +737,7 @@ impl EdgeCore {
             .check
             .check(&chunk.actions, count)
             .map_err(|_| Rejection::InvalidValue)?;
+        // The error of both clocks shortens a chunk's life, never lengthens it.
         let valid_until_ns = chunk
             .valid_until_ns
             .saturating_sub(edge.offset_ns)
@@ -750,18 +799,14 @@ impl EdgeCore {
         ))
     }
 
-    /// Whether the runtime is catching up after its own stall ([`Fallback::set_listening`]).
     pub fn set_listening(&mut self, listening: bool) {
         self.fallback.set_listening(listening);
     }
 
-    /// How long the group waits for a valid action before it goes Safe.
     pub fn hold_max_ns(&self) -> i64 {
         self.fallback.hold_max_ns()
     }
 
-    /// One control tick at edge time `now_ns`: what to dispatch, hold, or the safe behaviour to
-    /// run, and one applied sample per member.
     pub fn tick<V: AuthorityView + ?Sized>(
         &mut self,
         now_ns: i64,
@@ -774,7 +819,26 @@ impl EdgeCore {
             lease: self.lease_view(v, observed_local_ns),
             reason: v.mode_reason(),
         });
+        for member in &mut self.members {
+            member.came_back();
+        }
+        let stopped = self.fallback.mode() == EdgeMode::Estop;
         let decision = self.fallback.tick(now_ns, tick_view, &mut self.queues);
+        self.given_under = tick_view
+            .filter(|_| decision.action.is_some())
+            .map(|v| Under::of(v.epoch, v.lease, now_ns));
+        for (i, member) in self.members.iter_mut().enumerate() {
+            if decision.mode == EdgeMode::Estop && !stopped {
+                member.asked();
+            }
+            if decision.member.is_none_or(|m| m == i) {
+                if decision.action.is_some() {
+                    member.moves();
+                } else if decision.run_safe {
+                    member.told();
+                }
+            }
+        }
         let report = self.judge_fall(now_ns, &decision, tick_view, view);
         if report.is_some() {
             self.safe_reports += 1;
@@ -812,6 +876,7 @@ impl EdgeCore {
                             chunk_seq: action.chunk.seq,
                             action_index: action.index,
                             reason,
+                            made_safe: m.made_safe,
                         },
                         value: action.value.clone(),
                     },
@@ -820,6 +885,7 @@ impl EdgeCore {
                         part: m.part.channel,
                         applied: Applied {
                             reason,
+                            made_safe: m.made_safe,
                             ..Applied::absent(mode)
                         },
                         value: Bytes::new(),
@@ -876,7 +942,6 @@ impl EdgeCore {
         Some((fall.epoch, fall.cause))
     }
 
-    /// The counters so far.
     pub fn stats(&self) -> EdgeStats {
         let mut queue = QueueStats::default();
         for q in &self.queues {

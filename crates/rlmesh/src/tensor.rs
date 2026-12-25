@@ -1,5 +1,3 @@
-//! Immutable tensors with shared storage.
-
 use std::fmt;
 
 use rlmesh_spaces::{Tensor as CoreTensor, TensorError, dtype_size};

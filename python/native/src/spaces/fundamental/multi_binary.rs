@@ -23,8 +23,7 @@ pub fn make_multibinary<'py>(
     spaces.getattr("MultiBinary")?.call1((n_value,))
 }
 
-/// A Gymnasium `MultiBinary`, as `int8` (Gymnasium's dtype for it), so its
-/// values are `int8` both ways.
+/// Gymnasium's dtype for it is `int8`.
 pub fn parse_multibinary<'py>(space: &Bound<'py, PyAny>) -> PyResult<SpaceSpec> {
     let n_value = space.getattr("n")?;
     if let Ok(size) = n_value.extract::<i64>() {

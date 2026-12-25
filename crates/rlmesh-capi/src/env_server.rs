@@ -3,17 +3,14 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
-use crate::codec::RLMeshBytes;
+use crate::border::{Handle, Out};
+use crate::bytes::RLMeshBytes;
 use crate::contract::RLMeshEnvContract;
 use crate::env_api::{BorrowedEnv, BorrowedVectorEnv, Claim, RLMeshEnv, RLMeshVectorEnv};
 use crate::ffi;
-use crate::value::handle::write_out;
 use rlmesh::{EnvServer, EnvServerOptions, Protection, ServeOptions};
 use std::ffi::c_char;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 pub(crate) use crate::adapters::RLMeshEnvTags;
 
@@ -59,7 +56,7 @@ pub struct RLMeshEnvServerOptions {
     pub struct_size: usize,
     pub address: *const c_char,
     pub options: *const RLMeshServeOptions,
-    pub tags: *const RLMeshEnvTags,
+    pub tags: Handle<RLMeshEnvTags>,
     pub ext: *const RLMeshExtEnvServerOptions,
     pub close_env_on_shutdown: bool,
     pub _reserved: [u8; 7],
@@ -95,8 +92,7 @@ unsafe fn options(
     let ext = unsafe { sizing::read(o.ext, "RLMeshExtEnvServerOptions") }?;
     let ext = ext
         .map(|e| -> Result<_, CapiError> {
-            // The publication's host declaration is applied by the C binding
-            // after the facade has validated and constructed the server.
+            // The C binding applies the host declaration once the facade has validated the server.
             Ok((
                 rlmesh::ext::EnvServerOptions {
                     publish_describe: e.publish_describe,
@@ -108,7 +104,7 @@ unsafe fn options(
     let host = ext
         .as_ref()
         .and_then(|(_, host)| host.as_deref())
-        .map(crate::describe::host_runtime)
+        .map(crate::host_runtime::parse)
         .transpose()?
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
@@ -116,7 +112,7 @@ unsafe fn options(
         EnvServerOptions {
             address: unsafe { ffi::text(o.address) }?,
             options: unsafe { serve_options(o.options) }?,
-            tags: unsafe { o.tags.as_ref() }.map(|t| t.0.clone()),
+            tags: o.tags.get().map(|t| t.0.clone()),
             close_env_on_shutdown: o.close_env_on_shutdown,
             ext: ext.map(|(e, _)| e),
         },
@@ -128,7 +124,6 @@ pub struct RLMeshEnvServer(Arc<Served>);
 pub(crate) struct Served {
     server: EnvServer,
     contract: RLMeshEnvContract,
-    stopped: Arc<AtomicBool>,
     lanes: Vec<BorrowedEnv>,
     vector: Option<BorrowedVectorEnv>,
     _claims: Vec<Claim>,
@@ -148,7 +143,12 @@ impl Served {
 impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.server.shutdown();
-        self.stopped.store(true, Ordering::Release);
+        for lane in &self.lanes {
+            lane.stop();
+        }
+        if let Some(v) = &self.vector {
+            v.stop();
+        }
         for lane in &self.lanes {
             lane.finish(self.close_env_on_shutdown);
         }
@@ -158,139 +158,104 @@ impl Drop for Served {
         rlmesh::binding::env_server_join_abandoned(&self.server);
     }
 }
-pub(crate) unsafe fn require(ptr: *const RLMeshEnvServer) -> Result<Arc<Served>, CapiError> {
-    unsafe { ptr.as_ref() }
-        .map(|server| Arc::clone(&server.0))
-        .ok_or_else(|| CapiError::invalid_arg("null server"))
+pub(crate) fn require(ptr: &Handle<RLMeshEnvServer>) -> Result<Arc<Served>, CapiError> {
+    Ok(Arc::clone(&ptr.require("server")?.0))
 }
 fn output(
     server: EnvServer,
-    stopped: Arc<AtomicBool>,
     lanes: Vec<BorrowedEnv>,
     vector: Option<BorrowedVectorEnv>,
     claims: Vec<Claim>,
     close_env_on_shutdown: bool,
-    out: *mut *mut RLMeshEnvServer,
+    out: Out<*mut RLMeshEnvServer>,
 ) -> Result<(), CapiError> {
     let contract = RLMeshEnvContract::new(rlmesh::binding::env_contract_to_wire(
         server.env_contract(),
     )?);
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(
-            out,
-            Box::into_raw(Box::new(RLMeshEnvServer(Arc::new(Served {
-                server,
-                contract,
-                stopped,
-                lanes,
-                vector,
-                _claims: claims,
-                close_env_on_shutdown,
-                _factory_drain: None,
-            })))),
-        )
-    }
+    out.give(RLMeshEnvServer(Arc::new(Served {
+        server,
+        contract,
+        lanes,
+        vector,
+        _claims: claims,
+        close_env_on_shutdown,
+        _factory_drain: None,
+    })))
 }
 pub(crate) fn factory_output(
     server: EnvServer,
     drain: crate::env_factory::ServeDrain,
-    out: *mut *mut RLMeshEnvServer,
+    out: Out<*mut RLMeshEnvServer>,
 ) -> Result<(), CapiError> {
     let contract = match rlmesh::binding::env_contract_to_wire(server.env_contract()) {
         Ok(contract) => RLMeshEnvContract::new(contract),
         Err(error) => {
-            // Stop/join serving and any timed-out actor before the independent
-            // C drain closes its envs. Rust Drop itself remains bounded.
+            // Before the C drain below closes the envs: it waits for the actors that Rust's bounded
+            // `Drop` leaves behind.
             let _ = server.shutdown();
             rlmesh::binding::env_server_join_abandoned(&server);
             drop(server);
             return Err(error.into());
         }
     };
-    // SAFETY: the start entry point validated writable output storage.
-    unsafe {
-        write_out(
-            out,
-            Box::into_raw(Box::new(RLMeshEnvServer(Arc::new(Served {
-                server,
-                contract,
-                stopped: Arc::new(AtomicBool::new(false)),
-                lanes: Vec::new(),
-                vector: None,
-                _claims: Vec::new(),
-                close_env_on_shutdown: true,
-                _factory_drain: Some(drain),
-            })))),
-        )
-    }
+    out.give(RLMeshEnvServer(Arc::new(Served {
+        server,
+        contract,
+        lanes: Vec::new(),
+        vector: None,
+        _claims: Vec::new(),
+        close_env_on_shutdown: true,
+        _factory_drain: Some(drain),
+    })))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_server_new(
-    envs: *const *mut RLMeshEnv,
+    envs: *const Handle<RLMeshEnv>,
     envs_len: usize,
     opts: *const RLMeshEnvServerOptions,
-    out: *mut *mut RLMeshEnvServer,
+    out: Out<*mut RLMeshEnvServer>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
+        out.check()?;
         let (opts, host) = unsafe { options(opts) }?;
         let envs = unsafe { crate::spaces::slice_arg(envs, envs_len, "envs") }?;
         if envs.is_empty() {
             return Err(CapiError::invalid_arg("envs must not be empty"));
         }
-        let stopped = Arc::new(AtomicBool::new(false));
         let mut claims = Vec::new();
         let mut lanes = Vec::new();
-        for &env in envs {
-            let e =
-                unsafe { env.as_ref() }.ok_or_else(|| CapiError::type_error("null env lane"))?;
+        for env in envs {
+            let e = env
+                .get()
+                .ok_or_else(|| CapiError::type_error("null env lane"))?;
             claims.push(Claim::new(&e.leased)?);
-            lanes.push(BorrowedEnv {
-                inner: Arc::clone(&e.inner),
-                stopped: Arc::clone(&stopped),
-            });
+            lanes.push(BorrowedEnv::new(Arc::clone(&e.inner)));
         }
         let close_env_on_shutdown = opts.close_env_on_shutdown;
         let server = EnvServer::lanes(lanes.clone(), opts)?;
         rlmesh::binding::env_server_binding_host(&server, "rlmesh-capi", "c", host)?;
-        output(
-            server,
-            stopped,
-            lanes,
-            None,
-            claims,
-            close_env_on_shutdown,
-            out,
-        )
+        output(server, lanes, None, claims, close_env_on_shutdown, out)
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_server_new_vector(
-    env: *mut RLMeshVectorEnv,
+    env: Handle<RLMeshVectorEnv>,
     opts: *const RLMeshEnvServerOptions,
-    out: *mut *mut RLMeshEnvServer,
+    out: Out<*mut RLMeshEnvServer>,
 ) -> RLMeshStatus {
     guard(|| {
-        if out.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
+        out.check()?;
         let (opts, host) = unsafe { options(opts) }?;
-        let e = unsafe { env.as_ref() }.ok_or_else(|| CapiError::type_error("null vector env"))?;
+        let e = env
+            .get()
+            .ok_or_else(|| CapiError::type_error("null vector env"))?;
         let claims = vec![Claim::new(&e.leased)?];
-        let stopped = Arc::new(AtomicBool::new(false));
-        let v = BorrowedVectorEnv {
-            inner: Arc::clone(&e.inner),
-            stopped: Arc::clone(&stopped),
-        };
+        let v = BorrowedVectorEnv::new(Arc::clone(&e.inner));
         let close_env_on_shutdown = opts.close_env_on_shutdown;
         let server = EnvServer::vector(v.clone(), opts)?;
         rlmesh::binding::env_server_binding_host(&server, "rlmesh-capi", "c", host)?;
         output(
             server,
-            stopped,
             Vec::new(),
             Some(v),
             claims,
@@ -301,62 +266,32 @@ pub unsafe extern "C" fn rlmesh_env_server_new_vector(
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_server_address(
-    server: *const RLMeshEnvServer,
-    out: *mut RLMeshBytes,
+    server: Handle<RLMeshEnvServer>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
-    guard(|| {
-        ffi::bytes(
-            out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require(server)
-            }?
-            .server
-            .address()
-            .to_string(),
-        )
-    })
+    guard(|| ffi::bytes(out, require(&server)?.server.address().to_string()))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_server_env_contract(
-    server: *const RLMeshEnvServer,
+    server: Handle<RLMeshEnvServer>,
 ) -> *const RLMeshEnvContract {
     guard_value(std::ptr::null(), || {
-        unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            require(server)
-        }
-        .map_or(std::ptr::null(), |s| std::ptr::from_ref(&s.contract))
+        require(&server).map_or(std::ptr::null(), |s| std::ptr::from_ref(&s.contract))
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_env_server_repr(
-    server: *const RLMeshEnvServer,
-    out: *mut RLMeshBytes,
+    server: Handle<RLMeshEnvServer>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
-    guard(|| {
-        ffi::bytes(
-            out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require(server)
-            }?
-            .server
-            .to_string(),
-        )
-    })
+    guard(|| ffi::bytes(out, require(&server)?.server.to_string()))
 }
 macro_rules! lifecycle {
     ($name:ident,$method:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name(server: *mut RLMeshEnvServer) -> RLMeshStatus {
+        pub extern "C" fn $name(server: Handle<RLMeshEnvServer>) -> RLMeshStatus {
             guard(|| {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    require(server)
-                }?
-                .server
-                .$method()?;
+                require(&server)?.server.$method()?;
                 Ok(())
             })
         }
@@ -367,9 +302,9 @@ lifecycle!(rlmesh_env_server_serve, serve);
 lifecycle!(rlmesh_env_server_shutdown, shutdown);
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_server_wait(
-    server: *mut RLMeshEnvServer,
+    server: Handle<RLMeshEnvServer>,
     timeout: *const f64,
-    out_stopped: *mut bool,
+    out_stopped: Out<bool>,
 ) -> RLMeshStatus {
     guard(|| {
         if out_stopped.is_null() {
@@ -378,23 +313,10 @@ pub unsafe extern "C" fn rlmesh_env_server_wait(
         let timeout = unsafe { timeout.as_ref() }
             .map(|&v| ffi::duration(v, "timeout"))
             .transpose()?;
-        match rlmesh::binding::env::env_server_wait(
-            &unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                require(server)
-            }?
-            .server,
-            timeout,
-        )? {
-            None => unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                write_out(out_stopped, false)
-            },
+        match rlmesh::binding::env::env_server_wait(&require(&server)?.server, timeout)? {
+            None => out_stopped.write(false),
             Some(result) => {
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    write_out(out_stopped, true)
-                }?;
+                out_stopped.write(true)?;
                 result.map_err(Into::into)
             }
         }

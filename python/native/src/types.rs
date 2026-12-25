@@ -65,8 +65,7 @@ EnvironmentException.__str__ = __str__
 ModelException.__str__ = __str__
 "#;
 
-/// The message an environment or model exception was raised with, without
-/// its `[CODE]` prefix (`BaseException.__str__`); `str(exc)` for any other.
+/// Without the `[CODE]` prefix.
 pub(crate) fn raw_exception_text(value: &Bound<'_, PyAny>) -> String {
     let py = value.py();
     let raw = if value.is_instance_of::<EnvironmentException>()
@@ -81,14 +80,16 @@ pub(crate) fn raw_exception_text(value: &Bound<'_, PyAny>) -> String {
     raw.unwrap_or_default()
 }
 
-/// The wire message of an author's exception: an environment or
-/// model exception's raw message, `str(exc)` for any other; no phase or type
-/// name, since the receiver adds `[CODE] ` once.
+/// Without a phase or type name: the receiver adds `[CODE] ` once.
 pub(crate) fn py_err_text(err: &PyErr) -> String {
-    Python::attach(|py| raw_exception_text(err.value(py)))
+    crate::gate::attach(|py| raw_exception_text(err.value(py)))
 }
 
-/// The refusal of an object that a forked process inherited.
+/// `err` as `Type: message`. Its `__str__` may be a user's, so this enters Python.
+pub(crate) fn py_err_shown(err: &PyErr) -> String {
+    crate::gate::attach(|_| err.to_string())
+}
+
 pub fn inherited(what: &str) -> PyErr {
     let err = rlmesh_session::SessionError::Forked;
     PyRuntimeError::new_err(format!(
@@ -96,10 +97,9 @@ pub fn inherited(what: &str) -> PyErr {
     ))
 }
 
-/// Convert rlmesh facade Error to Python exception.
 pub fn to_py_err(err: Error) -> PyErr {
     match err {
-        Error::Attached(attached) => Python::attach(|py| {
+        Error::Attached(attached) => crate::gate::attach(|py| {
             attached
                 .payload::<PyErr>()
                 .map(|error| error.clone_ref(py))
@@ -135,7 +135,12 @@ def typed(base, name):
                 cls = type(
                     name,
                     (base, builtin),
-                    {"__str__": BaseException.__str__, "__module__": base.__module__},
+                    {
+                        # Since Python 3.14 the builtin's own would win, which may want more.
+                        "__init__": base.__init__,
+                        "__str__": BaseException.__str__,
+                        "__module__": base.__module__,
+                    },
                 )
             except TypeError:
                 pass
@@ -150,44 +155,48 @@ fn typed_exception<'py>(
     base: Bound<'py, pyo3::types::PyType>,
     class: &str,
     message: &str,
-) -> Option<Bound<'py, PyAny>> {
-    let typed = TYPED
-        .get_or_try_init(py, || -> PyResult<Py<PyAny>> {
-            let globals = PyDict::new(py);
-            py.run(TYPED_EXCEPTION, Some(&globals), None)?;
-            Ok(globals.get_item("typed")?.expect("defined").unbind())
-        })
-        .ok()?;
-    let cls = typed.bind(py).call1((base, class)).ok()?;
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let typed = TYPED.get_or_try_init(py, || -> PyResult<Py<PyAny>> {
+        let globals = PyDict::new(py);
+        py.run(TYPED_EXCEPTION, Some(&globals), None)?;
+        Ok(globals.get_item("typed")?.expect("defined").unbind())
+    })?;
+    let cls = typed.bind(py).call1((base, class))?;
     if cls.is_none() {
-        return None;
+        return Ok(None);
     }
     let (phase, message) = match message.split_once(" failed: ") {
         Some((phase, rest)) if !phase.contains(' ') => (Some(phase), rest),
         _ => (None, message),
     };
-    let exception = cls.call1((message,)).ok()?;
+    let exception = cls.call1((message,))?;
     if let Some(phase) = phase {
-        exception.setattr("phase", phase).ok()?;
-        exception
-            .call_method1("add_note", (format!("raised by the env's {phase}"),))
-            .ok()?;
+        exception.setattr("phase", phase)?;
+        // Python 3.10 has no notes.
+        if exception.hasattr("add_note")? {
+            exception.call_method1("add_note", (format!("raised by the env's {phase}"),))?;
+        }
     }
-    Some(exception)
+    Ok(Some(exception))
 }
 
 fn env_error_to_py(err: EnvironmentError) -> PyErr {
     let msg = err.message.clone();
-    let typed = err.class.as_deref().and_then(|class| {
-        Python::attach(|py| {
+    let typed = err.class.as_deref().map_or(Ok(None), |class| {
+        crate::gate::attach(|py| {
             let base = if err.is_recoverable {
                 py.get_type::<RecoverableEnvironmentException>()
             } else {
                 py.get_type::<EnvironmentException>()
             };
-            typed_exception(py, base, class, &msg).map(PyErr::from_value)
+            let typed = if_there(py, typed_exception(py, base, class, &msg))?;
+            Ok(typed.flatten().map(PyErr::from_value))
         })
     });
+    let typed = match typed {
+        Ok(typed) => typed,
+        Err(ends) => return ends,
+    };
     let py_err = typed.unwrap_or_else(|| {
         if err.is_recoverable {
             RecoverableEnvironmentException::new_err(msg)
@@ -206,7 +215,7 @@ fn model_error_to_py(err: ModelError) -> PyErr {
 }
 
 fn annotate(py_err: &PyErr, code: &str, is_recoverable: bool) {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = py_err.value(py);
         // A failure only loses the annotation, never the error.
         let _ = value.setattr("code", code);
@@ -216,7 +225,7 @@ fn annotate(py_err: &PyErr, code: &str, is_recoverable: bool) {
 
 fn invalid_argument_to_py(err: InvalidArgumentError) -> PyErr {
     if err.adapter_resolution.is_some() {
-        let adapter_error = Python::attach(|py| {
+        let adapter_error = crate::gate::attach(|py| {
             py.import("rlmesh.adapters")
                 .and_then(|module| module.getattr("AdapterResolutionError"))
                 .and_then(|class| class.call1((err.message.as_str(),)))
@@ -230,10 +239,8 @@ fn invalid_argument_to_py(err: InvalidArgumentError) -> PyErr {
     PyValueError::new_err(err.message)
 }
 
-/// The facade error a Python exception raised while resolving a route becomes: an
-/// `AdapterResolutionError` stays one; anything else is an internal failure.
 pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = err.value(py);
         let adapter = py
             .import("rlmesh.adapters")
@@ -245,6 +252,39 @@ pub(crate) fn resolve_callback_error(err: &PyErr) -> Error {
             Error::Internal(err.to_string())
         }
     })
+}
+
+/// Whether `err` is meant for the program, not for its caller: a `SystemExit`, a Ctrl-C or another
+/// `BaseException` that is no `Exception`. It never becomes an error of ours.
+pub(crate) fn ends_program(py: Python<'_>, err: &PyErr) -> bool {
+    !err.is_instance_of::<pyo3::exceptions::PyException>(py)
+}
+
+/// What was read, or `None` where it failed. An error that [ends the program](ends_program) stays
+/// one: a Ctrl-C comes out of whatever Python code runs next.
+pub(crate) fn if_there<T>(py: Python<'_>, read: PyResult<T>) -> PyResult<Option<T>> {
+    match read {
+        Err(err) if ends_program(py, &err) => Err(err),
+        read => Ok(read.ok()),
+    }
+}
+
+/// `raised`, unless it is a refused resolve that `error` says more about.
+pub(crate) fn said_more(py: Python<'_>, raised: PyErr, error: Error) -> PyErr {
+    if ends_program(py, &raised) {
+        return raised;
+    }
+    let text = raw_exception_text(raised.value(py));
+    let more = error.class() == rlmesh::ErrorClass::AdapterResolutionError && {
+        let message = error.to_string();
+        message.len() > text.len() && message.starts_with(&text)
+    };
+    if !more {
+        return raised;
+    }
+    let fuller = to_py_err(error);
+    fuller.set_cause(py, Some(raised));
+    fuller
 }
 
 const SERVED_TRACEBACK_FRAMES: usize = 8;
@@ -278,7 +318,7 @@ fn model_frames(py: Python<'_>, tb: &Bound<'_, pyo3::types::PyTraceback>) -> PyR
 }
 
 fn foreign_exception_text(err: &PyErr) -> String {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = err.value(py);
         let headline = py
             .import("traceback")
@@ -310,11 +350,8 @@ fn foreign_exception_text(err: &PyErr) -> String {
     })
 }
 
-/// The facade error a Python exception raised by a model callback becomes: a `ModelException`
-/// keeps its recoverable flag as a model failure with code `INTERNAL`; anything else is an
-/// internal failure with the exception type, message and traceback tail ([`foreign_exception_text`]).
 pub(crate) fn model_callback_error(err: &PyErr) -> Error {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = err.value(py);
         if value.is_instance_of::<ModelException>() {
             let message = raw_exception_text(value);
@@ -333,7 +370,6 @@ pub(crate) fn model_callback_error(err: &PyErr) -> Error {
     })
 }
 
-/// Register exception types with the Python module.
 pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("RLMeshException", py.get_type::<RLMeshException>())?;
@@ -358,16 +394,15 @@ pub fn register_exceptions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Byte size of a single space value's payload (profiling).
-pub(crate) fn space_value_size(value: &SpaceValue) -> usize {
+pub(crate) fn payload_bytes(value: &SpaceValue) -> usize {
     match value {
         SpaceValue::Box(value) => value.nbytes(),
         SpaceValue::Discrete(_) => std::mem::size_of::<i64>(),
         SpaceValue::MultiBinary(values) => values.len(),
         SpaceValue::MultiDiscrete(values) => values.len() * std::mem::size_of::<i64>(),
         SpaceValue::Text(value) => value.len(),
-        SpaceValue::Dict(values) => values.values().map(space_value_size).sum(),
-        SpaceValue::Tuple(values) => values.iter().map(space_value_size).sum(),
+        SpaceValue::Dict(values) => values.values().map(payload_bytes).sum(),
+        SpaceValue::Tuple(values) => values.iter().map(payload_bytes).sum(),
     }
 }
 
@@ -386,7 +421,7 @@ mod tests {
 
     fn raised(err: Error) -> (String, String, Option<String>, Option<bool>) {
         let py_err = to_py_err(err);
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let module = PyModule::new(py, "_rlmesh_test").unwrap();
             register_exceptions(&module).unwrap();
             let value = py_err.value(py);
@@ -430,7 +465,7 @@ mod tests {
         assert_eq!(text, "[INTERNAL] declined");
         assert_eq!(code.as_deref(), Some("INTERNAL"));
         assert_eq!(recoverable, Some(true));
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let value = to_py_err(Error::model("x")).into_value(py);
             let args = value.bind(py).getattr("args").unwrap();
             assert_eq!(args.get_item(0).unwrap().extract::<String>().unwrap(), "x");
@@ -472,12 +507,5 @@ mod tests {
             let (got_class, got_text, ..) = raised(error);
             assert_eq!((got_class.as_str(), got_text.as_str()), (class, text));
         }
-    }
-
-    #[test]
-    fn env_error_code_formats_with_label() {
-        assert_eq!(ErrorCode::Timeout.to_string(), "TIMEOUT");
-        assert_eq!(ErrorCode::InvalidAction.to_string(), "INVALID_ACTION");
-        assert_eq!(ErrorCode::Closed.to_string(), "CLOSED");
     }
 }

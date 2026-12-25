@@ -1,28 +1,22 @@
-//! The networked edge: an [`EdgeCore`] fed by its participant.
-//!
-//! [`Edge::attach`] covers one commandable part, or every member of its command group. It splices
-//! every chunk on the transport's callback thread against the participant's live authority view,
-//! and declares each member's `_applied` publisher. The control loop calls [`Edge::tick`]: the edge
-//! decides, publishes one applied sample per member, and when it falls back on its own account
-//! tells the host (`EnterSafe`, retried in the background). Every chunk and tick reads the process's
-//! local e-stop latch first ([`Participant::latch_estop`]). A chunk counts only when it opens under
-//! the lease's `k_cmd`.
+//! Every chunk and every tick reads the process's own e-stop latch first.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::participant::{LocalLatch, Sealer};
-use crate::wire::{ActionChunk, ChannelId, ClockMode, PartSpec};
+use crate::wire::{ActionChunk, ChannelId, ClockMode, EdgeMode, Mode, PartSpec};
 use crate::{
     AuthorityView, Clock, EdgeReport, Participant, SafeReporter, SamplePublisher, TrafficClass,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
-use crate::edge::core::{EdgeConfig, EdgeCore, EdgeStats, EdgeTick, Rejection};
+use crate::clock::suspended_ns;
+use crate::edge::core::{
+    AppliedSample, EdgeConfig, EdgeCore, EdgeStats, EdgeTick, Rejection, Rest,
+};
 use crate::edge::error::EdgeError;
 
-/// Called with every accepted chunk and its edge receive time, on the
-/// transport's callback thread: keep it short.
+/// On the transport's callback thread: keep it short.
 pub type OnAccept = Arc<dyn Fn(&ActionChunk, i64) + Send + Sync>;
 
 struct Shared {
@@ -31,17 +25,18 @@ struct Shared {
     clock: Arc<dyn Clock>,
     report: Arc<EdgeReport>,
     reporter: SafeReporter,
-    /// The robot process's local e-stop.
     latch: Arc<LocalLatch>,
-    /// How many latches the core has seen.
     latches_seen: AtomicU64,
     on_accept: Option<OnAccept>,
-    /// The time of the last tick: the edge's clock in virtual mode.
+    /// The edge's clock in virtual mode.
     tick_ns: AtomicI64,
-    /// Whether this process's own ticks stalled, and until when it listens.
     stall: Mutex<Stall>,
+    suspended_ns: AtomicI64,
     sealer: Sealer,
 }
+
+/// Two clocks read one after the other may differ by a preemption; no machine sleeps so briefly.
+const SLEPT_NS: i64 = 500_000_000;
 
 #[derive(Default)]
 struct Stall {
@@ -78,13 +73,22 @@ impl Shared {
             .core
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let latches = self.latch.latches();
-        let code = self.latch.code();
+        let (latches, latched, code) = self.latch.now();
         if self.latches_seen.swap(latches, Ordering::SeqCst) != latches {
             core.set_local_estop(Some(code));
         }
-        core.set_local_estop(self.latch.is_latched().then_some(code));
+        core.set_local_estop(latched.then_some(code));
         core
+    }
+
+    fn slept(&self, suspended_ns: i64) {
+        let before = self.suspended_ns.swap(suspended_ns, Ordering::Relaxed);
+        if suspended_ns - before > SLEPT_NS {
+            warn!(
+                "this computer was suspended: the robot's parts are made safe, and it has to be re-armed"
+            );
+            self.core().woke();
+        }
     }
 
     fn on_payload(&self, key: &str, payload: &zenoh::bytes::ZBytes, channel: ChannelId) {
@@ -128,8 +132,6 @@ impl Shared {
     }
 }
 
-/// The edge runtime for one command group. Dropping it undeclares the
-/// intake and the applied publishers.
 pub struct Edge {
     shared: Arc<Shared>,
     channels: Vec<ChannelId>,
@@ -137,9 +139,14 @@ pub struct Edge {
     _subscribers: Vec<zenoh::pubsub::Subscriber<()>>,
 }
 
+fn publish(publisher: &SamplePublisher, sample: &AppliedSample, now_ns: i64, tick: u64) {
+    let (value, applied) = (sample.value.clone(), Some(sample.applied));
+    if let Err(err) = publisher.publish_sample(now_ns, tick, value, applied) {
+        debug!(stream = %sample.stream, %err, "applied publish failed");
+    }
+}
+
 impl Edge {
-    /// The edge for the commandable part at `path` that `participant`
-    /// declared, and every other member of its command group.
     pub async fn attach(
         participant: &Participant,
         path: &str,
@@ -167,10 +174,11 @@ impl Edge {
             report: participant.edge_report(),
             reporter: participant.safe_reporter(),
             latch: participant.estop_latch(),
-            latches_seen: AtomicU64::new(participant.estop_latch().latches()),
+            latches_seen: AtomicU64::new(participant.estop_latch().now().0),
             on_accept,
             tick_ns: AtomicI64::new(0),
             stall: Mutex::default(),
+            suspended_ns: AtomicI64::new(suspended_ns()),
             sealer: participant.sealer(),
         });
         let mut subscribers = Vec::with_capacity(parts.len());
@@ -204,29 +212,20 @@ impl Edge {
         })
     }
 
-    /// The group's parts.
     pub fn channels(&self) -> &[ChannelId] {
         &self.channels
     }
 
-    /// The counters so far.
     pub fn stats(&self) -> EdgeStats {
         self.shared.core().stats()
     }
 
-    /// One control tick now: what to dispatch, hold, or the safe behaviour
-    /// to run. Call it at the embodiment's control rate; every timer runs on
-    /// this edge's clock alone.
+    /// Every timer runs on this edge's clock alone.
     pub fn tick(&self) -> EdgeTick {
         self.tick_at(self.shared.clock.now_ns())
     }
 
-    /// [`Self::tick`] at an explicit edge time (session time in virtual
-    /// mode: the tick × `tick_ns`). On the wall clock a gap between two
-    /// consecutive times longer than half of `hold_max` is taken for a stall
-    /// of the control loop, whether the process paused or the caller jumped
-    /// its time: the edge listens for one `hold_max` before it judges the
-    /// controller lost. In virtual mode there is no such guard.
+    /// A gap over half of `hold_max` is a stall: it listens for one `hold_max` before it judges.
     pub fn tick_at(&self, now_ns: i64) -> EdgeTick {
         let shared = &self.shared;
         let wall = shared
@@ -243,6 +242,7 @@ impl Edge {
 
     fn run(&self, now_ns: i64, listening: bool) -> EdgeTick {
         let shared = &self.shared;
+        shared.slept(suspended_ns());
         shared.tick_ns.store(now_ns, Ordering::Relaxed);
         let (tick, tick_number) = shared.view.with(|view| {
             let observed = shared.view.observed_local_ns();
@@ -255,14 +255,7 @@ impl Edge {
             (tick, number.unwrap_or(0))
         });
         for (sample, publisher) in tick.applied.iter().zip(&self.applied) {
-            if let Err(err) = publisher.publish_sample(
-                now_ns,
-                tick_number,
-                sample.value.clone(),
-                Some(sample.applied),
-            ) {
-                debug!(stream = %sample.stream, %err, "applied publish failed");
-            }
+            publish(publisher, sample, now_ns, tick_number);
         }
         if let Some(action) = tick.action.as_ref() {
             shared.report.set_applied(action.chunk.seq);
@@ -283,13 +276,11 @@ impl Edge {
         tick
     }
 
-    /// Hands the group's motors to `next`, the edge that replaces this one: this one dispatches
-    /// nothing more, and `next`'s first tick is the safe behaviour if this one ever drove a
-    /// part. An e-stop this one is behind holds `next` too, though it was cleared and the host
-    /// never heard of it. `part_of` maps a part of this edge to the same part of `next`.
+    /// A stop this one is behind holds `next` too, though the host never heard of it.
     pub(super) fn hand_to(&self, next: &Edge, part_of: impl Fn(ChannelId) -> Option<ChannelId>) {
         let (driven, stopped) = {
             let mut core = self.shared.core();
+            next.shared.core().carry(&core, &part_of);
             (core.retire(), core.stopped())
         };
         if let Some(code) = stopped {
@@ -300,26 +291,83 @@ impl Edge {
         }
     }
 
-    pub(super) fn standing(&self) -> Option<ChannelId> {
-        self.shared.core().standing()
+    pub(super) fn standing(&self) -> Vec<ChannelId> {
+        self.shared.core().standing().collect()
     }
 
-    /// Whether its next tick still has a safe behaviour to give.
+    pub(super) fn rests(&self) -> Vec<(ChannelId, Rest)> {
+        self.shared.core().rests().collect()
+    }
+
+    pub(super) fn reports_safe(&self, reports: bool) {
+        self.shared.core().reports_safe(reports);
+    }
+
+    pub(super) fn made_safe(&self, part: ChannelId, worked: bool) {
+        let confirmed = self.shared.core().made_safe(part, worked);
+        let member = self.channels.iter().position(|c| *c == part);
+        if let (Some(sample), Some(member)) = (confirmed, member) {
+            let now_ns = self.shared.tick_ns.load(Ordering::Relaxed);
+            let tick_ns = self.shared.view.with(|v| v.map_or(0, |v| v.tick_ns));
+            let tick = now_ns
+                .max(0)
+                .unsigned_abs()
+                .checked_div(tick_ns)
+                .unwrap_or(0);
+            publish(&self.applied[member], &sample, now_ns, tick);
+        }
+    }
+
+    pub(super) fn take_back(&self) {
+        self.shared.core().take_back();
+    }
+
+    pub(super) fn counts(&self) -> bool {
+        let shared = &self.shared;
+        shared.slept(suspended_ns());
+        let now_ns = match shared.view.with(|v| v.map(|v| v.clock_mode)) {
+            Some(ClockMode::Wall) => shared.clock.now_ns(),
+            _ => shared.tick_ns.load(Ordering::Relaxed),
+        };
+        let observed = shared.view.observed_local_ns();
+        shared
+            .view
+            .with(|view| shared.core().counts(now_ns, view, observed))
+    }
+
+    pub(super) fn see_stop(&self) {
+        let shared = &self.shared;
+        let stopped = shared
+            .view
+            .with(|v| v.is_some_and(|v| v.mode == Mode::Estop));
+        let mode = {
+            let core = shared.core();
+            (stopped || core.local_estop().is_some()).then(|| core.mode())
+        };
+        if mode.is_some_and(|mode| mode != EdgeMode::Estop) {
+            self.tick();
+        }
+    }
+
+    /// What a suspend of the computer looks like to the next tick.
+    #[cfg(test)]
+    pub(super) fn suspend(&self) {
+        let past = &self.shared.suspended_ns;
+        past.fetch_sub(2 * SLEPT_NS, Ordering::Relaxed);
+    }
+
     pub(super) fn owes_safe(&self) -> bool {
         self.shared.core().owes_safe()
     }
 
-    /// The robot is closing: dispatches nothing more, and says which part it last drove and the
-    /// group's safe behaviour, if it drove any.
+    /// The part it last drove, and its group's safe behaviour.
     pub(super) fn retire(&self) -> Option<(ChannelId, Arc<str>)> {
         let mut core = self.shared.core();
         core.retire()
             .map(|part| (part, core.safe_behavior().clone()))
     }
 
-    /// The robot finished a handover between group members (it switched its
-    /// control mode and neutralised the old member's target): the group may
-    /// dispatch again.
+    /// The mode is switched and the old member's target neutralised: the group may dispatch again.
     pub fn handover_done(&self) {
         self.shared.core().handover_done();
     }

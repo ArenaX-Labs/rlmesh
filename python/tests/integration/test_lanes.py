@@ -24,13 +24,11 @@ class LaneEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, object] | None = None
     ) -> tuple[Any, dict[str, object]]:
-        _ = options
         self.reset_seeds.append(seed)
         self.step_count = 0
         return np.zeros(2, dtype=np.float32), {}
 
     def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, object]]:
-        _ = action
         if self.step_seconds:
             time.sleep(self.step_seconds)
         self.step_count += 1
@@ -56,14 +54,14 @@ def test_env_server_hosts_a_list_of_envs_as_independently_reset_lanes() -> None:
         return np.zeros(2, dtype=np.float32)
 
     try:
-        result = rlmesh_numpy.Model(predict)._run_local_for_episodes(
+        result = rlmesh_numpy.Model(predict).run(
             server.address, episodes=4, seeds=[11, 12, 13, 14]
         )
     finally:
         server.shutdown()
 
     assert seen and seen[0].shape == (2,)
-    assert len(result["episodes"]) == 4
+    assert len(result.episodes) == 4
     assert lanes[0].reset_seeds == [11, 13, 14]
     assert lanes[1].reset_seeds == [12]
     assert sorted(seed for lane in lanes for seed in lane.reset_seeds) == [
@@ -75,8 +73,6 @@ def test_env_server_hosts_a_list_of_envs_as_independently_reset_lanes() -> None:
 
 
 class SeedFrame(gym.Env[int, int]):
-    """Its frame is its seed."""
-
     metadata: ClassVar[dict[str, Any]] = {"render_modes": ["rgb_array"]}
     render_mode = "rgb_array"
 
@@ -97,8 +93,6 @@ class SeedFrame(gym.Env[int, int]):
 
 
 class Renders(gym.vector.SyncVectorEnv):
-    """Renders what `shown` makes of its sub-environments' frames."""
-
     def __init__(self, shown: Any) -> None:
         super().__init__([SeedFrame] * 3)
         self.shown = shown
@@ -181,37 +175,32 @@ def test_a_vector_env_with_nothing_to_render_gives_no_frame() -> None:
         server.shutdown()
 
 
-class _Countdown(gym.Env[Any, Any]):
-    """Ends after ``length`` steps. The first seed's episode waits until ``began`` says that
-    another lane has started a second one, so it never finishes first."""
+class _OneStep(gym.Env[Any, Any]):
+    """One step long. The first seed's episode waits until ``began`` says that another lane has
+    started a second one, so it never finishes first."""
 
     observation_space = action_space = gym.spaces.Discrete(1)
 
-    def __init__(self, length: int = 1, began: threading.Event | None = None) -> None:
-        self.length = length
+    def __init__(self, began: threading.Event | None) -> None:
         self.began = began
         self.resets = 0
 
     def reset(self, *, seed: int | None = None, options: Any = None) -> Any:
-        _ = options
         self.resets += 1
         if self.began is not None and self.resets > 1:
             self.began.set()
-        self.left = self.length
         self.waits = seed == SEEDS[0]
         return 0, {}
 
     def step(self, action: Any) -> Any:
-        _ = action
         if self.began is not None and self.waits:
             assert self.began.wait(30), "no other lane went on"
-        self.left -= 1
-        return 0, 0.0, self.left <= 0, False, {}
+        return 0, 0.0, True, False, {}
 
 
-def _countdowns(lanes: int) -> rlmesh.EnvServer:
+def _one_steps(lanes: int) -> rlmesh.EnvServer:
     began = threading.Event() if lanes > 1 else None
-    server = rlmesh.EnvServer([_Countdown(began=began) for _ in range(lanes)], ":0")
+    server = rlmesh.EnvServer([_OneStep(began) for _ in range(lanes)], ":0")
     server.start()
     return server
 
@@ -232,16 +221,16 @@ class _Finishes(rlmesh.RunHooks):
 
 
 SEEDS = [6, 9, 3, 4, 8]
-COUNTDOWN = rlmesh.Model(lambda _: 0)
+POLICY = rlmesh.Model(lambda _: 0)
 
 
 @pytest.mark.parametrize("lanes", [1, 3])
 def test_a_results_episodes_are_in_the_order_of_the_seeds(lanes: int) -> None:
     hooks = _Finishes()
-    with _countdowns(lanes) as server:
-        result = COUNTDOWN.run(server.address, seeds=SEEDS, hooks=hooks)
-    with _countdowns(lanes) as server:
-        (route,) = COUNTDOWN.run_routes([server], seeds=SEEDS)
+    with _one_steps(lanes) as server:
+        result = POLICY.run(server.address, seeds=SEEDS, hooks=hooks)
+    with _one_steps(lanes) as server:
+        (route,) = POLICY.run_routes([server], seeds=SEEDS)
     assert (hooks.finished == SEEDS) is (lanes == 1), "hooks see them finish"
     assert sorted(cast("Any", hooks.finished)) == sorted(SEEDS)
     assert isinstance(route, rlmesh.RunResult)
@@ -252,18 +241,10 @@ def test_a_results_episodes_are_in_the_order_of_the_seeds(lanes: int) -> None:
 
 def test_the_partial_result_of_a_failed_run_is_in_the_order_of_the_seeds() -> None:
     hooks = _Finishes(fail_at=SEEDS[0])
-    with _countdowns(3) as server, pytest.raises(LookupError):
-        COUNTDOWN.run(server.address, seeds=SEEDS, hooks=hooks)
+    with _one_steps(3) as server, pytest.raises(LookupError):
+        POLICY.run(server.address, seeds=SEEDS, hooks=hooks)
     assert len(hooks.finished) > 1, "the first seed finishes after another"
     assert hooks.told is not None
     assert [(e.index, e.seed) for e in hooks.told.episodes] == [
         (index, seed) for index, seed in enumerate(SEEDS) if seed in hooks.finished
     ]
-
-
-def test_a_vector_envs_episodes_are_in_the_order_they_started() -> None:
-    env = gym.vector.SyncVectorEnv([lambda n=n: _Countdown(n) for n in (9, 5, 2)])
-    result = rlmesh.Model(lambda batch: np.zeros(len(batch), np.int64)).run(
-        env, episodes=3
-    )
-    assert [(e.index, e.steps) for e in result.episodes] == [(0, 9), (1, 5), (2, 2)]

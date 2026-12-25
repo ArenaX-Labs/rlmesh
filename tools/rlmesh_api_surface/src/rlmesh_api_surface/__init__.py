@@ -1,5 +1,3 @@
-"""Public API extraction helpers."""
-
 from rlmesh_api_surface.api_surface import (
     ApiExport,
     ApiMember,

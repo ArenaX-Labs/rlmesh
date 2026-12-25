@@ -1,6 +1,3 @@
-//! The model probe: handshake and describe, resolution against a stand-in env,
-//! action conformance, batched rows, determinism, seeding and statefulness.
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +15,7 @@ use rlmesh::binding::model::ModelHandler as _;
 use rlmesh::binding::routes::{Route, run_routes};
 use rlmesh::{BindOptions, Binding, RemoteModel, RemoteModelOptions, RunOptions};
 
-/// The tag on the handshake check of a model that declares no ModelSpec,
-/// probed with no reference env: every predict check after it is skipped.
+/// Tags the handshake check, and every predict check after it is skipped.
 pub const ADAPTER_LESS: &str = "adapter_less";
 
 pub(super) const MODEL_CHECK_NAMES: &[&str] = &[
@@ -42,17 +38,12 @@ const BATCH_ROWS: usize = 2;
 const STATE_TOLERANCE: f64 = 8.0;
 const STATE_ATOL: f64 = 1e-6;
 
-/// What [`probe_model`] needs besides the model's address.
 #[derive(Debug, Clone)]
 pub struct ModelProbeOptions {
-    /// The image's describe envelope (its `dev.rlmesh.describe` label); `None`
-    /// takes the one the served model answers with.
+    /// `None` takes the one the served model answers with.
     pub describe: Option<Json>,
-    /// A served env whose live contract an adapter-less model (one that
-    /// declares no `ModelSpec`) is checked against; the probe samples its
-    /// spaces and never steps it.
+    /// A served env for a model without a `ModelSpec`: its spaces are sampled, it is never stepped.
     pub reference_env: Option<String>,
-    /// How long the model gets to answer the handshake and each call.
     pub connect_timeout: Duration,
 }
 
@@ -66,8 +57,7 @@ impl Default for ModelProbeOptions {
     }
 }
 
-/// Probe the model served at the session participant `address`. Never fails:
-/// a check that cannot run is recorded as failed or skipped in the report.
+/// Never fails: a check that cannot run is failed or skipped in the report.
 pub fn probe_model(address: &str, options: &ModelProbeOptions) -> ProbeReport {
     let mut probe = Probe::new(ProbeSubject::Model, MODEL_CHECK_NAMES);
     let (stand_in, env, peer) = match connect(&mut probe, address, options) {

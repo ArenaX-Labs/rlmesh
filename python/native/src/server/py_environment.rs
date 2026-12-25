@@ -1,25 +1,22 @@
 use async_trait::async_trait;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyList};
 use rlmesh::binding::Edge;
 use rlmesh::binding::env::{
-    EndpointPhases, Env as RLMeshEnv, VectorCloseResult as EnvCloseResult,
-    VectorEnv as RLMeshVectorEnv, VectorResetRequest as EnvResetRequest,
-    VectorResetResult as EnvResetResult, VectorStepRequest as EnvStepRequest,
-    VectorStepResult as EnvStepResult,
+    EndpointPhases, Env as RLMeshEnv, VectorEnv as RLMeshVectorEnv,
+    VectorResetRequest as EnvResetRequest, VectorResetResult as EnvResetResult,
+    VectorStepRequest as EnvStepRequest, VectorStepResult as EnvStepResult,
 };
-use rlmesh::binding::env::{EnvError, EnvErrorCode};
-use rlmesh_spaces::errors::EnvRuntimeError;
-use rlmesh_spaces::spaces::{PolicyOutcome, SpaceSpec, ValidationPolicy};
-use rlmesh_spaces::{
-    CloseRequest, CloseRequest as SingleCloseRequest, CloseResult as SingleCloseResult,
-    EnvContract, MetaMap, MetaValue, RenderFrame as NativeRenderFrame, RenderRequest,
-    RenderRequest as SingleRenderRequest, RenderResult, RenderResult as SingleRenderResult,
-    ResetRequest as SingleResetRequest, ResetResult as SingleResetResult, SpaceValue,
+use rlmesh::binding::env::{
+    EnvRuntimeError, RenderFrame as NativeRenderFrame, RenderRequest, RenderResult,
+    ResetRequest as SingleResetRequest, ResetResult as SingleResetResult,
     StepRequest as SingleStepRequest, StepResult as SingleStepResult,
 };
+use rlmesh_spaces::spaces::{Conformance, PolicyOutcome, SpaceSpec, ValidationPolicy, conform};
+use rlmesh_spaces::{AutoresetMode, EnvContract, MetaMap, MetaValue, SpaceValue};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::conversion::{
@@ -32,25 +29,13 @@ use crate::spaces::{
     values_at_edge,
 };
 use crate::telemetry::ProfileCollector;
-use crate::types::space_value_size as native_value_size;
+use crate::types::if_there;
+use crate::types::payload_bytes;
 
 struct ConformanceWarning {
     kind: String,
     path: String,
     detail: String,
-}
-
-fn validation_policy_from_env() -> ValidationPolicy {
-    let raw = match std::env::var("RLMESH_VALIDATION_POLICY") {
-        Ok(raw) => raw,
-        Err(_) => return ValidationPolicy::Warn,
-    };
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "strict" => ValidationPolicy::Strict,
-        "off" => ValidationPolicy::Off,
-        // Unrecognized values default to warn; no stderr print (clippy::print_stderr is denied).
-        _ => ValidationPolicy::Warn,
-    }
 }
 
 fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<ConformanceWarning>) {
@@ -75,7 +60,6 @@ fn inject_conformance_warnings(info: &mut Option<MetaMap>, warnings: Vec<Conform
     );
 }
 
-/// A Rust wrapper around a Python gymnasium environment.
 pub struct PyEnvironment {
     env: Py<PyAny>,
     outgoing: Arc<Outgoing>,
@@ -92,22 +76,19 @@ pub struct PyEnvironment {
     server_id: u64,
 }
 
-fn env_name(env: &Bound<'_, PyAny>) -> String {
+fn env_name(env: &Bound<'_, PyAny>) -> PyResult<String> {
+    let py = env.py();
     let id = env
         .getattr("spec")
         .and_then(|spec| spec.getattr("id"))
         .and_then(|id| id.extract::<String>());
-    if let Ok(id) = id
-        && !id.is_empty()
-    {
-        return id;
+    if let Some(id) = if_there(py, id)?.filter(|id| !id.is_empty()) {
+        return Ok(id);
     }
-    let inner = env.getattr("unwrapped").unwrap_or_else(|_| env.clone());
-    inner
-        .get_type()
-        .qualname()
-        .and_then(|name| name.extract::<String>())
-        .unwrap_or_else(|_| "env".to_owned())
+    let inner = if_there(py, env.getattr("unwrapped"))?.unwrap_or_else(|| env.clone());
+    let name = inner.get_type().qualname();
+    let name = name.and_then(|name| name.extract::<String>());
+    Ok(name.unwrap_or_else(|_| "env".to_owned()))
 }
 
 struct Outgoing {
@@ -122,7 +103,7 @@ impl Outgoing {
         py: Python<'_>,
         observation: &Bound<'_, PyAny>,
         backend: ValueBackend,
-    ) -> PyResult<SpaceValue> {
+    ) -> PyResult<(SpaceValue, Conformance)> {
         let edge = Some(&self.edge);
         let encoded = value_at_edge(py, observation, &self.space, backend, edge);
         self.told(py, encoded)
@@ -140,18 +121,62 @@ impl Outgoing {
         self.told(py, encoded)
     }
 
+    /// The `final_obs` that Gymnasium's SAME_STEP mode puts into a step's info, one entry a lane and
+    /// `None` for a lane that goes on.
+    fn encode_finals<'py>(
+        &self,
+        py: Python<'py>,
+        info: Bound<'py, PyAny>,
+        num_envs: usize,
+        backend: ValueBackend,
+    ) -> PyResult<(Bound<'py, PyAny>, Vec<SpaceValue>)> {
+        let mut encoded = Vec::new();
+        let finals = match info.cast::<PyDict>() {
+            Ok(info) => info.get_item("final_obs")?,
+            Err(_) => None,
+        };
+        let one_a_lane = |finals: &Bound<'py, PyAny>| -> PyResult<bool> {
+            if if_there(py, finals.len())? != Some(num_envs) {
+                return Ok(false);
+            }
+            let flat = || if_there(py, finals.getattr("ndim").and_then(|ndim| ndim.eq(1)));
+            Ok(finals.is_instance_of::<PyList>() || flat()?.unwrap_or(false))
+        };
+        let finals = match finals {
+            Some(finals) if one_a_lane(&finals)? => finals,
+            _ => return Ok((info, encoded)),
+        };
+        let (info, finals) = (info.call_method0("copy")?, finals.call_method0("copy")?);
+        for lane in 0..num_envs {
+            let last = finals.get_item(lane)?;
+            if !last.is_none() {
+                let (last, _) = self.encode(py, &last, backend)?;
+                let value = space_value_to_py_with_backend(py, &last, &self.space, backend)?;
+                finals.set_item(lane, value)?;
+                encoded.push(last);
+            }
+        }
+        info.set_item("final_obs", finals)?;
+        Ok((info, encoded))
+    }
+
     fn told<T>(&self, py: Python<'_>, encoded: PyResult<T>) -> PyResult<T> {
-        let encoded = encoded.map_err(|err| self.misfit(&err))?;
+        let encoded = encoded.map_err(|err| self.misfit(py, err))?;
         for note in self.edge.take_notes() {
             let text = format!("env {:?}: {note}", self.env);
-            py.detach(|| rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text))
-                .map_err(crate::types::to_py_err)?;
+            crate::gate::detach(py, || {
+                rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text)
+            })
+            .map_err(crate::types::to_py_err)?;
         }
         Ok(encoded)
     }
 
-    fn misfit(&self, err: &PyErr) -> PyErr {
-        let detail = crate::types::py_err_text(err);
+    fn misfit(&self, py: Python<'_>, err: PyErr) -> PyErr {
+        if crate::types::ends_program(py, &err) {
+            return err;
+        }
+        let detail = crate::types::py_err_text(&err);
         let detail = detail
             .strip_prefix("invalid box value: ")
             .unwrap_or(&detail);
@@ -179,8 +204,8 @@ pub(super) fn as_server_callback<R>(id: u64, work: impl FnOnce() -> R) -> R {
     result
 }
 
-/// A Python call queued for the foreground thread (see [`Dispatch::Foreground`]).
-pub type ForegroundJob = Box<dyn FnOnce() + Send>;
+/// It returns what the env raised to end the program.
+pub type ForegroundJob = Box<dyn FnOnce() -> Option<PyErr> + Send>;
 
 thread_local! {
     static FACADE_CALLER: std::cell::RefCell<Option<(rlmesh::binding::model::CallerJobs, crate::model::LastPyError)>> = const { std::cell::RefCell::new(None) };
@@ -206,7 +231,7 @@ pub(crate) fn with_facade_caller<R>(
     call()
 }
 
-/// Where an env's Python calls run.
+/// The thread an env's Python calls run on.
 #[derive(Clone)]
 pub enum Dispatch {
     Pool,
@@ -214,19 +239,27 @@ pub enum Dispatch {
         rlmesh::binding::model::CallerJobs,
         crate::model::LastPyError,
     ),
-    // Inline on the calling thread: a lane's env always runs on its own OS thread, as OSMesa/Vulkan contexts expect.
-    Pinned,
+    /// The calling one, which is the lane's own: OSMesa and Vulkan contexts belong to a thread.
+    /// What ends the program is kept there for the caller that asked for it.
+    Pinned(Option<crate::model::LastPyError>),
     Foreground(std::sync::mpsc::Sender<ForegroundJob>),
 }
 
 const FOREGROUND_IDLE_POLL: Duration = Duration::from_millis(100);
 
-/// Run queued foreground calls on the current thread until every sender is
-/// gone (the env dropped with the endpoint), calling `on_idle` between waits.
-pub fn run_foreground(jobs: std::sync::mpsc::Receiver<ForegroundJob>, mut on_idle: impl FnMut()) {
+/// Runs the queued calls on this thread until every sender is dropped, with the env.
+pub fn run_foreground(
+    jobs: std::sync::mpsc::Receiver<ForegroundJob>,
+    mut on_idle: impl FnMut(),
+    mut on_end: impl FnMut(PyErr),
+) {
     loop {
         match jobs.recv_timeout(FOREGROUND_IDLE_POLL) {
-            Ok(job) => job(),
+            Ok(job) => {
+                if let Some(err) = job() {
+                    on_end(err);
+                }
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => on_idle(),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -243,7 +276,7 @@ pub enum PyServerEnv {
 }
 
 impl PyServerEnv {
-    /// Route the env's Python calls (lane 0's, for lanes) through `jobs`.
+    /// Of lanes only the first, which is served on this thread.
     pub fn dispatch_foreground(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) {
         let env = match self {
             PyServerEnv::Lanes(lanes) => &mut lanes[0].0,
@@ -252,7 +285,17 @@ impl PyServerEnv {
         env.dispatch = Dispatch::Foreground(jobs);
     }
 
-    /// Mark every env's callbacks as server `id`'s.
+    /// Has the lanes, whose calls run on this thread, keep in it what ends the program.
+    pub fn keep_ending(&mut self, error: &crate::model::LastPyError) {
+        if let PyServerEnv::Lanes(lanes) = self {
+            for lane in lanes {
+                if let Dispatch::Pinned(kept) = &mut lane.0.dispatch {
+                    *kept = Some(error.clone());
+                }
+            }
+        }
+    }
+
     pub fn set_server_id(&mut self, id: u64) {
         match self {
             PyServerEnv::Lanes(lanes) => lanes.iter_mut().for_each(|lane| lane.0.server_id = id),
@@ -260,9 +303,8 @@ impl PyServerEnv {
         }
     }
 
-    /// Route a vector env's Python calls through `jobs` (one dedicated thread
-    /// for a background serve); lanes are already pinned to their threads.
-    pub fn dispatch_vector(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) -> bool {
+    /// Whether `jobs` needs a thread: lanes have their own already.
+    pub fn dispatch_background(&mut self, jobs: std::sync::mpsc::Sender<ForegroundJob>) -> bool {
         match self {
             PyServerEnv::Vector(env) => {
                 if matches!(env.0.dispatch, Dispatch::Facade(..)) {
@@ -282,7 +324,6 @@ impl PyServerEnv {
         }
     }
 
-    /// The served vector width: the lane count, or the vector env's own.
     pub fn num_envs(&self) -> usize {
         match self {
             PyServerEnv::Lanes(lanes) => lanes.len(),
@@ -296,31 +337,21 @@ impl PyServerEnv {
                 // On this thread, where the envs were made, and each whatever the others did.
                 let mut closed = Ok(());
                 for lane in lanes {
-                    let lane = lane.close(CloseRequest::default()).await.map(|_| ());
+                    let lane = lane.close().await;
                     closed = closed.and(lane);
                 }
                 closed
             }
-            PyServerEnv::Vector(env) => env.close(CloseRequest::default()).await.map(|_| ()),
+            PyServerEnv::Vector(env) => env.close().await,
         }
     }
 }
 
 impl PyEnvironment {
-    /// Create a new PyEnvironment from a Python env object.
-    ///
-    /// # Arguments
-    /// * `env` - Python gymnasium.Env or gymnasium.vector.VectorEnv object
-    /// * `native_values` - when true, use `ValueBackend::Native` so a Python
-    ///   framework bridge owns obs/action conversion; otherwise `Auto`.
-    ///
-    /// # Errors
-    /// Returns error if:
-    /// - `env` doesn't have required methods (reset, step, close)
-    /// - Space parsing fails
+    /// With `native_values` a framework bridge in Python converts the values.
     pub fn new(env: Py<PyAny>, native_values: bool) -> PyResult<Self> {
         let profiler = ProfileCollector::new("env_server");
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let env_ref = env.bind(py);
             if !env_ref.hasattr("reset")? {
                 return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
@@ -341,7 +372,7 @@ impl PyEnvironment {
             let (env_contract, uses_vector_api) = derive_env_contract(env_ref)?;
             let num_envs = env_contract.num_envs as usize;
             let outgoing = Arc::new(Outgoing {
-                env: env_name(env_ref),
+                env: env_name(env_ref)?,
                 space: env_contract.observation_space.clone().unwrap_or_default(),
                 edge: Edge::of_env(&env_contract),
             });
@@ -362,7 +393,8 @@ impl PyEnvironment {
                 server_id: 0,
                 profiler,
                 last_phases: EndpointPhases::default(),
-                policy: validation_policy_from_env(),
+                policy: rlmesh::binding::settings::validation_policy()
+                    .map_err(crate::types::to_py_err)?,
                 warned: HashSet::new(),
                 value_backend: if native_values {
                     ValueBackend::Native
@@ -373,17 +405,6 @@ impl PyEnvironment {
         })
     }
 
-    fn ensure_single_env(&self, action: &str) -> Result<(), EnvError> {
-        if self.uses_single_env_api() {
-            return Ok(());
-        }
-
-        Err(EnvError::new(
-            EnvErrorCode::Internal,
-            format!("{action} is only supported for single-env native adaptation"),
-        ))
-    }
-
     fn uses_single_env_api(&self) -> bool {
         self.num_envs == 1 && !self.uses_vector_api
     }
@@ -391,21 +412,17 @@ impl PyEnvironment {
     fn enforce(
         policy: ValidationPolicy,
         warned: &mut HashSet<(String, String)>,
-        space: &SpaceSpec,
-        value: &SpaceValue,
+        conformance: Conformance,
         kind: &str,
         warnings: &mut Vec<ConformanceWarning>,
-    ) -> Result<(), EnvError> {
-        match policy.check(space, value) {
+    ) -> Result<(), EnvRuntimeError> {
+        match policy.evaluate(conformance) {
             PolicyOutcome::Accept => Ok(()),
-            PolicyOutcome::Reject(err) => {
-                let code = if kind == "action" {
-                    EnvErrorCode::InvalidAction
-                } else {
-                    EnvErrorCode::Internal
-                };
-                Err(EnvError::new(code, err.to_string()))
-            }
+            PolicyOutcome::Reject(err) => Err(if kind == "action" {
+                EnvRuntimeError::InvalidValue(err.to_string())
+            } else {
+                EnvRuntimeError::Runtime(err.to_string())
+            }),
             PolicyOutcome::Warn(err) => {
                 let path = err.path().to_string();
                 if warned.insert((kind.to_string(), path.clone())) {
@@ -421,9 +438,8 @@ impl PyEnvironment {
     }
 }
 
-/// The wire contract of a local Python env, as an `EnvServer` would publish
-/// it, and whether the env uses the vector API (`num_envs` or `single_*`
-/// spaces). No I/O and no env call beyond attribute reads.
+/// The contract an `EnvServer` publishes for the env, and whether the env uses the vector API.
+/// Reads attributes and calls nothing.
 pub fn derive_env_contract(env_ref: &Bound<'_, PyAny>) -> PyResult<(EnvContract, bool)> {
     let num_envs = if env_ref.hasattr("num_envs")? {
         env_ref.getattr("num_envs")?.extract::<usize>()?
@@ -459,18 +475,12 @@ pub fn derive_env_contract(env_ref: &Bound<'_, PyAny>) -> PyResult<(EnvContract,
     let observation_space = crate::spaces::parse_space(&obs_space_py)?;
     let action_space = crate::spaces::parse_space(&action_space_py)?;
 
-    let env_id = if env_ref.hasattr("spec")? {
-        let spec = env_ref.getattr("spec")?;
-        if !spec.is_none() && spec.hasattr("id")? {
-            spec.getattr("id")?
-                .extract::<String>()
-                .unwrap_or_else(|_| String::from("UnknownEnv-v1"))
-        } else {
-            String::from("UnknownEnv-v1")
-        }
-    } else {
-        String::from("UnknownEnv-v1")
-    };
+    let spec = env_ref.getattr_opt("spec")?.filter(|spec| !spec.is_none());
+    let env_id = match spec {
+        Some(spec) if spec.hasattr("id")? => spec.getattr("id")?.extract::<String>().ok(),
+        _ => None,
+    }
+    .unwrap_or_else(|| rlmesh::binding::env::UNKNOWN_ENV_ID.to_owned());
 
     let env_contract = EnvContract {
         id: env_id,
@@ -495,7 +505,7 @@ pub fn build_lane_server_env(envs: Vec<Py<PyAny>>, native_values: bool) -> PyRes
     for env in envs {
         let mut env = PyEnvironment::new(env, native_values)?;
         if !matches!(env.dispatch, Dispatch::Facade(..)) {
-            env.dispatch = Dispatch::Pinned;
+            env.dispatch = Dispatch::Pinned(None);
         }
         if !env.uses_single_env_api() {
             return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
@@ -532,19 +542,8 @@ pub fn build_vector_server_env(env: Py<PyAny>, native_values: bool) -> PyResult<
     }
 }
 
-fn env_error_to_runtime_error(error: EnvError) -> EnvRuntimeError {
-    match error.code {
-        EnvErrorCode::InvalidAction => EnvRuntimeError::InvalidValue(error.message),
-        _ if error.debug_info.is_some() => {
-            runtime_env_err(error.message, error.is_recoverable, error.debug_info)
-        }
-        _ if error.is_recoverable => EnvRuntimeError::Recoverable(error.message),
-        _ => EnvRuntimeError::Runtime(error.message),
-    }
-}
-
 fn py_err_is_recoverable(error: &PyErr) -> bool {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = error.value(py);
         value.is_instance_of::<crate::types::EnvironmentException>()
             && value
@@ -555,7 +554,7 @@ fn py_err_is_recoverable(error: &PyErr) -> bool {
 }
 
 fn builtin_class(error: &PyErr) -> Option<String> {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let value = error.value(py);
         if value.is_instance_of::<crate::types::EnvironmentException>() {
             return None;
@@ -566,73 +565,98 @@ fn builtin_class(error: &PyErr) -> Option<String> {
     })
 }
 
-async fn spawn_py<T, E, W, M>(
+async fn spawn_py<T, W>(
     dispatch: Dispatch,
     server_id: u64,
     phase: &str,
     work: W,
-    into_err: M,
-) -> Result<T, E>
+) -> Result<T, EnvRuntimeError>
 where
     T: Send + 'static,
     W: FnOnce(Python<'_>) -> PyResult<T> + Send + 'static,
-    M: Fn(String, bool, Option<String>) -> E,
 {
-    let work = move |py: Python<'_>| as_server_callback(server_id, || work(py));
+    let stop = rlmesh::binding::env::call_stop();
+    // Looked at with Python's lock: another lane may stop the server while this call waits for it.
+    let work = move |py: Python<'_>| match stop.is_some_and(|stop| stop.is_cancelled()) {
+        true => Ok(None),
+        false => as_server_callback(server_id, || work(py)).map(Some),
+    };
     let result = match dispatch {
         // In place, as the call may start a runtime: a lane's close can be an RLMesh client's.
-        Dispatch::Pinned => tokio::task::block_in_place(|| Python::attach(work)),
+        Dispatch::Pinned(error) => {
+            let result = tokio::task::block_in_place(|| crate::gate::attach(work));
+            if let (Some(error), Err(err)) = (error, &result) {
+                error.keep_ending(err);
+            }
+            result
+        }
         Dispatch::Facade(caller, error) => caller
             .run(move || {
-                let result = Python::attach(work);
-                if let Err(err) = &result
-                    && let Some(interrupt) = Python::attach(|py| {
-                        err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
-                            .then(|| err.clone_ref(py))
-                    })
-                {
-                    error.keep_first(interrupt);
+                let result = crate::gate::attach(work);
+                if let Err(err) = &result {
+                    error.keep_ending(err);
                 }
                 result
             })
             .await
-            .map_err(|err| into_err(err.to_string(), false, None))?,
-        Dispatch::Pool => tokio::task::spawn_blocking(move || Python::attach(work))
+            .map_err(|err| EnvRuntimeError::Runtime(err.to_string()))?,
+        Dispatch::Pool => tokio::task::spawn_blocking(move || crate::gate::attach(work))
             .await
-            .map_err(|e| into_err(format!("{phase} task panicked: {e}"), false, None))?,
+            .map_err(|e| EnvRuntimeError::Runtime(format!("{phase} task panicked: {e}")))?,
         Dispatch::Foreground(jobs) => {
             let (reply, replied) = tokio::sync::oneshot::channel();
             jobs.send(Box::new(move || {
-                let _ = reply.send(Python::attach(work));
+                let result = crate::gate::attach(work);
+                let ends = crate::gate::attach(|py| {
+                    let err = result.as_ref().err()?;
+                    crate::types::ends_program(py, err).then(|| err.clone_ref(py))
+                });
+                let _ = reply.send(result);
+                ends
             }))
             .map_err(|_| {
-                into_err(
-                    format!("{phase}: the serving thread has stopped"),
-                    false,
-                    None,
-                )
+                EnvRuntimeError::Runtime(format!("{phase}: the serving thread has stopped"))
             })?;
             replied.await.map_err(|_| {
-                into_err(
-                    format!("{phase}: the serving thread has stopped"),
-                    false,
-                    None,
-                )
+                EnvRuntimeError::Runtime(format!("{phase}: the serving thread has stopped"))
             })?
         }
     };
-    result.map_err(|e: PyErr| {
-        into_err(
-            format!("{phase} failed: {}", crate::types::py_err_text(&e)),
-            py_err_is_recoverable(&e),
-            builtin_class(&e),
-        )
+    let answered = result.map_err(|e: PyErr| {
+        let recoverable = py_err_is_recoverable(&e);
+        let mut message = format!("{phase} failed: {}", crate::types::py_err_text(&e));
+        if let Some((place, traceback)) = raised_at(&e) {
+            if let Some(place) = place {
+                message.push_str(&format!(" ({place})"));
+            }
+            // A viewer or a recording asks for a frame at every step.
+            if !recoverable && phase != "render" {
+                let traceback = rlmesh_session::address::redact_text(&traceback);
+                tracing::error!("the env's {phase} raised\n{traceback}");
+            }
+        }
+        runtime_env_err(message, recoverable, builtin_class(&e))
+    })?;
+    answered.ok_or_else(|| EnvRuntimeError::Runtime(rlmesh::lockstep::STOPPED_SERVING.into()))
+}
+
+fn raised_at(error: &PyErr) -> Option<(Option<String>, String)> {
+    crate::gate::attach(|py| {
+        if !error.is_instance_of::<pyo3::exceptions::PyException>(py) {
+            return None;
+        }
+        // Before Python 3.12 a fetched error keeps its traceback beside the exception.
+        let error = error.clone_ref(py).into_value(py);
+        py.import("rlmesh._raised_at")
+            .and_then(|module| module.call_method1("raised_at", (error,)))
+            .and_then(|found| found.extract())
+            .ok()?
     })
 }
 
-static RESET_OPTIONS_WARNED: std::sync::Once = std::sync::Once::new();
+static RESET_OPTIONS_WARNED: AtomicBool = AtomicBool::new(false);
 
-fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> bool {
+fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> PyResult<bool> {
     let probe = || -> PyResult<bool> {
         let inspect = py.import("inspect")?;
         let var_keyword = inspect.getattr("Parameter")?.getattr("VAR_KEYWORD")?;
@@ -649,7 +673,7 @@ fn reset_accepts_options(py: Python<'_>, env_ref: &Bound<'_, PyAny>) -> bool {
         }
         Ok(false)
     };
-    probe().unwrap_or(true)
+    Ok(if_there(py, probe())?.unwrap_or(true))
 }
 
 fn set_reset_options(
@@ -658,24 +682,16 @@ fn set_reset_options(
     kwargs: &Bound<'_, PyDict>,
     options: &MetaMap,
 ) -> PyResult<()> {
-    if reset_accepts_options(py, env_ref) {
+    if reset_accepts_options(py, env_ref)? {
         return kwargs.set_item("options", meta_map_to_pydict(py, options)?);
     }
-    RESET_OPTIONS_WARNED.call_once(|| {
+    if !RESET_OPTIONS_WARNED.swap(true, Ordering::Relaxed) {
         tracing::warn!(
             "reset options were requested but this environment's reset() takes no \
              options parameter; resetting without them",
         );
-    });
-    Ok(())
-}
-
-fn internal_env_err(message: String, recoverable: bool, class: Option<String>) -> EnvError {
-    EnvError {
-        is_recoverable: recoverable,
-        debug_info: class,
-        ..EnvError::new(EnvErrorCode::Internal, message)
     }
+    Ok(())
 }
 
 fn runtime_env_err(message: String, recoverable: bool, class: Option<String>) -> EnvRuntimeError {
@@ -695,22 +711,17 @@ impl PyEnvironment {
     async fn reset_single(
         &mut self,
         req: SingleResetRequest,
-    ) -> Result<SingleResetResult, EnvError> {
-        self.ensure_single_env("reset")?;
-
+    ) -> Result<SingleResetResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.reset.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let outgoing = Arc::clone(&self.outgoing);
         let seed = req.seed;
         let options = req.options;
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
-        let (observation, mut info, phases) = spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "reset",
-            move |py| {
+        let (observation, conformance, mut info, phases) =
+            spawn_py(self.dispatch.clone(), self.server_id, "reset", move |py| {
                 let env_ref = env.bind(py);
                 let kwargs = PyDict::new(py);
                 if let Some(seed) = seed {
@@ -727,8 +738,8 @@ impl PyEnvironment {
                 let (obs, info) = normalize_reset_result(py, result, &outgoing.space)?;
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
-                let observation = outgoing.encode(py, &obs, value_backend)?;
-                let encode = encode_guard.finish(native_value_size(&observation));
+                let (observation, conformance) = outgoing.encode(py, &obs, value_backend)?;
+                let encode = encode_guard.finish(payload_bytes(&observation));
 
                 let info = if info.is_none() {
                     None
@@ -738,23 +749,21 @@ impl PyEnvironment {
 
                 Ok((
                     observation,
+                    conformance,
                     info,
                     EndpointPhases::from_durations(Duration::ZERO, user, encode),
                 ))
-            },
-            internal_env_err,
-        )
-        .await?;
+            })
+            .await?;
         self.last_phases = phases;
         let _ = total_guard
-            .finish(native_value_size(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
+            .finish(payload_bytes(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
 
         let mut warnings = Vec::new();
         Self::enforce(
             self.policy,
             &mut self.warned,
-            &self.outgoing.space,
-            &observation,
+            conformance,
             "observation",
             &mut warnings,
         )?;
@@ -763,40 +772,36 @@ impl PyEnvironment {
         Ok(SingleResetResult {
             observation: Some(observation),
             info,
-            episode_id: None,
         })
     }
 
     #[tracing::instrument(name = "rlmesh.server.step", skip_all, fields(num_envs = self.num_envs))]
-    async fn step_single(&mut self, req: SingleStepRequest) -> Result<SingleStepResult, EnvError> {
-        self.ensure_single_env("step")?;
-
+    async fn step_single(
+        &mut self,
+        req: SingleStepRequest,
+    ) -> Result<SingleStepResult, EnvRuntimeError> {
         let mut warnings = Vec::new();
         if let Some(action) = req.action.as_ref() {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.action_space,
-                action,
+                conform(&self.action_space, action),
                 "action",
                 &mut warnings,
             )?;
         }
 
         let total_guard = self.profiler.start("server.step.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let outgoing = Arc::clone(&self.outgoing);
         let action_space = self.action_space.clone();
         let action = req.action;
-        let action_size = action.as_ref().map(native_value_size).unwrap_or(0);
+        let action_size = action.as_ref().map(payload_bytes).unwrap_or(0);
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
-        let (observation, reward, terminated, truncated, mut info, phases) = spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "step",
-            move |py| {
+        let (observation, conformance, reward, terminated, truncated, mut info, phases) =
+            spawn_py(self.dispatch.clone(), self.server_id, "step", move |py| {
                 let env_ref = env.bind(py);
 
                 let decode_guard = profiler.start("server.step.decode_action");
@@ -817,8 +822,8 @@ impl PyEnvironment {
                     normalize_single_step_result(result)?;
 
                 let encode_guard = profiler.start("server.step.encode_obs");
-                let observation = outgoing.encode(py, &obs, value_backend)?;
-                let encode = encode_guard.finish(native_value_size(&observation));
+                let (observation, conformance) = outgoing.encode(py, &obs, value_backend)?;
+                let encode = encode_guard.finish(payload_bytes(&observation));
 
                 let info = if info.is_none() {
                     None
@@ -828,25 +833,23 @@ impl PyEnvironment {
 
                 Ok((
                     observation,
+                    conformance,
                     reward,
                     terminated,
                     truncated,
                     info,
                     EndpointPhases::from_durations(decode, user, encode),
                 ))
-            },
-            internal_env_err,
-        )
-        .await?;
+            })
+            .await?;
         self.last_phases = phases;
         let _ = total_guard
-            .finish(native_value_size(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
+            .finish(payload_bytes(&observation) + info.as_ref().map(|m| m.len()).unwrap_or(0));
 
         Self::enforce(
             self.policy,
             &mut self.warned,
-            &self.outgoing.space,
-            &observation,
+            conformance,
             "observation",
             &mut warnings,
         )?;
@@ -862,72 +865,48 @@ impl PyEnvironment {
     }
 
     /// Calls the env's `plan(actions)` when it has one, found through Gymnasium wrappers.
-    async fn plan_single(&mut self, actions: Vec<SpaceValue>) -> Result<(), EnvError> {
-        self.ensure_single_env("plan")?;
-        let env = Python::attach(|py| self.env.clone_ref(py));
+    async fn plan_single(&mut self, actions: Vec<SpaceValue>) -> Result<(), EnvRuntimeError> {
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let action_space = self.action_space.clone();
         let value_backend = self.value_backend;
-        spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "plan",
-            move |py| {
-                let env_ref = env.bind(py);
-                let plan = if env_ref.hasattr("get_wrapper_attr")? {
-                    match env_ref.call_method1("get_wrapper_attr", ("plan",)) {
-                        Ok(plan) => Some(plan),
-                        Err(err)
-                            if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) =>
-                        {
-                            None
-                        }
-                        Err(err) => return Err(err),
+        spawn_py(self.dispatch.clone(), self.server_id, "plan", move |py| {
+            let env_ref = env.bind(py);
+            let plan = if env_ref.hasattr("get_wrapper_attr")? {
+                match env_ref.call_method1("get_wrapper_attr", ("plan",)) {
+                    Ok(plan) => Some(plan),
+                    Err(err) if err.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => {
+                        None
                     }
-                } else {
-                    env_ref.getattr("plan").ok()
-                };
-                let Some(plan) = plan.filter(|plan| plan.is_callable()) else {
-                    return Ok(());
-                };
-                let actions = actions
-                    .iter()
-                    .map(|action| {
-                        space_value_to_py_with_backend(py, action, &action_space, value_backend)
-                    })
-                    .collect::<PyResult<Vec<_>>>()?;
-                plan.call1((pyo3::types::PyList::new(py, actions)?,))?;
-                Ok(())
-            },
-            internal_env_err,
-        )
+                    Err(err) => return Err(err),
+                }
+            } else {
+                if_there(py, env_ref.getattr("plan"))?
+            };
+            let Some(plan) = plan.filter(|plan| plan.is_callable()) else {
+                return Ok(());
+            };
+            let actions = actions
+                .iter()
+                .map(|action| {
+                    space_value_to_py_with_backend(py, action, &action_space, value_backend)
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            plan.call1((pyo3::types::PyList::new(py, actions)?,))?;
+            Ok(())
+        })
         .await
     }
 
     #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
-    async fn render_single(
-        &mut self,
-        req: SingleRenderRequest,
-    ) -> Result<SingleRenderResult, EnvError> {
-        self.ensure_single_env("render")?;
-        if matches!(req.env_index, Some(index) if index != 0) {
-            return Err(EnvError::new(
-                EnvErrorCode::InvalidAction,
-                format!(
-                    "single-env render only supports env_index 0, got {}",
-                    req.env_index.unwrap_or_default()
-                ),
-            ));
-        }
-
+    async fn render(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.render.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
+        let lanes = self.num_envs;
+        let lane = (!self.uses_single_env_api()).then(|| req.env_index.unwrap_or(0));
 
-        let (result, phases) = spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "render",
-            move |py| {
+        let (result, phases) =
+            spawn_py(self.dispatch.clone(), self.server_id, "render", move |py| {
                 let env_ref = env.bind(py);
                 if env_ref.hasattr("render")? {
                     let call_guard = profiler.start("server.render.python_call");
@@ -935,6 +914,10 @@ impl PyEnvironment {
                     let user = call_guard.finish(0);
 
                     let encode_guard = profiler.start("server.render.encode_frame");
+                    let frame = match lane {
+                        Some(lane) => lane_frame(&frame, lane, lanes)?,
+                        None => frame,
+                    };
                     let encoded = encode_render_png(py, &frame)?;
                     let encoded_len = encoded.as_ref().map(|raw| raw.len()).unwrap_or(0);
                     let encode = encode_guard.finish(encoded_len);
@@ -945,49 +928,36 @@ impl PyEnvironment {
                 }
 
                 Ok((None, EndpointPhases::default()))
-            },
-            internal_env_err,
-        )
-        .await?;
+            })
+            .await?;
 
         self.last_phases = phases;
         let frame_bytes = result.as_ref().map(|raw| raw.len()).unwrap_or(0);
         let _ = total_guard.finish(frame_bytes);
 
-        Ok(SingleRenderResult {
+        Ok(RenderResult {
             frame: result.map(|raw| NativeRenderFrame { frame: raw }),
         })
     }
 
     #[tracing::instrument(name = "rlmesh.server.close", skip_all, fields(num_envs = self.num_envs))]
-    async fn close_single(
-        &mut self,
-        _req: SingleCloseRequest,
-    ) -> Result<SingleCloseResult, EnvError> {
-        self.ensure_single_env("close")?;
-
+    async fn close(&mut self) -> Result<(), EnvRuntimeError> {
         let total_guard = self.profiler.start("server.close.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let profiler = Arc::clone(&self.profiler);
 
-        spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "close",
-            move |py| {
-                let env_ref = env.bind(py);
-                let call_guard = profiler.start("server.close.python_call");
-                env_ref.call_method0("close")?;
-                let _ = call_guard.finish(0);
-                Ok(())
-            },
-            internal_env_err,
-        )
+        spawn_py(self.dispatch.clone(), self.server_id, "close", move |py| {
+            let env_ref = env.bind(py);
+            let call_guard = profiler.start("server.close.python_call");
+            env_ref.call_method0("close")?;
+            let _ = call_guard.finish(0);
+            Ok(())
+        })
         .await?;
 
         let _ = total_guard.finish(0);
         self.profiler.log_summary_once();
-        Ok(SingleCloseResult)
+        Ok(())
     }
 
     #[tracing::instrument(name = "rlmesh.server.reset", skip_all, fields(num_envs = self.num_envs))]
@@ -996,7 +966,7 @@ impl PyEnvironment {
         req: EnvResetRequest,
     ) -> Result<EnvResetResult, EnvRuntimeError> {
         let total_guard = self.profiler.start("server.reset.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let outgoing = Arc::clone(&self.outgoing);
         let seeds = req.seeds;
         let options = req.options;
@@ -1004,11 +974,8 @@ impl PyEnvironment {
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
 
-        let (observations, mut info, obs_bytes, phases) = spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "reset",
-            move |py| {
+        let (observations, mut info, obs_bytes, phases) =
+            spawn_py(self.dispatch.clone(), self.server_id, "reset", move |py| {
                 let env_ref = env.bind(py);
                 let kwargs = PyDict::new(py);
                 if !seeds.is_empty() {
@@ -1030,7 +997,7 @@ impl PyEnvironment {
 
                 let encode_guard = profiler.start("server.reset.encode_obs");
                 let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
-                let obs_bytes = observations.iter().map(native_value_size).sum::<usize>();
+                let obs_bytes = observations.iter().map(payload_bytes).sum::<usize>();
                 let encode = encode_guard.finish(obs_bytes);
 
                 let info = if info.is_none() {
@@ -1045,10 +1012,8 @@ impl PyEnvironment {
                     obs_bytes,
                     EndpointPhases::from_durations(Duration::ZERO, user, encode),
                 ))
-            },
-            runtime_env_err,
-        )
-        .await?;
+            })
+            .await?;
         self.last_phases = phases;
         let _ = total_guard.finish(obs_bytes);
 
@@ -1057,20 +1022,14 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.outgoing.space,
-                observation,
+                conform(&self.outgoing.space, observation),
                 "observation",
                 &mut warnings,
-            )
-            .map_err(env_error_to_runtime_error)?;
+            )?;
         }
         inject_conformance_warnings(&mut info, warnings);
 
-        Ok(EnvResetResult {
-            observations,
-            info,
-            episode_ids: vec![],
-        })
+        Ok(EnvResetResult { observations, info })
     }
 
     #[tracing::instrument(name = "rlmesh.server.step", skip_all, fields(num_envs = self.num_envs))]
@@ -1088,25 +1047,25 @@ impl PyEnvironment {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.action_space,
-                action,
+                conform(&self.action_space, action),
                 "action",
                 &mut warnings,
-            )
-            .map_err(env_error_to_runtime_error)?;
+            )?;
         }
 
         let total_guard = self.profiler.start("server.step.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
+        let env = crate::gate::attach(|py| self.env.clone_ref(py));
         let action_space = self.action_space.clone();
         let outgoing = Arc::clone(&self.outgoing);
         let actions = req.actions;
         let num_envs = self.num_envs;
         let profiler = Arc::clone(&self.profiler);
         let value_backend = self.value_backend;
+        let same_step = self.env_contract.autoreset_mode == AutoresetMode::SameStep;
 
         let (
             observations,
+            finals,
             rewards,
             terminated,
             truncated,
@@ -1114,72 +1073,65 @@ impl PyEnvironment {
             action_bytes,
             obs_bytes,
             phases,
-        ) = spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "step",
-            move |py| {
-                let env_ref = env.bind(py);
+        ) = spawn_py(self.dispatch.clone(), self.server_id, "step", move |py| {
+            let env_ref = env.bind(py);
 
-                let decode_guard = profiler.start("server.step.decode_action");
-                let action = if matches!(value_backend, ValueBackend::Native) {
-                    batched_space_values_to_py_neutral(py, &actions, &action_space)?
-                } else {
-                    batched_space_values_to_py_with_backend(
-                        py,
-                        &actions,
-                        &action_space,
-                        value_backend,
-                    )?
-                };
-                let action_bytes = actions.iter().map(native_value_size).sum::<usize>();
-                let decode = decode_guard.finish(action_bytes);
+            let decode_guard = profiler.start("server.step.decode_action");
+            let action = if matches!(value_backend, ValueBackend::Native) {
+                batched_space_values_to_py_neutral(py, &actions, &action_space)?
+            } else {
+                batched_space_values_to_py_with_backend(py, &actions, &action_space, value_backend)?
+            };
+            let action_bytes = actions.iter().map(payload_bytes).sum::<usize>();
+            let decode = decode_guard.finish(action_bytes);
 
-                let call_guard = profiler.start("server.step.python_call");
-                let result = env_ref.call_method1("step", (&action,))?;
-                let user = call_guard.finish(0);
+            let call_guard = profiler.start("server.step.python_call");
+            let result = env_ref.call_method1("step", (&action,))?;
+            let user = call_guard.finish(0);
 
-                let (obs, rewards, terminated, truncated, info) =
-                    normalize_vector_step_result(result, num_envs)?;
+            let (obs, rewards, terminated, truncated, info) =
+                normalize_vector_step_result(result, num_envs)?;
 
-                let encode_guard = profiler.start("server.step.encode_obs");
-                let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
-                let obs_bytes = observations.iter().map(native_value_size).sum::<usize>();
-                let encode = encode_guard.finish(obs_bytes);
+            let encode_guard = profiler.start("server.step.encode_obs");
+            let observations = outgoing.encode_batch(py, &obs, num_envs, value_backend)?;
+            let obs_bytes = observations.iter().map(payload_bytes).sum::<usize>();
+            let (info, finals) = if same_step {
+                outgoing.encode_finals(py, info, num_envs, value_backend)?
+            } else {
+                (info, Vec::new())
+            };
+            let encode = encode_guard.finish(obs_bytes);
 
-                let info = if info.is_none() {
-                    None
-                } else {
-                    Some(py_any_to_meta_map(&info)?)
-                };
+            let info = if info.is_none() {
+                None
+            } else {
+                Some(py_any_to_meta_map(&info)?)
+            };
 
-                Ok((
-                    observations,
-                    rewards,
-                    terminated,
-                    truncated,
-                    info,
-                    action_bytes,
-                    obs_bytes,
-                    EndpointPhases::from_durations(decode, user, encode),
-                ))
-            },
-            runtime_env_err,
-        )
+            Ok((
+                observations,
+                finals,
+                rewards,
+                terminated,
+                truncated,
+                info,
+                action_bytes,
+                obs_bytes,
+                EndpointPhases::from_durations(decode, user, encode),
+            ))
+        })
         .await?;
         self.last_phases = phases;
         let _ = total_guard.finish(action_bytes + obs_bytes);
 
-        for observation in &observations {
+        for observation in observations.iter().chain(&finals) {
             Self::enforce(
                 self.policy,
                 &mut self.warned,
-                &self.outgoing.space,
-                observation,
+                conform(&self.outgoing.space, observation),
                 "observation",
                 &mut warnings,
-            )
-            .map_err(env_error_to_runtime_error)?;
+            )?;
         }
         inject_conformance_warnings(&mut info, warnings);
 
@@ -1189,84 +1141,6 @@ impl PyEnvironment {
             terminated,
             truncated,
             info,
-            completed_episodes: vec![],
-            episode_ids: vec![],
-        })
-    }
-
-    #[tracing::instrument(name = "rlmesh.server.render", skip_all, fields(num_envs = self.num_envs))]
-    async fn render_vector(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
-        let total_guard = self.profiler.start("server.render.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
-        let profiler = Arc::clone(&self.profiler);
-        let (lane, lanes) = (req.env_index.unwrap_or(0), self.num_envs);
-
-        let (result, phases) = spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "render",
-            move |py| {
-                let env_ref = env.bind(py);
-
-                if env_ref.hasattr("render")? {
-                    let call_guard = profiler.start("server.render.python_call");
-                    let frame = env_ref.call_method0("render")?;
-                    let user = call_guard.finish(0);
-
-                    let encode_guard = profiler.start("server.render.encode_frame");
-                    let encoded = encode_render_png(py, &lane_frame(&frame, lane, lanes)?)?;
-                    let encoded_len = encoded.as_ref().map(|raw| raw.len()).unwrap_or(0);
-                    let encode = encode_guard.finish(encoded_len);
-                    return Ok((
-                        encoded,
-                        EndpointPhases::from_durations(Duration::ZERO, user, encode),
-                    ));
-                }
-
-                Ok((None, EndpointPhases::default()))
-            },
-            runtime_env_err,
-        )
-        .await?;
-
-        self.last_phases = phases;
-        let frame_bytes = result.as_ref().map(|raw| raw.len()).unwrap_or(0);
-        let _ = total_guard.finish(frame_bytes);
-
-        Ok(RenderResult {
-            frame: result.map(|raw| NativeRenderFrame { frame: raw }),
-        })
-    }
-
-    #[tracing::instrument(name = "rlmesh.server.close", skip_all, fields(num_envs = self.num_envs))]
-    async fn close_vector(
-        &mut self,
-        _req: CloseRequest,
-    ) -> Result<EnvCloseResult, EnvRuntimeError> {
-        let total_guard = self.profiler.start("server.close.total");
-        let env = Python::attach(|py| self.env.clone_ref(py));
-        let profiler = Arc::clone(&self.profiler);
-
-        spawn_py(
-            self.dispatch.clone(),
-            self.server_id,
-            "close",
-            move |py| {
-                let env_ref = env.bind(py);
-                let call_guard = profiler.start("server.close.python_call");
-                env_ref.call_method0("close")?;
-                let _ = call_guard.finish(0);
-                Ok(())
-            },
-            runtime_env_err,
-        )
-        .await?;
-
-        let _ = total_guard.finish(0);
-        self.profiler.log_summary_once();
-
-        Ok(EnvCloseResult {
-            final_episodes: vec![],
         })
     }
 }
@@ -1295,44 +1169,23 @@ impl RLMeshEnv for PySingleEnv {
         &mut self,
         req: SingleResetRequest,
     ) -> Result<SingleResetResult, EnvRuntimeError> {
-        self.0
-            .reset_single(req)
-            .await
-            .map_err(env_error_to_runtime_error)
+        self.0.reset_single(req).await
     }
 
     async fn step(&mut self, req: SingleStepRequest) -> Result<SingleStepResult, EnvRuntimeError> {
-        self.0
-            .step_single(req)
-            .await
-            .map_err(env_error_to_runtime_error)
+        self.0.step_single(req).await
     }
 
     async fn plan(&mut self, actions: Vec<SpaceValue>) -> Result<(), EnvRuntimeError> {
-        self.0
-            .plan_single(actions)
-            .await
-            .map_err(env_error_to_runtime_error)
+        self.0.plan_single(actions).await
     }
 
-    async fn render(
-        &mut self,
-        req: SingleRenderRequest,
-    ) -> Result<SingleRenderResult, EnvRuntimeError> {
-        self.0
-            .render_single(req)
-            .await
-            .map_err(env_error_to_runtime_error)
+    async fn render(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
+        self.0.render(req).await
     }
 
-    async fn close(
-        &mut self,
-        req: SingleCloseRequest,
-    ) -> Result<SingleCloseResult, EnvRuntimeError> {
-        self.0
-            .close_single(req)
-            .await
-            .map_err(env_error_to_runtime_error)
+    async fn close(&mut self) -> Result<(), EnvRuntimeError> {
+        self.0.close().await
     }
 
     fn take_last_phases(&mut self) -> EndpointPhases {
@@ -1347,7 +1200,7 @@ impl RLMeshVectorEnv for PyVectorEnv {
     }
 
     fn steps_off_runtime(&self) -> bool {
-        !matches!(self.0.dispatch, Dispatch::Pinned)
+        !matches!(self.0.dispatch, Dispatch::Pinned(_))
     }
 
     fn action_space(&self) -> &SpaceSpec {
@@ -1371,11 +1224,11 @@ impl RLMeshVectorEnv for PyVectorEnv {
     }
 
     async fn render(&mut self, req: RenderRequest) -> Result<RenderResult, EnvRuntimeError> {
-        self.0.render_vector(req).await
+        self.0.render(req).await
     }
 
-    async fn close(&mut self, req: CloseRequest) -> Result<EnvCloseResult, EnvRuntimeError> {
-        self.0.close_vector(req).await
+    async fn close(&mut self) -> Result<(), EnvRuntimeError> {
+        self.0.close().await
     }
 
     fn take_last_phases(&mut self) -> EndpointPhases {

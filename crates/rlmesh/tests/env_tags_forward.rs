@@ -27,7 +27,7 @@ fn run_against(tags: &serde_json::Value) -> rlmesh::Result<usize> {
         .build()
         .unwrap();
     let binding = rt
-        .block_on(rlmesh::lockstep::bind_env(":0/catalog", false))
+        .block_on(rlmesh::lockstep::bind_env(":0/catalog"))
         .unwrap();
     let address = binding.address();
     rt.spawn(binding.serve(

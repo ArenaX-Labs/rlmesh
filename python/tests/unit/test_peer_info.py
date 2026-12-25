@@ -3,25 +3,7 @@ from __future__ import annotations
 import importlib.metadata
 
 import pytest
-from rlmesh._peer_info import collect_peer_info, register_python_peer_info
-
-
-def test_register_forwards_extra_to_the_native_setter(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import rlmesh._rlmesh as native
-
-    captured: dict[str, object] = {}
-    monkeypatch.setattr(
-        native, "_set_python_peer_info", lambda **kwargs: captured.update(kwargs)
-    )
-
-    register_python_peer_info(extra={"rlmesh.startup.listen_ms": "4200"})
-
-    assert captured["language"] == "python"
-    assert captured["extra"] == {"rlmesh.startup.listen_ms": "4200"}
-    register_python_peer_info()
-    assert captured["extra"] == {}
+from rlmesh._peer_info import collect_peer_info
 
 
 def test_collect_peer_info_normalizes_os_to_rust_vocabulary() -> None:
@@ -56,31 +38,9 @@ def test_framework_versions_skip_uninstalled_without_importing(
     assert frameworks["numpy"]
 
 
-def test_register_python_peer_info_is_robust_to_missing_native_symbol(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import rlmesh._rlmesh as native
-
-    monkeypatch.delattr(native, "_set_python_peer_info", raising=False)
-    register_python_peer_info()
-
-
-def test_native_set_python_peer_info_accepts_collected_info() -> None:
-    from rlmesh._rlmesh import _set_python_peer_info
-
+def test_collect_peer_info_says_what_runs() -> None:
     info = collect_peer_info()
     assert info["component"] == "rlmesh-python"
     assert info["language"] == "python"
-    assert isinstance(info["language_version"], str)
     assert info["language_version"]
-    assert isinstance(info["arch"], str)
     assert info["arch"]
-    _set_python_peer_info(
-        language=str(info["language"]),
-        language_version=str(info["language_version"]),
-        package_version=str(info["package_version"]),
-        os=str(info["os"]),
-        os_version=str(info["os_version"]),
-        arch=str(info["arch"]),
-        framework_versions=dict(info["framework_versions"]),  # type: ignore[arg-type]
-    )

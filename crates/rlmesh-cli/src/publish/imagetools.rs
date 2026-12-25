@@ -1,6 +1,3 @@
-//! Registry access through `docker buildx imagetools`, and reading what a tag
-//! holds: a manifest, a confirmed absence, or an unreadable state.
-
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -9,8 +6,6 @@ use serde_json::Value;
 use super::source::Reference;
 use super::tags::Existing;
 
-/// The registry operations publish needs, as `docker buildx imagetools`
-/// provides them; a test hands in canned responses instead.
 pub(crate) trait Imagetools {
     fn manifest(&self, reference: &str) -> Result<String>;
     fn config(&self, reference: &str) -> Result<String>;
@@ -18,7 +13,6 @@ pub(crate) trait Imagetools {
     fn create(&self, args: &[String]) -> Result<String>;
 }
 
-/// The real registry, through the docker CLI.
 pub(crate) struct DockerImagetools;
 
 impl DockerImagetools {
@@ -62,9 +56,7 @@ impl Imagetools for DockerImagetools {
     }
 }
 
-/// Whether an inspect error is the registry saying `tag` does not exist, as
-/// opposed to failing to say.
-pub(crate) fn absent(tag: &str, error: &str) -> bool {
+pub(crate) fn confirmed_absent(tag: &str, error: &str) -> bool {
     let error = error.trim();
     if not_found_line(tag, error) {
         return true;
@@ -108,10 +100,7 @@ fn not_found_line(tag: &str, error: &str) -> bool {
     canonical_reference(reference) == canonical_reference(tag)
 }
 
-/// `reference` the way docker resolves it: a first path component that is not a
-/// host (no `.` or `:`, and not `localhost`) means Docker Hub, as do
-/// `index.docker.io` and `registry-1.docker.io`; a one-component Docker Hub
-/// name is under `library/`; no tag and no digest means `latest`.
+/// As docker resolves it.
 pub(crate) fn canonical_reference(reference: &str) -> String {
     let Ok(Reference {
         repository,
@@ -146,7 +135,6 @@ pub(crate) fn canonical_reference(reference: &str) -> String {
     canonical
 }
 
-/// What `tag` holds now.
 pub(super) fn existing_manifest(tools: &impl Imagetools, tag: &str) -> Existing {
     let resolve = || -> Result<String> {
         let view: Value = serde_json::from_str(&tools.manifest(tag)?)
@@ -161,7 +149,7 @@ pub(super) fn existing_manifest(tools: &impl Imagetools, tag: &str) -> Existing 
         Ok(digest) => digest,
         Err(error) => {
             let error = format!("{error:#}");
-            return if absent(tag, &error) {
+            return if confirmed_absent(tag, &error) {
                 Existing::Absent
             } else {
                 Existing::Unreadable(error)
@@ -249,9 +237,9 @@ mod tests {
             "unexpected status from HEAD request to http://localhost:5055/v2/ns/pi0/manifests/v1: \
              404 Not Found",
         ] {
-            assert!(absent(tag, &inspect_error(message)), "{message}");
+            assert!(confirmed_absent(tag, &inspect_error(message)), "{message}");
         }
-        assert!(absent(
+        assert!(confirmed_absent(
             "ns/pi0:v1",
             &inspect_error("docker.io/ns/pi0:v1: not found")
         ));
@@ -271,9 +259,9 @@ mod tests {
              message: insufficient_scope: authorization failed",
             "localhost:5055/ns/other:v1: not found",
         ] {
-            assert!(!absent(tag, &inspect_error(message)), "{message}");
+            assert!(!confirmed_absent(tag, &inspect_error(message)), "{message}");
         }
-        assert!(!absent(
+        assert!(!confirmed_absent(
             tag,
             "running docker buildx imagetools (is docker with buildx installed?): No such file \
              or directory (os error 2)"
@@ -314,14 +302,14 @@ mod tests {
             "docker.io/library/ubuntu:rl-none",
         ] {
             assert!(
-                absent(
+                confirmed_absent(
                     tag,
                     &inspect_error("docker.io/library/ubuntu:rl-none: not found")
                 ),
                 "{tag}"
             );
         }
-        assert!(absent(
+        assert!(confirmed_absent(
             "ubuntu",
             &inspect_error("docker.io/library/ubuntu:latest: not found")
         ));
@@ -334,7 +322,7 @@ mod tests {
             ("localhost:5055/ns/pi0:v1", "localhost:5056/ns/pi0:v1"),
         ] {
             assert!(
-                !absent(tag, &inspect_error(&format!("{reported}: not found"))),
+                !confirmed_absent(tag, &inspect_error(&format!("{reported}: not found"))),
                 "{tag} vs {reported}"
             );
         }

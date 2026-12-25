@@ -1,9 +1,5 @@
-//! The tolerant-reader serde codec shared by [`ObsLeaf`](super::env_tags::ObsLeaf)
-//! and [`ModelLeaf`](super::model::ModelLeaf): internally-tagged known variants
-//! plus an `Unknown` arm that keeps an unrecognized `type` verbatim for
-//! round-trip. The `type` discriminant must be stripped before each variant's
-//! `#[serde(flatten)]` capture sees it, and a non-string `type` is a
-//! reserved-key error.
+//! `type` is taken out before the payload is read: its `#[serde(flatten)]` capture would keep it as
+//! an unknown field.
 
 macro_rules! leaf_codec {
     (@unknown yes, $leaf:ident, $kind:expr, $value:expr) => {{
@@ -61,4 +57,24 @@ macro_rules! leaf_codec {
     };
 }
 
-pub(crate) use leaf_codec;
+/// Reads a struct with its derived code (`#[serde(remote = "Self")]`), then runs its `check`.
+/// `expecting` on such a struct keeps the words of its refusals.
+macro_rules! checked_codec {
+    ($($ty:ident),+) => {$(
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, serializer)
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let read = Self::deserialize(deserializer)?;
+                read.check().map_err(serde::de::Error::custom)?;
+                Ok(read)
+            }
+        }
+    )+};
+}
+
+pub(crate) use {checked_codec, leaf_codec};

@@ -1,4 +1,4 @@
-"""Public structural protocols and shared value aliases."""
+"""Structural protocols and value aliases."""
 
 from __future__ import annotations
 
@@ -54,35 +54,19 @@ types as ``object``."""
 
 
 class PredictContext(TypedDict):
-    """What a predict corner is told about the episode it is predicting for.
+    """What a predict method is told about the episode, if it declares a trailing ``context``.
 
-    Delivered as a trailing ``context`` argument, and only to a corner whose
-    signature declares one -- so it is additive. A model that interleaves
-    episodes keys everything it remembers by ``episode_id``; ``state`` is the
-    slot to keep it in, so it does not need its own bookkeeping.
+    Episodes interleave: keep what the model remembers in ``state``, or key it by ``episode_id``.
 
     Attributes:
-        episode_id: The runtime-minted id of this episode (UUIDv7, never
-            repeats). ``""`` for an anonymous lane with no identity.
-        episode_seed: The seed this episode was reset with, or ``None`` when it
-            was not explicitly seeded.
-        predict_index: How many times this episode has been predicted for
-            already -- 0 on its first predict. The re-plan ordinal, not the env
-            step count (a chunked model re-plans once per chunk).
-        predict_seed: A reproducible per-predict seed mixed from
-            ``episode_seed`` and ``predict_index``; ``None`` when the episode
-            carries no seed. Seed a stochastic head with this rather than once
-            per episode: interleaved episodes advance the same global
-            generators, so seeding once cannot reproduce.
-        state: A dict that lives as long as the episode does, for whatever the
-            model wants to carry across its predicts. Dropped when the episode
-            ends.
-        observation_space: The observation space of the env this episode runs
-            in, as its ``observation_space`` reads in the model's framework.
-            ``None`` when no env is known (a direct ``predict`` call).
-        action_space: That env's action space, likewise: what a model with
-            ``spec = NO_ADAPTER`` answers in, since no adapter converts its
-            actions.
+        episode_id: The episode's unique id; ``""`` for a lane that has none.
+        episode_seed: The seed it was reset with, or ``None``.
+        predict_index: How many predicts it had before this one. Not the env step.
+        predict_seed: A seed for this predict, from the two above; ``None`` without a seed. Seed a
+            random head with it on every predict: other episodes use the same generators.
+        state: A dict that lives as long as the episode.
+        observation_space: The env's observation space, in the model's framework, or ``None``.
+        action_space: Its action space: what a model with ``spec = NO_ADAPTER`` answers in.
     """
 
     episode_id: str
@@ -123,7 +107,7 @@ else:
 
 
 class HasAddress(Protocol):
-    """Anything exposing a dialable endpoint ``address`` (e.g. a server handle)."""
+    """Anything with an ``address`` to dial."""
 
     @property
     def address(self) -> str:
@@ -132,7 +116,7 @@ class HasAddress(Protocol):
 
 
 class HasEnvContract(Protocol):
-    """An env client exposing a published ``env_contract`` (e.g. a served-env handle)."""
+    """Anything with an ``env_contract``."""
 
     @property
     def env_contract(self) -> _EnvContract:
@@ -141,7 +125,7 @@ class HasEnvContract(Protocol):
 
 
 class SupportsResetStep(Protocol):
-    """A live env object: anything with ``reset`` and ``step`` callables."""
+    """An env: anything with ``reset`` and ``step``."""
 
     @property
     def reset(self) -> Callable[..., Any]:
@@ -155,7 +139,7 @@ class SupportsResetStep(Protocol):
 
 
 class SupportsMake(Protocol):
-    """An env factory: anything with a ``make`` callable (e.g. :class:`~rlmesh.EnvFactory`)."""
+    """A factory: anything with ``make``."""
 
     @property
     def make(self) -> Callable[..., Any]:
@@ -187,7 +171,7 @@ ViewArg: TypeAlias = Union["_View", str, bool, None]
 
 
 class SpaceLike(Protocol[SpaceT]):
-    """Structural protocol for RLMesh-compatible spaces."""
+    """What rlmesh needs of a space."""
 
     def sample(self) -> SpaceT:
         """Return one valid sample from the space."""
@@ -203,7 +187,7 @@ class SpaceLike(Protocol[SpaceT]):
 
 
 class EnvLike(Protocol[EnvObsT, EnvActT]):
-    """Structural protocol for a single environment."""
+    """What rlmesh needs of an environment, as in Gymnasium."""
 
     @property
     def observation_space(self) -> SpaceLike[EnvObsT]:
@@ -241,7 +225,7 @@ if TYPE_CHECKING:
     class VectorEnvLike(
         Protocol[BatchActionT, VectorObsT, VectorActT, BatchObsT, BatchArrayT]
     ):
-        """Structural protocol for vectorized environments."""
+        """What rlmesh needs of a vectorized environment, as in ``gymnasium.vector``."""
 
         @property
         def num_envs(self) -> int:
@@ -281,7 +265,7 @@ if TYPE_CHECKING:
 else:
 
     class VectorEnvLike(Protocol[BatchActionT, VectorObsT, VectorActT]):
-        """Structural protocol for vectorized environments."""
+        """What rlmesh needs of a vectorized environment, as in ``gymnasium.vector``."""
 
         @property
         def num_envs(self) -> int:
@@ -319,12 +303,195 @@ else:
             ...
 
 
+# Plain dicts at run time, durations in milliseconds unless a key says otherwise.
+
+
+class ChunkTiming(TypedDict):
+    """How one commanded part's chunks arrived at its edge."""
+
+    #: Chunks received, whatever became of them.
+    received: int
+    accepted: int
+    #: Gaps in their seqs under one lease.
+    lost: int
+    #: Accepted chunks by lateness on arrival against their first slot, in
+    #: buckets of ``[0, 1)``, ``[1, 2)``, ``[2, 4)`` ... ``[64, inf)`` ms.
+    late_ms: list[int]
+    late_max_ms: float
+    #: The longest time between two accepted chunks.
+    gap_max_ms: float
+
+
+class DatagramEnd(TypedDict):
+    """One end of a board's datagram path."""
+
+    active: bool
+    sent: int
+    received: int
+    lost: int
+    reordered: int
+    #: Datagrams that did not open (wrong key, replayed, damaged).
+    unopened: int
+    #: Moves back to TCP.
+    fallbacks: int
+
+
+class PathTime(TypedDict):
+    """A board's seconds on each path since it attached, and the host's moves between them."""
+
+    udp_s: float
+    tcp_s: float
+    fallbacks: int
+    returns: int
+
+
+class DatagramRelay(TypedDict):
+    """How long the host took to relay a board's chunks, subscriber to socket."""
+
+    #: Counts in buckets of ``[0, 1)``, ``[1, 2)``, ... ``[64, inf)`` ms.
+    ms: list[int]
+    max_ms: float
+
+
+class HostLink(TypedDict):
+    """One participant's link as the hosting process measured it (:meth:`Host.health`)."""
+
+    participant: str
+    heartbeats: int
+    rtt_ms: float | None
+    last_heartbeat_ms: float | None
+    #: The path a robot's realtime parts take: ``"tcp"`` or ``"udp"``.
+    data_path: str
+    chunks_accepted: int
+    #: Per commanded part, by ``robot:path``.
+    chunk_timing: dict[str, ChunkTiming]
+    datagram_board: DatagramEnd | None
+    datagram_host: DatagramEnd | None
+    path_time: PathTime | None
+    datagram_relay: DatagramRelay | None
+
+
+class ClockRefusal(TypedDict):
+    """A part refusing chunks while a clock's error is above its bound."""
+
+    #: ``robot:path``.
+    part: str
+    participant: str
+    error_ms: float
+    bound_ms: float
+
+
+class Published(TypedDict):
+    """Samples of one part a participant publishes."""
+
+    published: int
+    coalesced: int
+
+
+class LinkRun(TypedDict):
+    """A model run's counters, from its latest report to the host."""
+
+    starts: int
+    completions: int
+    skipped: dict[str, int]
+    chunks_sent: int
+    #: The inference in flight's age (``None``: none).
+    pending_ms: float | None
+    latency_p50_ms: float | None
+    latency_p99_ms: float | None
+    drifting: bool
+
+
+class Link(TypedDict):
+    """One participant's link, as the host measures it and publishes it."""
+
+    heartbeats: int
+    rtt_ms: float | None
+    jitter_ms: float
+    heartbeat_gap_max_ms: float
+    last_heartbeat_age_ms: float
+    #: Its clock mapping, host minus participant, and the mapping's error
+    #: bound (``None`` until mapped).
+    offset_ms: float | None
+    offset_error_ms: float | None
+    #: What it reports of itself: ``ok``, ``degraded``, ``unhealthy`` or
+    #: ``unknown``.
+    health: str
+    #: A robot's newest chunk seq accepted and applied (0 for none).
+    last_chunk_accepted: int
+    last_chunk_applied: int
+    queue_depth: int
+    #: Chunks refused since it attached, and by reason.
+    rejected: int
+    rejected_by: dict[str, int]
+    clock_refused: list[ClockRefusal]
+    #: Per part it publishes, ``robot:path``.
+    published: dict[str, Published]
+    run: LinkRun | None
+    #: The newest seq it received per part it reads.
+    last_seq_seen: dict[str, int]
+
+
+class Health(TypedDict):
+    """The session's live link health, as the host last published it."""
+
+    epoch: int
+    #: The host's clock when it published.
+    host_ns: int
+    links: dict[str, Link]
+
+
+class Held(TypedDict):
+    """A robot held until re-armed by name."""
+
+    robot: str
+    reason: str
+    detail: str
+    #: Session time.
+    at_ns: int
+    message: str
+
+
+class EdgeClockRefusal(TypedDict):
+    """An edge refusing a participant's chunks for its clock's error."""
+
+    part: str
+    participant: str
+    error_ms: float
+    bound_ms: float
+    message: str
+
+
+class EdgeStats(TypedDict):
+    """The counters of the edge serving one commanded part (:meth:`Part.edge_stats`)."""
+
+    accepted: int
+    rejected: int
+    #: Refusals by reason (only the reasons seen).
+    rejected_by: dict[str, int]
+    clock_refused: EdgeClockRefusal | None
+    clamped: int
+    handovers: int
+    safe_reports: int
+    #: Per mode (``driving``, ``hold``, ``safe``, ...), ``(ticks, entries)``.
+    modes: dict[str, tuple[int, int]]
+    received: int
+    lost: int
+    late_ms: list[int]
+    late_max_ms: float
+    gap_max_ms: float
+
+
 __all__ = [
     "BatchPredictContext",
+    "EdgeStats",
     "EnvLike",
     "EnvTarget",
     "HasAddress",
     "HasEnvContract",
+    "Health",
+    "Held",
+    "HostLink",
     "InfoDict",
     "LocalEnvTarget",
     "Metadata",

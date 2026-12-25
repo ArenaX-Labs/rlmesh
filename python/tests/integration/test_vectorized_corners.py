@@ -42,7 +42,6 @@ class VecEnv:
         self.seen_actions: list[Any] = []
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-        _ = seed, options
         self._t = 0
         return {"eef_pos": np.zeros((NUM_ENVS, 3), np.float32)}, {}
 
@@ -63,8 +62,6 @@ class VecEnv:
 
 
 def _serve_env(env: VecEnv) -> Any:
-    import rlmesh
-
     server = rlmesh.EnvServer(env, ":0/env", tags=_tags())
     server.start()
     return server
@@ -99,29 +96,6 @@ def _policy_cls(calls: dict[str, int], batch_shapes: list[Any]) -> Any:
             return chunk
 
     return Policy
-
-
-def test_vectorized_route_dispatches_predict_batch() -> None:
-    calls = {
-        k: 0
-        for k in ("predict", "predict_batch", "predict_chunk", "predict_chunk_batch")
-    }
-    batch_shapes: list[Any] = []
-    env = VecEnv()
-    server = _serve_env(env)
-    try:
-        _policy_cls(calls, batch_shapes)()._run_local_for_episodes(
-            server.address, episodes=1
-        )
-    finally:
-        server.shutdown()
-
-    assert calls["predict_batch"] == EPISODE_STEPS
-    assert calls["predict_chunk"] == 0
-    assert calls["predict_chunk_batch"] == 0
-    assert all(shape == (NUM_ENVS, 3) for shape in batch_shapes)
-    assert env.seen_actions[0].shape == (NUM_ENVS, 3)
-    np.testing.assert_allclose(env.seen_actions[0], 0.25)
 
 
 def test_run_public_api_drives_vectorized_env_end_to_end() -> None:
@@ -184,7 +158,7 @@ def test_chunk_only_model_collapses_to_batched_corner_at_horizon_1() -> None:
     env = VecEnv()
     server = _serve_env(env)
     try:
-        ChunkOnly()._run_local_for_episodes(server.address, episodes=1)
+        ChunkOnly().run(server.address, episodes=1)
     finally:
         server.shutdown()
 

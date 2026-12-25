@@ -7,14 +7,13 @@ import subprocess
 import sys
 import textwrap
 import threading
-from collections.abc import Callable
 from pathlib import Path
 from typing import final
 
 import gymnasium  # noqa: F401
 import numpy  # noqa: F401
 import pytest
-from live_support import wait_until
+from live_support import ServedProcess
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
 
@@ -139,17 +138,13 @@ class _Relay:
 
 
 @final
-class _Served:
+class _Served(ServedProcess):
     def __init__(self, tmp: Path, kind: str) -> None:
-        from rlmesh import launch
-
         _ = (tmp / "served.py").write_text(SERVED, encoding="utf-8")
         _ = (tmp / "driver.py").write_text(DRIVER, encoding="utf-8")
         self.tmp, self.kind = tmp, kind
         self.marks = tmp / "marks"
         self.marks.touch()
-        identity, _ = launch.launch_identity()
-        name = "env" if kind == "env" else "model"
         self.env = {
             **os.environ,
             "PYTHONPATH": str(tmp),
@@ -158,44 +153,8 @@ class _Served:
             "RLMESH_STATE_DIR": str(tmp / "state"),
         }
         target = ["--env", "served:Env"] if kind == "env" else ["served:Policy"]
-        self.server = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "rlmesh.serve",
-                "--address",
-                "127.0.0.1:0",
-                *target,
-            ],
-            cwd=tmp,
-            env={**self.env, "RLMESH_HOST_IDENTITY": identity},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        self.log: list[str] = []
-        threading.Thread(target=self._read, daemon=True).start()
-        self.wait(lambda: any("RLMesh serving" in line for line in self.log))
-        serving = next(line for line in self.log if "RLMesh serving" in line)
-        at = serving.split(" on ", 1)[1].split("#", 1)[0]
-        self.port = int(at.rsplit(":", 1)[1])
-        self.address = launch.launched_address(identity, at, name)
-
-    def _read(self) -> None:
-        assert self.server.stdout is not None
-        for line in self.server.stdout:
-            self.log.append(line)
-
-    def wait(self, ready: Callable[[], bool], timeout: float = 60) -> None:
-        wait_until(
-            "the server",
-            lambda: ready() or self.server.poll() is not None,
-            lambda: "".join(self.log),
-            timeout=timeout,
-            interval=0.05,
-        )
-        if not ready():
-            pytest.fail("".join(self.log))
+        super().__init__(tmp, *target, env=self.env)
+        assert self.address, self.output()
 
     def marks_text(self) -> str:
         return self.marks.read_text(encoding="utf-8")
@@ -218,18 +177,19 @@ class _Served:
 
     def mid_run(self) -> None:
         call = "step" if self.kind == "env" else "predict"
-        self.wait(lambda: self.marks_text().count(call) >= 2)
+        self.wait_until("the run", lambda: self.marks_text().count(call) >= 2)
+        assert self.process.poll() is None, self.output()
 
     def close(self) -> None:
-        if self.server.poll() is None:
-            self.server.send_signal(signal.SIGTERM)
-            _ = self.server.wait(timeout=20)
+        if self.process.poll() is None:
+            self.process.send_signal(signal.SIGTERM)
+            _ = self.process.wait(timeout=20)
 
 
 def _run_to_completion(served: _Served, seed: int) -> str:
     out, _ = served.driver(seed).communicate(timeout=90)
-    assert out.startswith("DONE"), out + "".join(served.log)
-    assert served.server.poll() is None, "".join(served.log)
+    assert out.startswith("DONE"), out + served.output()
+    assert served.process.poll() is None, served.output()
     return out
 
 
@@ -253,9 +213,10 @@ def test_an_env_whose_link_is_cut_mid_episode_serves_the_next_driver(
     tmp_path: Path,
 ) -> None:
     served = _Served(tmp_path, "env")
-    relay = _Relay(served.port)
+    port = served.address.partition("#")[0].rpartition(":")[2]
+    relay = _Relay(int(port))
     try:
-        relayed = served.address.replace(f":{served.port}#", f":{relay.base}#")
+        relayed = served.address.replace(f":{port}#", f":{relay.base}#")
         first = served.driver(seed=1, address=relayed)
         served.mid_run()
         relay.cut()

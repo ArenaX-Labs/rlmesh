@@ -15,10 +15,10 @@ from ._internals import shape as space_shape
 
 @final
 class MultiBinary(Space[Value]):
-    """Binary vector or tensor space.
+    """An array of zeros and ones.
 
     Args:
-        shape: Number of binary values, tensor shape, or native ``SpaceSpec``.
+        shape: Its length or shape, or a native spec.
     """
 
     __slots__ = ("dims", "size")

@@ -1,7 +1,3 @@
-//! The host task: the IO half. It turns each receive and wake-up into an [`Input`], stamps it
-//! once with the host clock, lets the [`HostState`] decide, and carries the [`Output`]s out in
-//! order.
-
 mod routes;
 
 pub(super) use routes::Routes;
@@ -35,7 +31,6 @@ const HEALTH_PERIOD: Duration = Duration::from_secs(1);
 type Fifo<T> = zenoh::handlers::FifoChannelHandler<T>;
 type Queries = zenoh::query::Queryable<Fifo<Query>>;
 
-/// The IO a decision waits on: the recording callback and the datagram relay's routes.
 pub(super) struct Ports {
     pub(super) session: SessionId,
     pub(super) keep: Option<KeepRecording>,
@@ -57,7 +52,6 @@ impl Io for Ports {
     }
 }
 
-/// How often the host wakes itself.
 pub(super) struct Periods {
     pub(super) tick: Duration,
     pub(super) republish: Duration,
@@ -71,21 +65,16 @@ pub(super) struct HostActor {
     pub(super) clock: Arc<dyn Clock>,
     pub(super) transport: Transport,
     pub(super) keys: SessionKeys,
-    /// Shared with the echo callback.
     pub(super) epoch: Arc<AtomicU64>,
-    /// Shared with the heartbeat and report callbacks and the history store.
     pub(super) seals: Seals,
     pub(super) echoes: Echoes,
     pub(super) publisher: zenoh::pubsub::Publisher<'static>,
-    /// Signed `host/health`.
     pub(super) health_out: zenoh::pubsub::Publisher<'static>,
     pub(super) snapshot_tx: watch::Sender<AuthoritySnapshot>,
     pub(super) health_tx: watch::Sender<Vec<ParticipantHealth>>,
     pub(super) events: broadcast::Sender<AuthorityEvent>,
     pub(super) store: HistoryStore,
-    /// The history subscriptions' thread, when history is on.
     pub(super) history: Option<HistorySync>,
-    /// The queries the decision half has yet to answer or drop.
     pub(super) queries: HashMap<QueryId, Query>,
     pub(super) next_query: u64,
 }

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import hashlib
 import json
 import re
 import subprocess
@@ -35,25 +34,6 @@ GIT_LS_FILES_FAILED = (
 PRERELEASE_LITERAL_RE = re.compile(
     r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+|(?:a|b|rc)\d+)"
 )
-
-
-def _canonical_spec_sha256(spec_path: Path) -> str:
-    r"""SHA-256 of a sealed spec document over its canonical bytes.
-
-    Canonicalization: decode UTF-8 rejecting a BOM, normalize CRLF/CR to LF,
-    ensure exactly one trailing ``\\n``, then sha256. It is
-    whitespace/encoding-only — never semantic Markdown normalization, which
-    could erase a real spec difference. ``.gitattributes``
-    (`docs/editions/*.md text eol=lf`) keeps the on-disk bytes stable across
-    checkouts.
-    """
-    raw = spec_path.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"):
-        raise ValueError(f"{spec_path} has a UTF-8 BOM; edition specs must be BOM-free")
-    text = raw.decode("utf-8")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = text.rstrip("\n") + "\n"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,8 +80,7 @@ def main(argv: list[str] | None = None) -> int:
 def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]:
     errors: list[str] = []
     manifest = _read_toml(manifest_path)
-    crates, default_members = registry_module.load_crates(repo_root)
-    registry = Registry(repo_root, manifest, crates, default_members)
+    registry = Registry(repo_root, manifest, registry_module.load_crates(repo_root))
 
     editions = _required_table(manifest, "editions", errors)
     workspace_version = _workspace_version(repo_root / "Cargo.toml", errors)
@@ -151,13 +130,7 @@ def validate_rlmesh_policy(*, repo_root: Path, manifest_path: Path) -> list[str]
 
 
 def _validate_python_public_modules(registry: Registry) -> list[str]:
-    """Every shipped public (non-``_``) rlmesh module must define ``__all__``.
-
-    Without ``__all__`` a module implicitly exports every non-underscore top-level
-    name, so internal classes leak into IDE autocomplete/auto-import. The ``_``
-    prefix hides private *modules*; ``__all__`` curates what the public ones
-    expose.
-    """
+    """Without `__all__` a module exports every name without an underscore, internals included."""
     errors: list[str] = []
     repo_root = registry.root
     try:
@@ -185,7 +158,6 @@ def _validate_python_public_modules(registry: Registry) -> list[str]:
 
 
 def _validate_published_crates(registry: Registry) -> list[str]:
-    """The release publishes every publishable crate in dependency order."""
     publishable = {crate.name for crate in registry.crates.values() if crate.publish}
     errors: list[str] = []
     for name in sorted(publishable):
@@ -200,7 +172,6 @@ def _validate_published_crates(registry: Registry) -> list[str]:
 
 
 def check_license_files(root: Path, packages: list[PurePosixPath]) -> list[str]:
-    """Each released package carries the repository's licence texts."""
     errors: list[str] = []
     for name in ("LICENSE-APACHE", "LICENSE-MIT"):
         text = (root / name).read_bytes()
@@ -228,7 +199,6 @@ def _task_names(repo_root: Path) -> set[str]:
 
 
 def _validate_components(registry: Registry) -> list[str]:
-    """Each binding, integration, check and suite names real crates, paths and tasks."""
     errors: list[str] = []
     root = registry.root
     tasks = _task_names(root)
@@ -279,7 +249,6 @@ FILE_TASK_DEPENDS_RE = re.compile(r"^#MISE depends=(?P<list>\[.*\])$", re.MULTIL
 def _task_edges(
     tasks: dict[str, Any], file_tasks: dict[str, str]
 ) -> dict[str, set[str]]:
-    """Each mise task's `depends` and the tasks its commands `mise run`."""
     edges: dict[str, set[str]] = {}
     for name, task in tasks.items():
         depends = task.get("depends", [])
@@ -304,7 +273,6 @@ def _task_edges(
 def ci_tasks(
     workflow: str, tasks: dict[str, Any], file_tasks: dict[str, str]
 ) -> set[str]:
-    """Every task the CI workflow runs, directly or through mise dependencies."""
     edges = _task_edges(tasks, file_tasks)
     reached: set[str] = set()
     pending = [match.group("task") for match in MISE_RUN_RE.finditer(workflow)]
@@ -319,7 +287,6 @@ def ci_tasks(
 def check_ci_coverage(
     manifest: dict[str, Any], workflow_name: str, reached: set[str]
 ) -> list[str]:
-    """Every binding's and integration's test runs in CI, or says why not."""
     errors: list[str] = []
     for table in ("bindings", "integrations"):
         for name, raw in manifest.get(table, {}).items():
@@ -368,7 +335,7 @@ def _validate_ci_coverage(registry: Registry) -> list[str]:
 
 
 def _test_code_files(root: Path) -> list[tuple[str, str]] | None:
-    """Every tracked or new, unignored Rust and Python file, with its text."""
+    """Tracked, or new and unignored."""
     listing = _git_output(
         root,
         [
@@ -413,7 +380,7 @@ def _test_code_hits(registry: Registry) -> dict[str, list[hygiene.Hit]] | None:
 
 
 def check_no_io_paths(listed: list[str], paths: list[str]) -> list[str]:
-    """Every `[policy].no_io` entry still names Rust code, so a rename cannot drop the rule."""
+    """A rename would otherwise drop the rule."""
     return [
         f"[policy].no_io names {entry}, which is not a Rust file or a directory "
         "with one; name the code's current path"
@@ -423,7 +390,7 @@ def check_no_io_paths(listed: list[str], paths: list[str]) -> list[str]:
 
 
 def check_layout(hits: list[hygiene.Hit], exceptions: list[str]) -> list[str]:
-    """Layout violations outside the named exceptions, and exceptions that no longer break it."""
+    """Also names the exceptions that no longer break the rule."""
     errors = [str(hit) for hit in hits if hit.path not in exceptions]
     broken = {hit.path for hit in hits}
     errors += [
@@ -438,7 +405,6 @@ def check_layout(hits: list[hygiene.Hit], exceptions: list[str]) -> list[str]:
 def check_ratchets(
     counts: dict[str, int], baseline: dict[str, Any], baseline_name: str
 ) -> list[str]:
-    """Each count must equal its committed baseline: above fails, and below asks to lower it."""
     errors: list[str] = []
     for rule, count in counts.items():
         allowed = baseline.get(rule)
@@ -479,8 +445,7 @@ def _baseline_path(registry: Registry) -> Path | None:
 
 
 def _validate_test_code(registry: Registry) -> list[str]:
-    """The test-code and no-IO rules: hard ones fail on any hit, ratchets on a count off
-    its baseline."""
+    """Hard rules fail on any hit, ratchets on a count off its baseline."""
     policy = registry.manifest.get("policy", {})
     files = _test_code_files(registry.root)
     if files is None:
@@ -522,11 +487,9 @@ def check_fenced_filter(
     fence: dict[str, Any],
     crate_files: dict[str, list[tuple[PurePosixPath, str, str]]],
 ) -> list[str]:
-    """Every test gated on a fenced feature is one its `filter` selects, and every
-    term of the filter selects a test.
+    """Every test gated on a fenced feature is one its `filter` selects, and every term selects one.
 
-    crate_files maps each of the fence's crates to its Rust files: (path in the
-    crate, repo path, text).
+    crate_files maps each crate to its Rust files: (path in the crate, repo path, text).
     """
     expression = fence.get("filter")
     if expression is None:
@@ -593,7 +556,6 @@ def _validate_fenced_filters(registry: Registry) -> list[str]:
 
 
 def _changed_files(root: Path) -> set[str]:
-    """Files changed since HEAD, untracked ones included."""
     changed = _git_output(root, ["diff", "-z", "--name-only", "HEAD"]) or ""
     new = _git_output(root, ["ls-files", "-z", "--others", "--exclude-standard"]) or ""
     return set(changed.split("\0")) | set(new.split("\0"))
@@ -644,12 +606,11 @@ EDITION_ARM_RE = re.compile(r'Edition::E\d{4}_\d{2} => "(?P<name>[0-9]{4}\.[0-9]
 
 
 def _edition_arms(lib_text: str) -> list[str]:
-    """The editions the ``Edition`` enum names arms for, in source order."""
+    """In source order."""
     return sorted(set(EDITION_ARM_RE.findall(lib_text)))
 
 
 def _check_edition_source(lib_text: str, current: str, known: list[str]) -> list[str]:
-    """The build knows exactly the manifest's editions and runs at its current one."""
     errors: list[str] = []
     constants = {
         match.group("name"): match.group("value")
@@ -685,7 +646,6 @@ def _validate_buf_policy(repo_root: Path) -> list[str]:
 
 
 def _known_editions(sealed: dict[str, Any], current: str) -> list[str]:
-    """The editions a build knows: the current one and every sealed one not dropped."""
     kept = {
         name
         for name, entry in sealed.items()
@@ -757,7 +717,7 @@ def _validate_editions(
             errors.append(f"{prefix}: {spec} does not exist")
             continue
         try:
-            actual = _canonical_spec_sha256(spec_path)
+            actual = registry_module.canonical_spec_sha256(spec_path)
         except ValueError as exc:
             errors.append(f"{prefix}: {exc}")
             continue
@@ -775,7 +735,6 @@ def _validate_editions(
 
 
 def _sealed_records(manifest_text: str) -> dict[str, dict[str, Any]]:
-    """Each sealed edition's ``sealed_in`` and ``spec_sha256`` in a registry's text."""
     manifest = tomllib.loads(manifest_text)
     sealed = manifest.get("editions", {}).get("sealed")
     if sealed is None:
@@ -794,7 +753,6 @@ def _sealed_records(manifest_text: str) -> dict[str, dict[str, Any]]:
 def _changed_sealed_records(
     previous_manifest_text: str, sealed: dict[str, Any]
 ) -> list[str]:
-    """Find released seal records deleted, or changed alongside a spec or its checksum."""
     return sorted(
         edition
         for edition, record in _sealed_records(previous_manifest_text).items()
@@ -804,11 +762,7 @@ def _changed_sealed_records(
 
 
 def _check_dropped_editions(sealed: dict[str, Any], current: str) -> list[str]:
-    """``dropped`` on a seal record is the one way a build stops knowing a sealed edition.
-
-    A deliberate major break may drop a sealed edition, but only with its reason;
-    the edition keeps its sealed record (and checked spec hash).
-    """
+    """A build stops knowing a sealed edition only by `dropped`; its record and spec hash stay."""
     errors: list[str] = []
     for edition, entry in sealed.items():
         if not isinstance(entry, dict) or "dropped" not in entry:
@@ -825,13 +779,7 @@ def _check_dropped_editions(sealed: dict[str, Any], current: str) -> list[str]:
 def _validate_sealed_edition_retention(
     repo_root: Path, manifest_path: Path, editions: dict[str, Any]
 ) -> list[str]:
-    """Keep every sealed record the last release tag had, unchanged.
-
-    A build knows every sealed edition that is not dropped, so a sealed edition
-    stays known as long as its record does. Comparing against the tag catches a
-    deleted ``[editions.sealed."…"]`` table and a spec rewritten together with its
-    checksum. Skipped when there is no tag yet (or no git).
-    """
+    """Comparing with the tag catches a deleted record, and a spec rewritten with its checksum."""
     tag = _last_release_tag(repo_root)
     if tag is None:
         return []
@@ -851,7 +799,7 @@ def _validate_sealed_edition_retention(
 
 
 def _registry_at(repo_root: Path, tag: str, tracked: str) -> str | None:
-    """The registry's text at a tag, under whichever name it had there."""
+    """Under whichever name it had there."""
     names = _git_output(
         repo_root, ["log", "--follow", "--format=", "--name-only", "--", tracked]
     )
@@ -860,25 +808,6 @@ def _registry_at(repo_root: Path, tag: str, tracked: str) -> str | None:
         if text is not None:
             return text
     return None
-
-
-def _int_expr(expr: str) -> int | None:
-    """Value of a Rust integer expression made of literals, ``*`` and ``+``."""
-
-    def value(node: ast.expr) -> int | None:
-        if isinstance(node, ast.Constant) and type(node.value) is int:
-            return node.value
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult | ast.Add):
-            left, right = value(node.left), value(node.right)
-            if left is None or right is None:
-                return None
-            return left * right if isinstance(node.op, ast.Mult) else left + right
-        return None
-
-    try:
-        return value(ast.parse(expr.strip(), mode="eval").body)
-    except SyntaxError:
-        return None
 
 
 def _git_output(repo_root: Path, args: list[str]) -> str | None:
@@ -987,28 +916,13 @@ def _workspace_dependencies(path: Path, errors: list[str]) -> dict[str, str]:
     return dependencies
 
 
-def _pep440(version: str) -> str:
-    """PEP 440 spelling of a Rust SemVer version (mirrors bump_version.pep440)."""
-    for tag, short in (("-alpha.", "a"), ("-beta.", "b"), ("-rc.", "rc")):
-        if tag in version:
-            base, suffix = version.split(tag, 1)
-            return f"{base}{short}{suffix}"
-    return version
-
-
 def _validate_doc_versions(
     registry: Registry, workspace_version: str | None
 ) -> list[str]:
-    """Every prerelease version literal in prose must equal the current release.
-
-    ``bump_version.py`` rewrites these on a bump; this guard makes its "fails
-    loudly if any version-bearing spot was missed" promise real — a stale ``rc.N``
-    left in the docs is caught here, not shipped. Stable ``X.Y.Z`` literals are
-    allowed (forward/historical references).
-    """
+    """Stable versions are allowed: prose may name earlier and later ones."""
     if workspace_version is None:
         return []
-    allowed = {workspace_version, _pep440(workspace_version)}
+    allowed = {workspace_version, registry_module.pep440(workspace_version)}
     errors: list[str] = []
     repo_root = registry.root
     for path in registry.prose_files():
@@ -1041,7 +955,6 @@ def _validate_rust_version(repo_root: Path) -> list[str]:
 def _validate_version_files(
     registry: Registry, workspace_version: str | None
 ) -> list[str]:
-    """Every file a binding or integration lists as carrying the version has it."""
     if workspace_version is None:
         return []
     errors: list[str] = []
@@ -1071,11 +984,7 @@ def _check_version_file(
 
 
 def _check_rust_version(mise_rust: Any, rust_version: Any) -> list[str]:
-    """``[workspace.package].rust-version`` must equal the mise rust toolchain.
-
-    Rust has no compatibility promise yet, so the MSRV is not a separate floor:
-    it moves with the toolchain CI builds on. Compared at major.minor.
-    """
+    """Rust has no compatibility promise yet: the MSRV moves with the toolchain CI builds on."""
     toolchain = mise_rust.get("version") if isinstance(mise_rust, dict) else mise_rust
     if not isinstance(toolchain, str) or not re.match(r"^\d+\.\d+", toolchain):
         return [f"mise.toml [tools].rust must pin a numeric version, got {toolchain!r}"]

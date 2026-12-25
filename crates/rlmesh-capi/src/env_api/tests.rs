@@ -1,5 +1,6 @@
 use super::*;
-use crate::codec::RLMeshBytes;
+use crate::border::tests::{lend, out_to};
+use crate::bytes::RLMeshBytes;
 use crate::env_server::*;
 use crate::value::handle::{into_handle, value_ref};
 use rlmesh::spaces::{Discrete, DiscreteOptions};
@@ -27,16 +28,7 @@ unsafe extern "C" fn reset(
     p.resets.fetch_add(1, Ordering::Relaxed);
     *lock(&p.seed) = unsafe { seed.as_ref() }.copied();
     if !options.is_null() {
-        assert!(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                value_ref(options)
-            }
-            .ok()
-            .unwrap()
-            .as_dict()
-            .is_ok()
-        );
+        assert!(value_ref(&lend(options)).ok().unwrap().as_dict().is_ok());
     }
     unsafe {
         *obs = into_handle(Value::Int(0));
@@ -57,14 +49,7 @@ unsafe extern "C" fn step(
 ) -> i32 {
     let p = unsafe { &*ud.cast::<Probe>() };
     p.steps.fetch_add(1, Ordering::Relaxed);
-    let n = unsafe {
-        // SAFETY: the FFI contract supplies live handles and writable output storage.
-        value_ref(action)
-    }
-    .ok()
-    .unwrap()
-    .as_int()
-    .unwrap();
+    let n = value_ref(&lend(action)).ok().unwrap().as_int().unwrap();
     unsafe {
         *obs = into_handle(Value::Int(n));
         *reward = 2.0;
@@ -100,10 +85,10 @@ fn new_env(p: &Probe) -> *mut RLMeshEnv {
     let space = RLMeshSpace(Discrete::new(4, DiscreteOptions::default()).unwrap().into());
     let attrs = RLMeshEnvAttributes {
         struct_size: std::mem::size_of::<RLMeshEnvAttributes>(),
-        observation_space: &space,
-        action_space: &space,
+        observation_space: lend(&space),
+        action_space: lend(&space),
         render_mode: null(),
-        metadata: null(),
+        metadata: lend(null()),
         id: c"C-v1".as_ptr(),
     };
     let vt = RLMeshEnvVtable {
@@ -122,7 +107,7 @@ fn new_env(p: &Probe) -> *mut RLMeshEnv {
                 &vt,
                 std::ptr::from_ref(p).cast_mut().cast(),
                 &attrs,
-                &mut env,
+                out_to(&mut env),
             )
         },
         RLMeshStatus::Ok
@@ -135,13 +120,13 @@ fn facade_server_roundtrips_typed_callbacks_over_session() {
     let env = new_env(&p);
     let mut server = null_mut();
     assert_eq!(
-        unsafe { rlmesh_env_server_new(&env, 1, null(), &mut server) },
+        unsafe { rlmesh_env_server_new(&lend(env), 1, null(), out_to(&mut server)) },
         RLMeshStatus::Ok
     );
-    assert_eq!(rlmesh_env_server_start(server), RLMeshStatus::Ok);
+    assert_eq!(rlmesh_env_server_start(lend(server)), RLMeshStatus::Ok);
     let mut addr = RLMeshBytes::from_vec(vec![]);
     assert_eq!(
-        rlmesh_env_server_address(server, &mut addr),
+        rlmesh_env_server_address(lend(server), out_to(&mut addr)),
         RLMeshStatus::Ok
     );
     let address = String::from_utf8(unsafe { addr.into_vec() }).unwrap();
@@ -157,7 +142,7 @@ fn facade_server_roundtrips_typed_callbacks_over_session() {
     let (obs, reward, done, _, _) = client.step(Value::Int(2)).unwrap();
     assert_eq!((obs, reward, done), (Value::Int(2), 2.0, true));
     client.close().unwrap();
-    assert_eq!(rlmesh_env_server_shutdown(server), RLMeshStatus::Ok);
+    assert_eq!(rlmesh_env_server_shutdown(lend(server)), RLMeshStatus::Ok);
     unsafe {
         rlmesh_env_server_free(server);
         rlmesh_env_free(env);
@@ -189,17 +174,17 @@ fn server_free_drains_a_callback_past_its_facade_close_deadline() {
         struct_size: std::mem::size_of::<RLMeshEnvServerOptions>(),
         address: null(),
         options: &serve,
-        tags: null(),
+        tags: lend(null()),
         ext: null(),
         close_env_on_shutdown: true,
         _reserved: [0; 7],
     };
     let mut server = null_mut();
     assert_eq!(
-        unsafe { rlmesh_env_server_new(&env, 1, &opts, &mut server) },
+        unsafe { rlmesh_env_server_new(&lend(env), 1, &opts, out_to(&mut server)) },
         RLMeshStatus::Ok
     );
-    assert_ne!(rlmesh_env_server_shutdown(server), RLMeshStatus::Ok);
+    assert_ne!(rlmesh_env_server_shutdown(lend(server)), RLMeshStatus::Ok);
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     let pointer = server as usize;
     let (done, joined) = std::sync::mpsc::channel();

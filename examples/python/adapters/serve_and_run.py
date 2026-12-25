@@ -1,17 +1,6 @@
-"""Adapters quickstart: tag an env, then run a model against it.
+"""Tag an env's spaces, serve it, and run a model that declares a format of its own.
 
-One process, end to end:
-
-1. an environment tags its observation/action spaces with semantic roles,
-2. it is served with those tags published in its contract,
-3. a model declares its own input/output format once, and
-4. ``Model(spec=...).run(env)`` resolves the adapter from the env's contract and
-   runs -- the prediction function works purely in the model's format, with no
-   per-environment glue.
-
-Run it (no GPU, no simulator):
-
-    uv run serve_and_run.py
+uv run serve_and_run.py
 """
 
 from __future__ import annotations

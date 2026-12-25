@@ -1,10 +1,4 @@
-"""Write an ``rlmesh.result.v1`` document to a bundle (folder or zip).
-
-A bundle is ``result.json`` (the ``rlmesh.result.v1`` document) plus a ``media/``
-tree of the referenced assets. A folder is the working form (inspect/iterate
-locally); a zip is the shipping form (the single file a human uploads). Neither
-computes a manifest or per-file hashes; asset paths remain bundle-relative.
-"""
+"""Write a bundle: ``result.json`` and its ``media/``, as a folder or a zip."""
 
 from __future__ import annotations
 
@@ -38,11 +32,7 @@ def write_bundle(
     assets: list[tuple[str, str]],
     archive: bool | str | None = None,
 ) -> Path:
-    """Serialize ``document`` and its ``assets`` to ``path``; return the path.
-
-    ``assets`` are ``(source, bundle-relative destination)`` pairs; a missing source
-    is skipped (the media manifest row still points at where it should have been).
-    """
+    """``assets`` are ``(source, path in the bundle)``; one that is missing is skipped."""
     payload = json.dumps(document, indent=2)
 
     if _use_zip(archive, path):

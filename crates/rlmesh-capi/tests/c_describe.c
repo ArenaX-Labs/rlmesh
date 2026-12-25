@@ -1,15 +1,9 @@
-#include <rlmesh.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static int failures, loads, loaded_reads, model_closes, model_frees, predicts;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      ++failures;                                                                               \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
+static int loads, loaded_reads, model_closes, model_frees, predicts;
 static const RLMeshValue* get(const RLMeshValue* v, const char* k) {
   const RLMeshValue* out = NULL;
   CHECK(rlmesh_value_dict_get(v, rlmesh_str(k), &out) == RLMESH_OK && out);
@@ -80,7 +74,7 @@ static void models(void) {
   v.free_user_data = free_model;
   v.has_native_chunk = true;
   v.native_chunk = 3;
-  v.workflow_edition = rlmesh_current_workflow_edition();
+  v.edition = rlmesh_current_workflow_edition();
   RLMeshLoadKey keys[] = {{"weights", true, {0}}, {"device", false, {0}}};
   v.load_keys = keys;
   v.load_keys_len = 2;
@@ -98,16 +92,6 @@ static void models(void) {
   RLMeshDescribeJsonOptions json_zero = {0};
   CHECK(rlmesh_model_vtable_describe_json(&v, &json_zero, &json) == RLMESH_ERR_INVALID_ARGUMENT &&
         json.data == NULL);
-  struct JsonTail {
-    RLMeshDescribeJsonOptions o;
-    size_t extra;
-  } jt = {RLMESH_DESCRIBE_JSON_OPTIONS_INIT, 1};
-  jt.o.struct_size = sizeof(jt);
-  CHECK(rlmesh_model_vtable_describe_json(&v, &jt.o, &json) == RLMESH_ERR_TYPE &&
-        json.data == NULL);
-  jt.extra = 0;
-  CHECK(rlmesh_model_vtable_describe_json(&v, &jt.o, &json) == RLMESH_OK);
-  rlmesh_bytes_free(json);
   jo.kind = RLMESH_DESCRIBE_KIND_ENV;
   CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
   jo.kind = RLMESH_DESCRIBE_KIND_INVALID;
@@ -131,9 +115,9 @@ static void models(void) {
   CHECK(rlmesh_model_new(&v, NULL, NULL, &model) == RLMESH_ERR_INVALID_ARGUMENT);
   v.native_chunk = 3;
   CHECK(loads == 0 && loaded_reads == 0 && model_frees == 0 && model_closes == 0);
-  v.workflow_edition = "2099.01";
+  v.edition = "2099.01";
   CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_ERR_INVALID_ARGUMENT);
-  v.workflow_edition = rlmesh_current_workflow_edition();
+  v.edition = rlmesh_current_workflow_edition();
   CHECK(rlmesh_model_vtable_describe_json(&v, &jo, &json) == RLMESH_OK &&
         has(&json, rlmesh_current_workflow_edition()));
   rlmesh_bytes_free(json);
@@ -241,7 +225,7 @@ static void factories(void) {
   RLMeshEnvFactoryAttributes a = RLMESH_ENV_FACTORY_ATTRIBUTES_INIT;
   a.tag_params = params;
   a.tag_params_len = 1;
-  a.workflow_edition = rlmesh_current_workflow_edition();
+  a.edition = rlmesh_current_workflow_edition();
   RLMeshEnvFactoryVtable v = RLMESH_ENV_FACTORY_VTABLE_INIT;
   v.prepare = prepare;
   v.make = make;

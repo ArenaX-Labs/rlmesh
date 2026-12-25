@@ -1,5 +1,4 @@
-//! Space values as [`Value`]s: the wire `SpaceValue` a space samples and
-//! checks, read and written against its spec.
+#![allow(missing_docs)]
 
 use std::borrow::Cow;
 
@@ -13,7 +12,7 @@ use super::place::{Edge, Place};
 use super::{Metadata, Value};
 use crate::{Error, Result, Tensor};
 
-pub(crate) fn value_from_space(spec: &WireSpec, value: SpaceValue) -> Result<Value> {
+pub fn value_from_space(spec: &WireSpec, value: SpaceValue) -> Result<Value> {
     if let rlmesh_spaces::Conformance::Structural(err) = rlmesh_spaces::conform(spec, &value) {
         return Err(Error::Protocol(err.to_string()));
     }
@@ -98,27 +97,45 @@ fn resolved(dtype: CoreDType, default: CoreDType) -> CoreDType {
 }
 
 pub(crate) fn space_contains(spec: &WireSpec, value: &Value) -> bool {
-    shapes_match(value, spec)
-        && value_to_space(spec, value)
-            .is_ok_and(|encoded| rlmesh_spaces::contains(spec, &encoded).is_ok())
+    membership(spec, value).is_ok()
 }
 
-fn shapes_match(value: &Value, spec: &WireSpec) -> bool {
+pub(crate) fn membership(spec: &WireSpec, value: &Value) -> Result<()> {
+    exact(spec, value, &Place::root(None))?;
+    let encoded = value_to_space(spec, value)?;
+    rlmesh_spaces::contains(spec, &encoded).map_err(|err| Error::invalid_argument(err.to_string()))
+}
+
+/// What encoding a value would forgive: a key more, a dimension of 1 more or less.
+fn exact(spec: &WireSpec, value: &Value, place: &Place<'_>) -> Result<()> {
     match (spec.spec.as_ref(), value) {
         (Some(WireKind::Box(_)), value) => {
-            input_shape(value).is_some_and(|shape| shape == spec.shape)
+            let shape = input_shape(value).ok_or_else(|| place.ragged(&spec.shape))?;
+            if shape != spec.shape {
+                return Err(place.misshapen(&shape, &spec.shape));
+            }
         }
-        (Some(WireKind::Dict(dict)), Value::Dict(map)) => dict
-            .keys
-            .iter()
-            .zip(&dict.spaces)
-            .all(|(key, child)| map.get(key).is_none_or(|item| shapes_match(item, child))),
-        (Some(WireKind::Tuple(tuple)), Value::Tuple(items) | Value::List(items)) => items
-            .iter()
-            .zip(&tuple.spaces)
-            .all(|(item, child)| shapes_match(item, child)),
-        _ => true,
+        (Some(WireKind::Dict(dict)), Value::Dict(map)) => {
+            if let Some(key) = map
+                .keys()
+                .find(|key| dict.keys.iter().all(|known| known != key))
+            {
+                return Err(place.unexpected(key));
+            }
+            for (key, child) in dict.keys.iter().zip(&dict.spaces) {
+                if let Some(item) = map.get(key) {
+                    exact(child, item, &place.key(key))?;
+                }
+            }
+        }
+        (Some(WireKind::Tuple(tuple)), Value::Tuple(items) | Value::List(items)) => {
+            for (index, (item, child)) in items.iter().zip(&tuple.spaces).enumerate() {
+                exact(child, item, &place.item(index))?;
+            }
+        }
+        _ => {}
     }
+    Ok(())
 }
 
 fn input_shape(value: &Value) -> Option<Vec<i64>> {
@@ -142,8 +159,18 @@ fn input_shape(value: &Value) -> Option<Vec<i64>> {
     }
 }
 
-pub(crate) fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
+pub fn value_to_space(spec: &WireSpec, value: &Value) -> Result<SpaceValue> {
     value_at_edge(spec, value, None)
+}
+
+/// An action that a user passed to a step: an error says that it is the action's.
+pub(crate) fn action_to_space(spec: &WireSpec, action: &Value) -> Result<SpaceValue> {
+    let misfit = |why: &str| format!("the action does not fit {spec}: {why}");
+    value_to_space(spec, action).map_err(|err| match err {
+        Error::InvalidArgument(why) => Error::invalid_argument(misfit(&why.message)),
+        Error::Type(why) => Error::Type(misfit(&why)),
+        other => other,
+    })
 }
 
 pub(crate) fn value_at_edge(
@@ -301,8 +328,8 @@ fn integers(
     Ok(numbers)
 }
 
-/// A Box value as a tensor of the space's shape. A contiguous tensor that holds the space's
-/// elements in their order shares its storage, so a frame is not copied on its way to the wire.
+/// A contiguous tensor that holds the space's elements in their order shares its storage: a frame
+/// is not copied on its way to the wire.
 fn box_tensor(
     value: &Value,
     spec: &WireSpec,

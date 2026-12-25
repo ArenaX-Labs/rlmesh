@@ -13,7 +13,8 @@ use super::{
     Shared, State, bind, lock,
 };
 use crate::adapters::{EnvTags, SpecMetadata};
-use crate::env::envelope::{DescribingHost, env_envelope};
+use crate::describe::Host;
+use crate::env::envelope::env_envelope;
 use crate::env::single_lane::SingleLaneEnv;
 use crate::env::sync_wire::{env_contract_of, vector_contract_of};
 use crate::env::{Env, VectorEnv};
@@ -81,14 +82,12 @@ impl EnvServer {
         };
         let envelope = env_envelope(
             &self.shared.contract,
-            None,
-            None,
-            &DescribingHost {
+            &Host {
                 component,
                 language,
                 extra,
             },
-            Some(&resources.workflow_edition),
+            &resources.workflow_edition,
             matches!(resources.served, Served::Vector(_)),
         )?;
         let envelope =
@@ -115,10 +114,7 @@ impl EnvServer {
         env: crate::run::LoopbackEnv,
         declared: Option<String>,
     ) -> Result<EnvServer> {
-        let address = format!(
-            "{}/env",
-            crate::lockstep::local_run_session().map_err(|err| Error::Internal(err.to_string()))?
-        );
+        let address = format!("{}/env", crate::lockstep::local_run_session());
         let options = EnvServerOptions {
             address: Some(address.clone()),
             close_env_on_shutdown: false,
@@ -154,6 +150,7 @@ impl EnvServer {
         announce: bool,
         declared: Option<&str>,
     ) -> Result<EnvServer> {
+        crate::settings::validation_policy()?;
         let mut served = match served {
             Served::Lanes(lanes) if lanes.is_empty() => {
                 return Err(Error::invalid_argument(
@@ -254,10 +251,8 @@ impl EnvServer {
             None if options.ext.as_ref().is_some_and(|ext| ext.publish_describe) => {
                 Some(env_envelope(
                     &contract,
-                    None,
-                    None,
-                    &DescribingHost::rust(),
-                    Some(&edition),
+                    &Host::rust(),
+                    &edition,
                     matches!(served, Served::Vector(_)),
                 )?)
             }

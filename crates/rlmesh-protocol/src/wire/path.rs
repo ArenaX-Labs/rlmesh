@@ -1,12 +1,7 @@
-//! Part paths: the only address of a part.
-//!
-//! A robot's path is 1-6 `/`-separated segments of `[a-z][a-z0-9_]*`, each 1-32 characters, at
-//! most 96 bytes in all (a served env's may be deeper: [`PartLimits::ENV`]), with no leading `/`, so every path is a run of valid Zenoh key chunks and every
-//! segment an identifier in Python, Rust and C#. Segments starting with `_` are reserved (the
-//! edge's `{path}/_applied` stream, [`APPLIED`], and the host's `_session/...` streams) and are
-//! never declared.
+//! 1-6 segments of `[a-z][a-z0-9_]*` joined by `/`, so every path is a run of valid Zenoh key
+//! chunks and every segment an identifier in Python, Rust and C#. Segments starting with `_` are
+//! reserved and never declared.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use core::fmt;
@@ -15,16 +10,11 @@ use core::str::FromStr;
 use crate::wire::ids::IdError;
 use crate::wire::part::PartLimits;
 
-/// The most segments a path has.
 pub const MAX_DEPTH: usize = 6;
-/// The longest segment.
 pub const MAX_SEGMENT_LEN: usize = 32;
-/// The longest path, in bytes.
 pub const MAX_PATH_LEN: usize = 96;
-/// The segment the edge's applied stream adds to a commandable part's path.
 pub const APPLIED: &str = "_applied";
 
-/// Whether `segment` is `[a-z][a-z0-9_]*` of 1 to `max` characters.
 pub fn is_identifier(segment: &str, max: usize) -> bool {
     let bytes = segment.as_bytes();
     !bytes.is_empty()
@@ -35,17 +25,14 @@ pub fn is_identifier(segment: &str, max: usize) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
 }
 
-/// A validated part path.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PartPath(String);
 
 impl PartPath {
-    /// Validates the length, depth and segments of a robot's `path`.
     pub fn new(path: impl Into<String>) -> Result<Self, IdError> {
         Self::within(path, &PartLimits::ROBOT)
     }
 
-    /// Validates the segments of `path`, and its length and depth against `limits`.
     pub fn within(path: impl Into<String>, limits: &PartLimits) -> Result<Self, IdError> {
         let path = path.into();
         let refuse = |reason: &str| Err(IdError::new("path", &path, reason));
@@ -68,12 +55,10 @@ impl PartPath {
         Ok(Self(path))
     }
 
-    /// The path as a string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The path of this part's derived applied stream.
     pub fn applied(&self) -> String {
         format!("{}/{APPLIED}", self.0)
     }

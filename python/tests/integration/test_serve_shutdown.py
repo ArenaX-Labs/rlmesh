@@ -5,16 +5,14 @@ import signal
 import subprocess
 import sys
 import textwrap
-import threading
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import final
 
 import gymnasium  # noqa: F401
 import numpy  # noqa: F401
 import pytest
-from live_support import wait_until
+from live_support import ServedProcess, wait_until
 
 pytestmark = pytest.mark.skipif(
     not hasattr(signal, "SIGTERM") or sys.platform == "win32", reason="POSIX signals"
@@ -124,23 +122,13 @@ DRIVER = textwrap.dedent(
 )
 
 
-def served_at(lines: list[str]) -> str:
-    """The ``host:port`` a serving line names."""
-    line = next(line for line in lines if "RLMesh serving" in line)
-    return line.split(" on ", 1)[1].split("#", 1)[0]
-
-
 @final
-class Served:
+class Served(ServedProcess):
     def __init__(self, tmp: Path, kind: str, slow: float) -> None:
-        from rlmesh import launch
-
         _ = (tmp / "served.py").write_text(SERVED, encoding="utf-8")
         _ = (tmp / "driver.py").write_text(DRIVER, encoding="utf-8")
         self.marks = tmp / "marks"
         self.marks.touch()
-        identity, _ = launch.launch_identity()
-        name = "env" if kind == "env" else "model"
         env = {
             **os.environ,
             "PYTHONPATH": str(tmp),
@@ -149,27 +137,10 @@ class Served:
             "RLMESH_STATE_DIR": str(tmp / "state"),
         }
         target = ["--env", "served:Env"] if kind == "env" else ["served:Policy"]
-        self.server = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "rlmesh.serve",
-                "--address",
-                "127.0.0.1:0",
-                *target,
-            ],
-            cwd=tmp,
-            env={**env, "RLMESH_HOST_IDENTITY": identity},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        self.server_out: list[str] = []
-        threading.Thread(target=self._read, daemon=True).start()
-        self._wait(lambda: any("RLMesh serving" in line for line in self.server_out))
-        address = launch.launched_address(identity, served_at(self.server_out), name)
+        super().__init__(tmp, *target, env=env)
+        assert self.address, self.output()
         self.driver = subprocess.Popen(
-            [sys.executable, str(tmp / "driver.py"), kind, address],
+            [sys.executable, str(tmp / "driver.py"), kind, self.address],
             cwd=tmp,
             env=env,
             stdout=subprocess.PIPE,
@@ -177,58 +148,45 @@ class Served:
             text=True,
         )
         call = "step" if kind == "env" else "predict"
-        self._wait(lambda: call in self.marks.read_text(encoding="utf-8"))
-
-    def _read(self) -> None:
-        assert self.server.stdout is not None
-        for line in self.server.stdout:
-            self.server_out.append(line)
-
-    def _wait(self, ready: Callable[[], bool], timeout: float = 60) -> None:
         try:
-            wait_until(
-                "the server",
-                lambda: ready() or self.server.poll() is not None,
-                lambda: "".join(self.server_out),
-                timeout=timeout,
-                interval=0.05,
+            self.wait_until(
+                "the call", lambda: call in self.marks.read_text(encoding="utf-8")
             )
-        except AssertionError:
+            assert self.process.poll() is None, self.output()
+        except BaseException:
             self.close()
             raise
-        if not ready():
-            self.close()
-            pytest.fail("".join(self.server_out))
 
     def _pending(self, signum: int) -> bool:
         try:
-            status = Path(f"/proc/{self.server.pid}/status").read_text(encoding="ascii")
+            status = Path(f"/proc/{self.process.pid}/status").read_text(
+                encoding="ascii"
+            )
         except OSError:
             return False
         masks = (line.split()[1] for line in status.splitlines() if "Pnd:" in line)
         return any(int(mask, 16) >> (signum - 1) & 1 for mask in masks)
 
     def stop(self, signum: int, times: int = 1) -> int:
-        """Send ``signum`` ``times`` times, each once the last was delivered."""
         for sent in range(times):
             if sent:
                 # A signal counts once the server's handler has run, which nothing outside shows.
                 time.sleep(0.3)
-            self.server.send_signal(signum)
+            self.process.send_signal(signum)
             if sys.platform.startswith("linux"):
                 wait_until("the signal delivered", lambda: not self._pending(signum))
         # Shorter than the server's 15 s finalize join and the 60 s call.
-        return self.server.wait(timeout=10)
+        return self.process.wait(timeout=10)
 
     def driver_error(self) -> str:
         out, _ = self.driver.communicate(timeout=30)
         return out
 
     def close(self) -> None:
-        for proc in (self.server, self.driver):
-            if proc.poll() is None:
-                proc.kill()
-                _ = proc.wait()
+        self.kill()
+        if self.driver.poll() is None:
+            self.driver.kill()
+            _ = self.driver.wait()
 
 
 @pytest.mark.parametrize("kind", ["env", "model"])
@@ -238,7 +196,7 @@ def test_sigterm_drains_the_call_in_progress_then_exits_zero(
     served = Served(tmp_path, kind, slow=1.5)
     try:
         code = served.stop(signal.SIGTERM)
-        assert code == 0, served.server_out
+        assert code == 0, served.output()
         if kind == "env":
             assert served.marks.read_text(encoding="utf-8").endswith("closed\n")
         error = served.driver_error()

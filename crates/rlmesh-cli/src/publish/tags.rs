@@ -1,6 +1,3 @@
-//! The tags a publish writes, and what each holds before it: what moves, what
-//! is left alone, and what is refused.
-
 use std::io::Write;
 
 use anyhow::{Result, bail};
@@ -25,8 +22,6 @@ pub(super) fn check_tag(tag: &str) -> Result<()> {
     Ok(())
 }
 
-/// The full target references: TARGET, each `--tag` in its repository, then the
-/// channel, without repeats.
 pub(crate) fn target_tags(args: &PublishArgs) -> Result<(Reference, Vec<String>)> {
     let target = Reference::parse(&args.target)?;
     if target.digest.is_some() || target.tag.is_none() {
@@ -51,8 +46,6 @@ pub(crate) fn target_tags(args: &PublishArgs) -> Result<(Reference, Vec<String>)
     Ok((target, tags))
 }
 
-/// The `imagetools create` arguments: every tag, the index annotation, and the
-/// sources pinned by digest, in command-line order.
 pub(crate) fn create_args(
     tags: &[String],
     annotation: Option<&str>,
@@ -75,56 +68,34 @@ pub(crate) fn create_args(
     args
 }
 
-/// What a tag holds before the publish.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Existing {
-    /// The registry says there is no such manifest.
     Absent,
-    /// It could not be read (auth, transport, a registry error, output that does
-    /// not parse), so nothing is known about it; the reason.
     Unreadable(String),
-    /// A manifest at `digest`, as stored (`raw`).
     Found { digest: String, raw: Value },
 }
 
-/// Where a tag points before the publish, against the index being published.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TagState {
-    /// Nothing there yet.
     New,
-    /// Not readable; the reason.
     Unreadable(String),
-    /// Already this index, at this digest: left as is.
     Unchanged(String),
-    /// Another manifest, at this digest.
     Moves(String),
 }
 
-/// Whether an existing manifest is the index about to be published.
-pub(crate) fn same_index(existing: &Value, index: &Value) -> bool {
-    existing == index
-}
-
-/// Each tag's state against `index`, the index `imagetools create --dry-run`
-/// assembles.
 pub(crate) fn tag_states(existing: &[Existing], index: &Value) -> Vec<TagState> {
     existing
         .iter()
         .map(|existing| match existing {
             Existing::Absent => TagState::New,
             Existing::Unreadable(reason) => TagState::Unreadable(reason.clone()),
-            Existing::Found { digest, raw } if same_index(raw, index) => {
-                TagState::Unchanged(digest.clone())
-            }
+            Existing::Found { digest, raw } if raw == index => TagState::Unchanged(digest.clone()),
             Existing::Found { digest, .. } => TagState::Moves(digest.clone()),
         })
         .collect()
 }
 
-/// Print each tag's state and return the refusals: TARGET and `--tag` tags name
-/// a version and do not move, or get pushed over a state that could not be
-/// read, without `--force`; the channel tag (its full reference, unless it is
-/// also a version tag) moves, which is its purpose, and says from where.
+/// Version tags do not move without `--force`; the channel tag does, which is its purpose.
 pub(super) fn report_tags(
     stdout: &mut impl Write,
     style: Style,

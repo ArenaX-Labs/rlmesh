@@ -4,17 +4,19 @@ use rlmesh::binding::model::ModelObservation;
 use rlmesh_spaces::SpaceValue;
 
 use super::PyPredict;
+use super::parts::{by_parts, chunk_len};
 use crate::spaces::{ValueBackend, value_at_edge, values_at_edge};
 
 impl PyPredict {
     fn label(&self) -> String {
-        match &self.name {
+        match &self.authored.error_name {
             Some(name) => format!("model {name:?}"),
             None => "the model".to_owned(),
         }
     }
 
     fn misfit(&self, what: &str, space: &rlmesh_spaces::SpaceSpec, err: &PyErr) -> RLMeshError {
+        self.last_error.keep_ending(err);
         let detail = crate::types::py_err_text(err);
         let detail = detail
             .strip_prefix("invalid box value: ")
@@ -65,7 +67,7 @@ impl PyPredict {
             return Err(self.internal(PyErr::from_value(action.clone())));
         }
         let edge = Some(&self.edge);
-        let action =
+        let (action, _) =
             value_at_edge(py, action, space, ValueBackend::Native, edge).map_err(|err| {
                 from_predict
                     .then(|| self.chunk_misfit(action, space))
@@ -78,15 +80,14 @@ impl PyPredict {
     pub(super) fn told<T>(&self, py: Python<'_>, encoded: T) -> rlmesh::Result<T> {
         for note in self.edge.take_notes() {
             let text = format!("{}: {note}", self.label());
-            py.detach(|| {
+            crate::gate::detach(py, || {
                 rlmesh::binding::emit_warning(rlmesh::WarningCategory::UserWarning, text)
             })?;
         }
         Ok(encoded)
     }
 
-    /// One lane's native chunk as its executed frames: checked against a declared
-    /// `native_chunk`, warned once per episode when short, cut to `horizon`.
+    /// Warned once per episode when shorter than `horizon`.
     pub(super) fn chunk_frames(
         &self,
         py: Python<'_>,
@@ -95,25 +96,27 @@ impl PyPredict {
         horizon: usize,
         warn_key: &str,
     ) -> rlmesh::Result<Vec<SpaceValue>> {
-        let frames_len = leading_axis_len(chunk).unwrap_or(horizon);
-        let frames = values_at_edge(
-            py,
-            chunk,
-            action_space,
-            frames_len,
-            ValueBackend::Native,
-            Some(&self.edge),
-        )
-        .map_err(|err| self.misfit("an action chunk", action_space, &err))?;
+        let frames = by_parts(chunk, action_space)
+            .and_then(|chunk| {
+                values_at_edge(
+                    py,
+                    &chunk,
+                    action_space,
+                    chunk_len(&chunk, action_space)?.unwrap_or(horizon),
+                    ValueBackend::Native,
+                    Some(&self.edge),
+                )
+            })
+            .map_err(|err| self.misfit("an action chunk", action_space, &err))?;
         let frames = self.told(py, frames)?;
-        if let Some(native) = self.native_chunk
+        if let Some(native) = self.authored.native_chunk
             && frames.len() != native as usize
         {
             return Err(RLMeshError::invalid_argument(
                 rlmesh::binding::model::chunk_length_text(native, frames.len(), horizon),
             ));
         }
-        if self.native_chunk.is_none() && frames.len() < horizon {
+        if self.authored.native_chunk.is_none() && frames.len() < horizon {
             let first = self
                 .short_warned
                 .lock()
@@ -121,7 +124,7 @@ impl PyPredict {
                 .insert(warn_key.to_string());
             if first {
                 let message = rlmesh::binding::model::short_chunk_text(frames.len(), horizon);
-                py.detach(|| {
+                crate::gate::detach(py, || {
                     rlmesh::binding::emit_warning(rlmesh::WarningCategory::RuntimeWarning, message)
                 })?;
             }
@@ -133,25 +136,6 @@ impl PyPredict {
         }
         Ok(frames.into_iter().take(horizon).collect())
     }
-}
-
-fn leading_axis_len(value: &Bound<'_, PyAny>) -> Option<usize> {
-    if let Ok(shape) = value.getattr("shape")
-        && let Ok(first) = shape.get_item(0)
-        && let Ok(len) = first.extract::<usize>()
-    {
-        return Some(len);
-    }
-    if let Ok(dict) = value.cast::<pyo3::types::PyDict>() {
-        let (_, first) = dict.iter().next()?;
-        return leading_axis_len(&first);
-    }
-    if value.is_instance_of::<pyo3::types::PyList>()
-        || value.is_instance_of::<pyo3::types::PyTuple>()
-    {
-        return value.len().ok();
-    }
-    None
 }
 
 pub(super) fn short_chunk_key(observation: &ModelObservation, lane: usize) -> String {

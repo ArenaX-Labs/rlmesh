@@ -1,6 +1,3 @@
-//! Route setup: resolving, resetting and releasing a route's adapter, behind
-//! the resolve-time horizon doors.
-
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -10,10 +7,10 @@ use super::route::{
     HeldCells, HeldTotals, RouteEntry, Routes, SpecLessHorizons, check_history_budget,
     lane_window_bytes,
 };
-use crate::binding::spaces::EnvContract;
 use crate::model::handler::{HistoryNeeds, ModelRouteSetup, ResolveOptions, RouteNeeds};
 use crate::model::predict_fn::{PredictFn, RouteResolver};
 use crate::{Error, Result};
+use rlmesh_spaces::EnvContract;
 
 fn check_horizon_doors(
     execution_horizon: u32,
@@ -39,7 +36,7 @@ pub(super) struct AdaptedRouteSetup {
     pub(super) predict: Arc<dyn PredictFn>,
     pub(super) spec_less_horizons: SpecLessHorizons,
     pub(super) held: Arc<HeldCells>,
-    pub(super) history_limit: u64,
+    pub(super) history_limit: Result<u64>,
 }
 
 #[async_trait]
@@ -50,6 +47,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
         env_contract: &EnvContract,
         options: ResolveOptions,
     ) -> Result<RouteNeeds> {
+        let history_limit = self.history_limit.clone()?;
         let execution_horizon = options.execution_horizon;
         let native_chunk = self.predict.native_chunk();
         let mut needs = RouteNeeds {
@@ -90,6 +88,20 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             }
         }
         needs.advisories = advisories;
+        needs.reads = config.adapter.sources().map(|sources| {
+            sources
+                .into_iter()
+                .map(|path| {
+                    path.0
+                        .into_iter()
+                        .map(|seg| match seg {
+                            rlmesh_adapters::v1::PathSeg::Key(key) => key,
+                            rlmesh_adapters::v1::PathSeg::Index(i) => i.to_string(),
+                        })
+                        .collect()
+                })
+                .collect()
+        });
         config.execution_horizon = execution_horizon.max(1);
         if config.execution_horizon > 1 && !self.predict.has_chunk() {
             tracing::warn!(
@@ -105,7 +117,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             check_history_budget(
                 env_contract.num_envs.max(1),
                 &config.adapter.history_windows(),
-                self.history_limit,
+                history_limit,
             )?;
             if options.delivers_history {
                 config.delivers_history = true;
@@ -133,7 +145,7 @@ impl ModelRouteSetup for AdaptedRouteSetup {
             total: Arc::clone(&self.held),
             published: HeldTotals::default(),
             lane_bytes,
-            history_limit: self.history_limit,
+            history_limit,
         }));
         self.routes
             .lock()

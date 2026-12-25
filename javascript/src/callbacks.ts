@@ -1,7 +1,6 @@
 /** What your functions may return: a value, or a promise of one. */
 export type MaybePromise<T> = T | Promise<T>;
 
-/** What a function of the program gives back to the addon: its result, or what it threw. */
 export type CallbackResult<R> = { value: R } | { error: { name: string; message: string } };
 
 /** Wraps `f` for the addon, which cannot catch what JavaScript throws. `onError` gets the error itself. */

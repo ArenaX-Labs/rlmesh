@@ -1,7 +1,4 @@
-//! What an edge runtime needs from its participant: the authority view, the
-//! edge report, the local e-stop latch and the ordered stop queue.
-
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,40 +12,30 @@ use tracing::warn;
 
 use crate::edge::{EdgeCore, Rejection};
 use crate::error::SessionError;
-#[cfg(doc)]
-use crate::participant::ParticipantConfig;
 use crate::participant::{Participant, Shared, lock};
 
-/// What an edge reports in its participant's heartbeats.
 #[derive(Debug, Default)]
 pub struct EdgeReport {
     last_accepted: AtomicU64,
     last_applied: AtomicU64,
     queue_depth: AtomicU32,
-    /// Chunks refused, by reason in [`Rejection::ALL`] order, over every
-    /// edge of the robot.
+    /// In `Rejection::ALL` order.
     rejected: [AtomicU64; Rejection::ALL.len()],
-    /// One per edge whose newest clock judgement refused a chunk.
     clock_refused: Mutex<Vec<ClockRefusal>>,
-    /// Chunks accepted, over every edge of the robot.
     accepted: AtomicU64,
-    /// How each commanded part's chunks arrived, over every edge.
     timing: Mutex<Vec<ChunkTiming>>,
 }
 
 impl EdgeReport {
-    /// A chunk accepted, with `seq`: the newest.
     pub fn set_accepted(&self, seq: u64) {
         self.last_accepted.store(seq, Ordering::Relaxed);
         self.accepted.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Chunks accepted so far.
     pub fn accepted(&self) -> u64 {
         self.accepted.load(Ordering::Relaxed)
     }
 
-    /// Records how `edge`'s members' chunks arrived.
     pub fn set_timing(&self, edge: &EdgeCore) {
         let mut timing = lock(&self.timing);
         for member in edge.timing() {
@@ -59,28 +46,23 @@ impl EdgeReport {
         }
     }
 
-    /// How each commanded part's chunks arrived so far.
     pub fn timing(&self) -> Vec<ChunkTiming> {
         lock(&self.timing).clone()
     }
 
-    /// The newest applied chunk's seq.
     pub fn set_applied(&self, seq: u64) {
         self.last_applied.store(seq, Ordering::Relaxed);
     }
 
-    /// Queued actions.
     pub fn set_queue_depth(&self, depth: usize) {
         self.queue_depth
             .store(u32::try_from(depth).unwrap_or(u32::MAX), Ordering::Relaxed);
     }
 
-    /// One chunk refused for `reason`.
     pub fn count_rejection(&self, reason: Rejection) {
         self.rejected[reason.index()].fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Chunks refused so far, by reason (nonzero only).
     pub fn rejected(&self) -> Vec<(Rejection, u64)> {
         Rejection::ALL
             .iter()
@@ -89,19 +71,17 @@ impl EdgeReport {
             .collect()
     }
 
-    /// Records `edge`'s newest clock judgement.
     pub fn set_clock_refused(&self, edge: &EdgeCore) {
         let mut refused = lock(&self.clock_refused);
         refused.retain(|r| !edge.parts().any(|p| p.channel == r.channel));
         refused.extend(edge.clock_refused().cloned());
     }
 
-    /// One per edge whose newest clock judgement refused a chunk.
     pub fn clock_refused(&self) -> Vec<ClockRefusal> {
         lock(&self.clock_refused).clone()
     }
 
-    /// `(last accepted, last applied, queue depth)`.
+    /// Last accepted, last applied, queue depth.
     pub fn get(&self) -> (u64, u64, u32) {
         (
             self.last_accepted.load(Ordering::Relaxed),
@@ -111,8 +91,6 @@ impl EdgeReport {
     }
 }
 
-/// A participant's live view of the authority state, for code that runs off
-/// the async path (an edge's control loop). Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct AuthorityView {
     pub(super) rx: watch::Receiver<Option<AuthoritySnapshot>>,
@@ -121,32 +99,26 @@ pub struct AuthorityView {
 }
 
 impl AuthorityView {
-    /// Runs `f` on the newest snapshot without cloning it.
     pub fn with<R>(&self, f: impl FnOnce(Option<&AuthoritySnapshot>) -> R) -> R {
         f(self.rx.borrow().as_ref())
     }
 
-    /// A copy of the newest snapshot.
     pub fn current(&self) -> Option<AuthoritySnapshot> {
         self.rx.borrow().clone()
     }
 
-    /// This participant's clock when it took the newest snapshot.
     pub fn observed_local_ns(&self) -> i64 {
         self.observed_local_ns.load(Ordering::Relaxed)
     }
 
-    /// The newest snapshot's epoch (0 before the first).
     pub fn epoch(&self) -> Epoch {
         Epoch(self.epoch.load(Ordering::Relaxed))
     }
 
-    /// A receiver that wakes on every new snapshot.
     pub fn subscribe(&self) -> watch::Receiver<Option<AuthoritySnapshot>> {
         self.rx.clone()
     }
 
-    /// A view fed by hand (tests and sans-IO users).
     pub fn manual() -> (ManualView, Self) {
         let (tx, rx) = watch::channel(None);
         let observed_local_ns = Arc::new(AtomicI64::new(0));
@@ -166,7 +138,6 @@ impl AuthorityView {
     }
 }
 
-/// The feeding end of [`AuthorityView::manual`].
 #[derive(Debug)]
 pub struct ManualView {
     tx: watch::Sender<Option<AuthoritySnapshot>>,
@@ -175,7 +146,6 @@ pub struct ManualView {
 }
 
 impl ManualView {
-    /// Publishes `snapshot`, observed at `local_ns`.
     pub fn set(&self, snapshot: AuthoritySnapshot, local_ns: i64) {
         self.observed_local_ns.store(local_ns, Ordering::Relaxed);
         self.epoch.store(snapshot.epoch.0, Ordering::Relaxed);
@@ -184,74 +154,92 @@ impl ManualView {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct LocalLatch {
-    latched: AtomicBool,
-    latches: AtomicU64,
-    /// Why it latched last: `ESTOP_LOCAL` (its own stop) or
-    /// `ESTOP_SIGNAL` (a member's signal), and by whom.
-    reason: Mutex<Reason>,
+struct Stops {
+    own: Option<Reason>,
+    members: Option<Reason>,
+    latches: u64,
+    last: Reason,
 }
 
+impl Stops {
+    fn latch(&mut self, reason: Reason) {
+        self.latches += 1;
+        self.last = reason.clone();
+        if reason.code == ReasonCode::EstopSignal {
+            self.members = Some(reason);
+        } else {
+            self.own = Some(reason);
+        }
+    }
+
+    fn reason(&self) -> Option<&Reason> {
+        self.own.as_ref().or(self.members.as_ref())
+    }
+}
+
+/// The program's own stop goes with it into any session; a member's stays in its session.
+#[derive(Debug, Default)]
+pub(crate) struct LocalLatch(Mutex<Stops>);
+
 impl LocalLatch {
-    pub(super) fn latch(&self, reason: Reason) -> u64 {
-        let mut last = lock(&self.reason);
-        *last = reason;
-        let seq = self.latches.fetch_add(1, Ordering::SeqCst) + 1;
-        self.latched.store(true, Ordering::SeqCst);
-        seq
+    pub(crate) fn latch(&self, reason: Reason) -> u64 {
+        let mut stops = lock(&self.0);
+        stops.latch(reason);
+        stops.latches
+    }
+
+    pub(crate) fn own(&self) -> Option<Reason> {
+        lock(&self.0).own.clone()
+    }
+
+    pub(crate) fn take_own(&self) -> Option<Reason> {
+        lock(&self.0).own.take()
     }
 
     fn clear(&self) -> (u64, Reason) {
-        let last = lock(&self.reason);
-        self.latched.store(false, Ordering::SeqCst);
-        (self.latches.load(Ordering::SeqCst), last.clone())
+        let mut stops = lock(&self.0);
+        stops.own = None;
+        stops.members = None;
+        (stops.latches, stops.last.clone())
     }
 
-    pub(crate) fn is_latched(&self) -> bool {
-        self.latched.load(Ordering::SeqCst)
+    /// How often it latched, whether it is latched, and why it is or was last.
+    pub(crate) fn now(&self) -> (u64, bool, ReasonCode) {
+        let stops = lock(&self.0);
+        (stops.latches, stops.reason().is_some(), stops.last.code)
     }
 
-    pub(crate) fn latches(&self) -> u64 {
-        self.latches.load(Ordering::SeqCst)
-    }
-
-    pub(crate) fn code(&self) -> ReasonCode {
-        lock(&self.reason).code
-    }
-
-    pub(super) fn reason(&self) -> Option<Reason> {
-        self.is_latched().then(|| lock(&self.reason).clone())
+    /// How often it latched, and why it is latched, while it is.
+    pub(super) fn held(&self) -> (u64, Option<Reason>) {
+        let stops = lock(&self.0);
+        (stops.latches, stops.reason().cloned())
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Report {
-    /// It fell back on its own account in `epoch`: the session goes SAFE.
+    /// The robot fell back on its own.
     Safe {
         epoch: Epoch,
         code: ReasonCode,
         reason: String,
     },
-    /// It latched an e-stop, its `seq`th: its own (`ESTOP_LOCAL`), or a
-    /// member's signal (`ESTOP_SIGNAL`, from `origin`).
+    /// Its `seq`th; `origin` is the member whose signal it was.
     Estop {
         reason: String,
         seq: u64,
         code: ReasonCode,
         origin: Option<ParticipantId>,
-        /// When it latched, on this process's clock.
+        /// On this process's clock.
         at_ns: i64,
     },
-    /// It cleared the latch, after `after` latches, the last for
-    /// `reason`: its `id`th clear.
+    /// After `after` latches, the last for `reason`: its `id`th clear.
     Clear { after: u64, reason: Reason, id: u64 },
 }
 
-/// The host's answer to the newest clear it answered, and that clear's id. `Err(None)`: the
-/// host forgot this participant first.
+/// The newest clear answered. `Err(None)`: the host forgot this participant first.
 pub(super) type Cleared = Option<(u64, Result<(), Option<CtlError>>)>;
 
-/// The host's answer to a [`Participant::clear_estop`], for a caller that wants it.
 #[derive(Debug)]
 pub struct ClearAnswer {
     id: u64,
@@ -259,13 +247,7 @@ pub struct ClearAnswer {
 }
 
 impl ClearAnswer {
-    /// Waits for it. The host may refuse: another participant latched the stop, and only that
-    /// one or a robot on the host's own machine clears it. A host with no stop to clear counts
-    /// as cleared. It waits as long as the host is silent: give it a timeout.
-    ///
-    /// # Errors
-    /// [`SessionError::Rejected`] when the host refused; [`SessionError::Closed`] when this
-    /// participant closed, or the host forgot it, first.
+    /// Waits as long as the host is silent: give it a timeout. No stop to clear counts as cleared.
     pub async fn wait(mut self) -> Result<(), SessionError> {
         let answered = |a: &Cleared| a.as_ref().is_some_and(|(id, _)| *id >= self.id);
         let answer = self.answers.wait_for(answered).await;
@@ -294,7 +276,7 @@ impl Report {
 
 #[derive(Debug, Default)]
 struct StopOrder {
-    /// The latches an `Estop` went out for.
+    /// The latches the host knows of.
     estops: u64,
 }
 
@@ -332,11 +314,11 @@ impl StopOrder {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Attempt {
-    /// The host answered (or refused it, authenticated): next report.
+    /// The host answered, or refused it, authenticated.
     Done,
-    /// Send it again under the same request id.
+    /// Under the same request id.
     Retry,
-    /// Its outcome is unknown (`EXPIRED`): send it again, anew.
+    /// Its outcome is unknown: under a new request id.
     Anew,
 }
 
@@ -351,16 +333,12 @@ impl Attempt {
     }
 }
 
-/// A handle that tells the host an edge fell back on its own account, for
-/// code off the async path. Cheap to clone; see
-/// [`Participant::report_safe`].
 #[derive(Clone, Debug)]
 pub struct SafeReporter {
     tx: mpsc::UnboundedSender<Report>,
 }
 
 impl SafeReporter {
-    /// Queues an `EnterSafe` for a fault in `epoch`; never blocks.
     pub fn report(&self, epoch: Epoch, code: ReasonCode, reason: impl Into<String>) {
         let _ = self.tx.send(Report::Safe {
             epoch,
@@ -371,24 +349,16 @@ impl SafeReporter {
 }
 
 impl Participant {
-    /// The report an edge on this participant updates; heartbeats carry it.
     pub fn edge_report(&self) -> Arc<EdgeReport> {
         self.shared.edge.clone()
     }
 
-    /// Tells the host that this embodiment fell back on its own account
-    /// (an edge's queue ran dry past `hold_max`, a lease lapsed by its
-    /// clock, a device watchdog fired in `epoch`), so the session goes SAFE.
-    /// Never blocks: a background task sends `EnterSafe`, retrying every 100 ms,
-    /// until the host is SAFE or ESTOP at an epoch at or after `epoch`.
+    /// Never blocks: sent every 100 ms until the host is SAFE or ESTOP at `epoch` or later.
     pub fn report_safe(&self, epoch: Epoch, code: ReasonCode, reason: impl Into<String>) {
         self.safe_reporter().report(epoch, code, reason);
     }
 
-    /// Latches this robot process's local e-stop: an atomic store, safe from
-    /// any thread, that needs no network. Every edge of this process refuses
-    /// chunks and runs Estop from its next tick. A background task reports
-    /// `Estop{ESTOP_LOCAL}` to the host, retrying, in order with the other reports.
+    /// From any thread, with no network: every edge of this process stops at its next tick.
     pub fn latch_estop(&self, reason: impl Into<String>) {
         self.shared.latch(Reason {
             code: ReasonCode::EstopLocal,
@@ -399,17 +369,7 @@ impl Participant {
         });
     }
 
-    /// Why this robot process's e-stop is latched, while it is: what a
-    /// process carries into its next session ([`ParticipantConfig::estop`]).
-    pub fn local_estop(&self) -> Option<Reason> {
-        self.shared.estop.reason()
-    }
-
-    /// Clears the local e-stop latch: the only way to, since no wire path
-    /// clears it. `Clear` is queued behind any unsent `Estop`, so the host
-    /// ends in ESTOP, unlatched, and leaving it still needs disarm and arm.
-    /// The host may refuse the clear and stay latched: the answer says so to
-    /// a caller that waits for it, and a refusal is logged either way.
+    /// Nothing on the wire clears it. The session stays in ESTOP until it is disarmed and armed.
     pub fn clear_estop(&self) -> ClearAnswer {
         let (after, reason) = self.shared.estop.clear();
         let answers = self.shared.cleared.subscribe();
@@ -424,16 +384,33 @@ impl Participant {
         ClearAnswer { id, answers }
     }
 
-    /// Whether the local e-stop is latched.
     pub fn estop_latched(&self) -> bool {
-        self.shared.estop.is_latched()
+        self.shared.estop.now().1
+    }
+
+    /// Takes what the program stopped `earlier` with, which keeps it only while it is still open.
+    pub(crate) fn take_over_stop(&self, earlier: &LocalLatch, open: bool) {
+        if std::ptr::eq(earlier, &*self.shared.estop) {
+            // One pressed on the earlier robot since this one attached went out under its keys.
+            if let (seq, Some(reason)) = earlier.held() {
+                let _ = self.shared.reports.send(Report::estop(&reason, seq));
+            }
+            return;
+        }
+        let stop = if open {
+            earlier.own()
+        } else {
+            earlier.take_own()
+        };
+        if let Some(reason) = stop.filter(|_| self.shared.estop.own().is_none()) {
+            self.shared.latch(reason);
+        }
     }
 
     pub(crate) fn estop_latch(&self) -> Arc<LocalLatch> {
         self.shared.estop.clone()
     }
 
-    /// A handle for [`Participant::report_safe`] that outlives borrows.
     pub fn safe_reporter(&self) -> SafeReporter {
         SafeReporter {
             tx: self.shared.reports.clone(),
@@ -446,9 +423,10 @@ pub(super) const SAFE_RETRY: Duration = Duration::from_millis(100);
 pub(super) async fn report_stops(
     shared: Arc<Shared>,
     mut reports: mpsc::UnboundedReceiver<Report>,
+    estops: u64,
     cancel: CancellationToken,
 ) {
-    let mut order = StopOrder::default();
+    let mut order = StopOrder { estops };
     loop {
         let report = tokio::select! {
             () = cancel.cancelled() => return,
@@ -653,12 +631,29 @@ mod tests {
     #[test]
     fn every_local_latch_is_counted_and_a_clear_keeps_the_count() {
         let latch = LocalLatch::default();
-        assert_eq!(latch.latches(), 0);
+        assert_eq!(latch.now().0, 0);
         latch.latch(Reason::default());
         latch.clear();
         latch.latch(Reason::default());
-        assert_eq!(latch.latches(), 2);
+        assert_eq!(latch.now().0, 2);
         latch.clear();
-        assert_eq!((latch.latches(), latch.is_latched()), (2, false));
+        let (latches, latched, _) = latch.now();
+        assert_eq!((latches, latched), (2, false));
+    }
+
+    #[test]
+    fn a_programs_own_stop_can_go_elsewhere_and_a_members_stays() {
+        let stop = |code| Reason {
+            code,
+            ..Reason::default()
+        };
+        let latch = LocalLatch::default();
+        latch.latch(stop(ReasonCode::EstopSignal));
+        assert_eq!(latch.own(), None);
+        latch.latch(stop(ReasonCode::EstopLocal));
+        assert_eq!(latch.take_own(), Some(stop(ReasonCode::EstopLocal)));
+        assert_eq!(latch.held(), (2, Some(stop(ReasonCode::EstopSignal))));
+        latch.clear();
+        assert_eq!(latch.held(), (2, None));
     }
 }

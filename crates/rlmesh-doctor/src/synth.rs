@@ -1,9 +1,5 @@
-//! A model probe's stand-in environment, built from the model's own spec.
-//!
-//! A probe needs no paired env: each model input becomes one observation leaf tagged with the
-//! role it asks for, plus an action space the width of the declared output, and the binder
-//! resolves the model against that as against a real env. The stand-in is an [`Env`] that
-//! serves scripted observations and keeps the actions it receives.
+//! A model probe's stand-in env: each model input becomes one observation leaf tagged with the role
+//! it asks for, so a probe needs no paired env.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,8 +17,7 @@ use super::report::RenderRequest;
 use rlmesh::spaces::Space;
 use rlmesh::{Env, InfoDict, Metadata, Result};
 
-/// Env id reported for a synthesized env, so a reader can tell a probe's
-/// stand-in spaces from a real env's.
+/// Tells a probe's stand-in spaces from a real env's.
 pub const SYNTHETIC_ENV_ID: &str = "rlmesh.probe.synthetic";
 
 const DEFAULT_IMAGE_SIZE: u32 = 224;
@@ -114,7 +109,7 @@ pub(super) fn synthesize(model_spec: &Json) -> std::result::Result<SynthesizedEn
 
 enum SynthLeaf {
     Image(Image),
-    State(ConcatPart, State),
+    State(Box<ConcatPart>, State),
     Text(Text),
 }
 
@@ -141,7 +136,7 @@ fn collect_leaves(node: &InputNode, out: &mut Vec<SynthLeaf>, unsupported: &mut 
         InputNode::Leaf(ModelLeaf::Image(image)) => out.push(SynthLeaf::Image(image.clone())),
         InputNode::Leaf(ModelLeaf::State(state)) => {
             for part in state.components.iter().filter(|part| part.role.is_some()) {
-                out.push(SynthLeaf::State(part.clone(), state.clone()));
+                out.push(SynthLeaf::State(Box::new(part.clone()), state.clone()));
             }
         }
         InputNode::Leaf(ModelLeaf::Text(text)) => out.push(SynthLeaf::Text(text.clone())),
@@ -163,9 +158,7 @@ fn collect_leaves(node: &InputNode, out: &mut Vec<SynthLeaf>, unsupported: &mut 
 fn observation_leaf(leaf: &SynthLeaf) -> Option<(WireSpec, ObsLeaf)> {
     match leaf {
         SynthLeaf::Image(image) => image_leaf(image),
-        SynthLeaf::State(part, state) => {
-            state_leaf(part, state_dim(part)?, &state.dtype, Some((-1.0, 1.0)))
-        }
+        SynthLeaf::State(part, state) => state_leaf(part, state_dim(part)?, &state.dtype),
         SynthLeaf::Text(text) => text_leaf(text),
     }
 }
@@ -188,18 +181,11 @@ fn image_leaf(image: &Image) -> Option<(WireSpec, ObsLeaf)> {
     Some((space, tag))
 }
 
-fn state_leaf(
-    part: &ConcatPart,
-    dim: u32,
-    dtype: &str,
-    bounds: Option<(f64, f64)>,
-) -> Option<(WireSpec, ObsLeaf)> {
-    let shape = vec![i64::from(dim)];
-    let builder = match bounds {
-        Some((low, high)) => BoxSpaceBuilder::scalar(low, high, shape),
-        None => BoxSpaceBuilder::unbounded(shape),
-    };
-    let space = builder.dtype(dtype_of(dtype)).build().ok()?;
+fn state_leaf(part: &ConcatPart, dim: u32, dtype: &str) -> Option<(WireSpec, ObsLeaf)> {
+    let space = BoxSpaceBuilder::scalar(-1.0, 1.0, vec![i64::from(dim)])
+        .dtype(dtype_of(dtype))
+        .build()
+        .ok()?;
     let tag = ObsLeaf::State(StateTag {
         role: part.role.clone()?,
         encoding: part.encoding.as_ref().map(|encoding| encoding.accept_set()),
@@ -213,6 +199,7 @@ fn state_leaf(
         part: part.part.clone(),
         labels: part.labels.clone(),
         polarity: part.polarity,
+        unit: part.unit,
         unknown: BTreeMap::new(),
     });
     Some((space, tag))
@@ -418,10 +405,8 @@ impl Env for StandIn {
     }
 }
 
-/// Serves `env` in this process for the probe's driver, which calls it directly.
 pub(super) fn serve_stand_in(env: StandIn) -> Result<rlmesh::EnvServer> {
-    let session = rlmesh::lockstep::local_run_session()
-        .map_err(|err| rlmesh::Error::Internal(err.to_string()))?;
+    let session = rlmesh::lockstep::local_run_session();
     let server = rlmesh::EnvServer::new(
         env,
         rlmesh::EnvServerOptions {

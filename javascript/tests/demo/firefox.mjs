@@ -39,7 +39,6 @@ export async function openFirefox() {
     socket.onerror = () => reject(new Error(`no connection to Firefox at ${address}`));
   });
   const answers = new Map();
-  /** What the pages wrote to the console, for a test that fails. */
   const log = [];
   let onPrompt = () => {};
   socket.onmessage = ({ data }) => {
@@ -65,7 +64,6 @@ export async function openFirefox() {
   const { contexts } = await command("browsingContext.getTree", {});
   const { context } = contexts[0];
 
-  /** Runs an expression in the page. */
   async function run(expression) {
     const target = { context };
     const params = { expression, target, awaitPromise: true };
@@ -76,7 +74,6 @@ export async function openFirefox() {
   return {
     run,
     go: (url) => command("browsingContext.navigate", { context, url, wait: "complete" }),
-    /** Waits until an expression is true in the page. */
     async until(expression) {
       for (let i = 0; i < 100; i++) {
         // It throws while the page is still being built.

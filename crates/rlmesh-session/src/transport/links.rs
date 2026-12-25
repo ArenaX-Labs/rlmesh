@@ -1,20 +1,5 @@
-//! The links a listening transport accepted, watched from below Zenoh.
-//!
-//! A peer that keeps its TCP connection up but stops reading never lapses its Zenoh lease,
-//! and every send to it, and closing its transport, then waits until the socket fails. So
-//! a [`LinkGuard`] scans the process's sockets accepted on the listening ports every
-//! [`SCAN`], and shuts down, with a zero linger, those its [`GuardLimits`] call dead.
-//!
-//! The same scan tells a peer that is still moving bytes from one that went quiet:
-//! [`LinkGuard::alive`] for an accepted link, counting what the peer sends, and [`LinkProbe`]
-//! for a dialled one, counting what the peer takes or sends.
-//!
-//! The scan runs on Linux (`/proc/self/fd`, `TCP_INFO`) and macOS (`/dev/fd`,
-//! `TCP_CONNECTION_INFO`). On Linux listening sockets also carry a `TCP_USER_TIMEOUT`
-//! ([`GuardLimits::unacknowledged`]), inherited by accepted sockets. Elsewhere the guard cuts nothing, and only
-//! [`Transport::close`]'s deadline applies.
-//!
-//! [`Transport::close`]: super::Transport::close
+//! A peer that stops reading but keeps its connection never lapses its Zenoh lease, and every
+//! send to it waits: so the sockets are watched from below Zenoh, on Linux and macOS.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -24,29 +9,22 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 pub(crate) const SCAN: Duration = Duration::from_millis(250);
-/// What a peer must take, or send where that counts, for a link with more waiting not to stall.
 pub(crate) const STALL_PROGRESS: u64 = 1024;
 const DRAIN_POLL: Duration = Duration::from_millis(10);
-/// What a link must move, both ways together, over [`MOTION_WINDOW`] to [`MOTION_WINDOW`]
-/// twice for its peer to count as alive: an idle link's keep-alives move a few hundred bytes.
+/// Both ways together, over one to two windows: an idle link's keep-alives move a few hundred
+/// bytes.
 pub(crate) const MOTION_BYTES: u64 = 4096;
 pub(crate) const MOTION_WINDOW: Duration = Duration::from_secs(1);
 
-/// A TCP link by its local and peer addresses: one socket among those a guard watches.
 pub(crate) type Ends = (SocketAddr, SocketAddr);
 
-/// When a listener's guard cuts a link it accepted. The default is a robot session's, whose
-/// heartbeats tell it who is there: the guard cuts only a peer that stops reading.
+/// The default is a robot session's, whose heartbeats tell it who is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuardLimits {
-    /// How long a link may bring nothing from its peer. With it, what the peer sends also counts
-    /// against [`stall`](Self::stall): a peer that sends a large message acknowledges late.
-    /// `None` never cuts a link for its silence.
+    /// With it, what the peer sends counts against [`stall`](Self::stall) too: one that sends a
+    /// large message acknowledges late.
     pub silence: Option<Duration>,
-    /// How long a link may hold bytes of which its peer takes less than 1 KiB, or all of them if
-    /// fewer waited at first.
     pub stall: Duration,
-    /// How long the kernel keeps sent bytes unacknowledged before it resets the link (Linux).
     pub unacknowledged: Duration,
 }
 
@@ -63,7 +41,6 @@ impl Default for GuardLimits {
 #[derive(Debug)]
 pub(crate) struct LinkGuard {
     ports: Vec<u16>,
-    /// When each accepted link was last seen carrying bytes from its peer.
     alive: Arc<Mutex<HashMap<Ends, Instant>>>,
     /// Dropped to stop the thread.
     _stop: mpsc::Sender<()>,
@@ -71,9 +48,7 @@ pub(crate) struct LinkGuard {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cut {
-    /// Those with bytes waiting.
     Waiting,
-    /// All of them.
     All,
 }
 
@@ -113,8 +88,6 @@ impl LinkGuard {
         })
     }
 
-    /// When each of `links` was last seen carrying bytes from its peer ([`Motion`]), for those
-    /// accepted links that were.
     pub(crate) fn alive<K>(&self, links: impl IntoIterator<Item = (K, Ends)>) -> Vec<(K, Instant)> {
         if !sys::SUPPORTED {
             return Vec::new();
@@ -126,7 +99,6 @@ impl LinkGuard {
             .collect()
     }
 
-    /// Whether it can see its links at all.
     pub(crate) fn sees(&self) -> bool {
         sys::SUPPORTED
     }
@@ -141,8 +113,6 @@ impl LinkGuard {
         cut
     }
 
-    /// Waits, up to `deadline`, until every accepted link that holds bytes now has had them
-    /// acknowledged and then held nothing, or is gone: whether all did.
     pub(crate) async fn drained(&self, deadline: tokio::time::Instant) -> bool {
         let mut owed: HashMap<sys::Key, u64> = sys::accepted(&self.ports)
             .into_iter()
@@ -183,21 +153,26 @@ struct Link {
     peer: Option<SocketAddr>,
     /// Bytes sent but unacknowledged, or not sent yet.
     waiting: u64,
-    /// A count that grows as the peer takes bytes.
+    /// Grows as the peer takes bytes.
     taken: u64,
-    /// Bytes received from the peer.
     received: u64,
 }
 
-/// Whether a link moves: what it carried both ways, sampled now and then.
+/// `taken` grows as the peer takes bytes.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+struct Counters {
+    waiting: u64,
+    taken: u64,
+    received: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Motion {
     samples: VecDeque<(Instant, u64)>,
 }
 
 impl Motion {
-    /// Records that the link had carried `moved` bytes by `now`: the start of a window of
-    /// [`MOTION_WINDOW`] to twice that, ending now, over which it carried [`MOTION_BYTES`].
+    /// The start of the window over which the link moved.
     pub(crate) fn observe(&mut self, now: Instant, moved: u64) -> Option<Instant> {
         self.samples
             .retain(|(at, _)| now.saturating_duration_since(*at) <= MOTION_WINDOW * 2);
@@ -216,7 +191,6 @@ impl Motion {
     }
 }
 
-/// A dialled TCP link, found by its two addresses, watched for [`Motion`].
 #[derive(Debug)]
 pub(crate) struct LinkProbe {
     fd: i32,
@@ -225,7 +199,6 @@ pub(crate) struct LinkProbe {
 }
 
 impl LinkProbe {
-    /// The process's connected socket from `local` to `peer`, where the scan can see it.
     pub(crate) fn find(local: SocketAddr, peer: SocketAddr) -> Option<Self> {
         let (fd, key) = sys::connected(local, peer)?;
         Some(Self {
@@ -235,11 +208,10 @@ impl LinkProbe {
         })
     }
 
-    /// Samples the link at `now`: when it was last seen moving, if it was; `None` too once
-    /// its socket is gone.
     pub(crate) fn sample(&mut self, now: Instant) -> Option<Instant> {
-        let (_, taken, received) = sys::sample(self.fd, &self.key)?;
-        self.motion.observe(now, taken.saturating_add(received))
+        let carried = sys::sample(self.fd, &self.key)?;
+        self.motion
+            .observe(now, carried.taken.saturating_add(carried.received))
     }
 
     /// How long the peer had sent nothing, if the link was reset for it. Only Linux tells.
@@ -250,17 +222,21 @@ impl LinkProbe {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct Heard {
+    received: u64,
+    silent_since: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Stall {
     since: Instant,
     waiting: u64,
     taken: u64,
 }
 
-/// What a guard remembers of one link between scans.
 #[derive(Clone, Copy, Debug, Default)]
 struct Watched {
-    /// The bytes its peer had sent, and since when it has sent no more.
-    heard: Option<(u64, Instant)>,
+    heard: Option<Heard>,
     stall: Option<Stall>,
     dead: bool,
 }
@@ -270,8 +246,7 @@ const GONE: &str = "a peer is gone, but a send to it still waits: until that end
 const SILENT: &str = "a peer sent nothing, not even a keep-alive: its link is cut";
 const STALLED: &str = "a peer took almost nothing sent to it: its link is cut";
 
-/// Whether `link`, as scanned at `now`, is dead by `limits`: why, and for how long it has been
-/// so. It says so once for each link.
+/// It says so once for each link.
 fn judge(
     watched: &mut Watched,
     limits: &GuardLimits,
@@ -294,12 +269,15 @@ fn find_dead(
 ) -> Option<(&'static str, Duration)> {
     let mut progress = link.taken;
     if let Some(silence) = limits.silence {
-        let since = match watched.heard {
-            Some((received, since)) if received == link.received => since,
+        let silent_since = match watched.heard {
+            Some(heard) if heard.received == link.received => heard.silent_since,
             _ => now,
         };
-        watched.heard = Some((link.received, since));
-        let silent = now.duration_since(since);
+        watched.heard = Some(Heard {
+            received: link.received,
+            silent_since,
+        });
+        let silent = now.duration_since(silent_since);
         if silent >= silence {
             // A socket its peer closed has no peer address, and only a waiting send keeps it.
             let why = if link.peer.is_none() { GONE } else { SILENT };
@@ -344,8 +322,6 @@ fn stalled(
     }
 }
 
-/// Records, for every link in one scan at `now`, whether its peer moved bytes to it, keeping
-/// each link's [`Motion`] in `motions`; links gone since the last scan are dropped from both.
 fn record_motion(
     motions: &mut HashMap<sys::Key, Motion>,
     alive: &Mutex<HashMap<Ends, Instant>>,
@@ -413,7 +389,7 @@ mod sys {
     use std::os::fd::RawFd;
     use std::time::Duration;
 
-    use super::Link;
+    use super::{Counters, Link};
 
     pub(super) const SUPPORTED: bool = true;
 
@@ -518,20 +494,23 @@ mod sys {
         Some((fd, local(fd), peer(fd)))
     }
 
-    /// Bytes waiting, a count that grows as the peer takes bytes, and bytes received.
     #[cfg(target_os = "linux")]
-    fn counters(fd: RawFd) -> Option<(u64, u64, u64)> {
+    fn counters(fd: RawFd) -> Option<Counters> {
         const BYTES_ACKED: usize = 120;
         const BYTES_RECEIVED: usize = 128;
         let info = tcp_info(fd)?;
         let count = |at: usize| Some(u64::from_ne_bytes(info.get(at..at + 8)?.try_into().ok()?));
-        let (acked, received) = (count(BYTES_ACKED)?, count(BYTES_RECEIVED)?);
+        let (taken, received) = (count(BYTES_ACKED)?, count(BYTES_RECEIVED)?);
         let mut waiting: libc::c_int = 0;
         // SAFETY: SIOCOUTQ writes one int.
         if unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &raw mut waiting) } != 0 {
             return None;
         }
-        Some((u64::try_from(waiting).unwrap_or(0), acked, received))
+        Some(Counters {
+            waiting: u64::try_from(waiting).unwrap_or(0),
+            taken,
+            received,
+        })
     }
 
     #[cfg(target_os = "linux")]
@@ -570,7 +549,7 @@ mod sys {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn counters(fd: RawFd) -> Option<(u64, u64, u64)> {
+    fn counters(fd: RawFd) -> Option<Counters> {
         // SAFETY: an all-zero `tcp_connection_info` is valid.
         let mut info: libc::tcp_connection_info = unsafe { std::mem::zeroed() };
         let mut len = size_of::<libc::tcp_connection_info>() as libc::socklen_t;
@@ -584,13 +563,12 @@ mod sys {
                 &raw mut len,
             )
         } == 0;
-        ok.then(|| {
-            (
-                u64::from(info.tcpi_snd_sbbytes),
-                info.tcpi_txbytes
-                    .saturating_sub(info.tcpi_txretransmitbytes),
-                info.tcpi_rxbytes,
-            )
+        ok.then(|| Counters {
+            waiting: u64::from(info.tcpi_snd_sbbytes),
+            taken: info
+                .tcpi_txbytes
+                .saturating_sub(info.tcpi_txretransmitbytes),
+            received: info.tcpi_rxbytes,
         })
     }
 
@@ -602,7 +580,11 @@ mod sys {
                     return None;
                 }
                 let key = key(fd)?;
-                let (waiting, taken, received) = counters(fd)?;
+                let Counters {
+                    waiting,
+                    taken,
+                    received,
+                } = counters(fd)?;
                 Some(Link {
                     fd,
                     key,
@@ -616,7 +598,6 @@ mod sys {
             .collect()
     }
 
-    /// The descriptor and key of the process's connected TCP socket from `local` to `remote`.
     pub(super) fn connected(local: SocketAddr, remote: SocketAddr) -> Option<(RawFd, Key)> {
         descriptors().into_iter().find_map(|fd| {
             let stream = int_option(fd, libc::SOL_SOCKET, libc::SO_TYPE)? == libc::SOCK_STREAM;
@@ -626,8 +607,8 @@ mod sys {
         })
     }
 
-    /// The counters of descriptor `fd`, while it still holds the socket `held` names.
-    pub(super) fn sample(fd: RawFd, held: &Key) -> Option<(u64, u64, u64)> {
+    /// `None` once the descriptor holds another socket.
+    pub(super) fn sample(fd: RawFd, held: &Key) -> Option<Counters> {
         (key(fd)? == *held).then(|| counters(fd)).flatten()
     }
 
@@ -670,6 +651,7 @@ mod sys {
         (dup, held.1, held.2)
     }
 
+    /// Set on the listening sockets: those they accept inherit it.
     #[cfg(target_os = "linux")]
     pub(super) fn bound_silent_links(ports: &[u16], unacknowledged: std::time::Duration) {
         let timeout_ms = unacknowledged.as_millis() as libc::c_int;
@@ -699,7 +681,7 @@ mod sys {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod sys {
-    use super::Link;
+    use super::{Counters, Link};
 
     pub(super) const SUPPORTED: bool = false;
     pub(super) type Key = i32;
@@ -715,7 +697,7 @@ mod sys {
         None
     }
 
-    pub(super) fn sample(_fd: i32, _key: &Key) -> Option<(u64, u64, u64)> {
+    pub(super) fn sample(_fd: i32, _key: &Key) -> Option<Counters> {
         None
     }
 

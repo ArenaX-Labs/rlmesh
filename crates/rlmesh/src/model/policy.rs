@@ -1,6 +1,3 @@
-//! The authoring side of a model: the [`Policy`] trait, its declarations
-//! ([`Corners`], [`LoadKey`], [`SpecArg`]) and the closure forms.
-
 use std::fmt;
 
 use super::context::{BatchPredictContext, PredictContext};
@@ -184,15 +181,6 @@ pub trait Policy: Send + 'static {
     /// The workflow edition the policy was authored against (default `None`: the
     /// oldest edition this build knows).
     fn edition() -> Option<String>
-    where
-        Self: Sized,
-    {
-        None
-    }
-
-    /// Another name for [`edition`](Self::edition). Declaring both with different
-    /// editions is an error naming both.
-    fn workflow_edition() -> Option<String>
     where
         Self: Sized,
     {

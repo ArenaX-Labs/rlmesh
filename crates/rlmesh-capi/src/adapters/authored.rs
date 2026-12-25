@@ -1,5 +1,4 @@
-//! Env tags and model specs described as C structs. A struct is written as the JSON form of its
-//! declaration, so the one parser checks it.
+//! A struct is written as the JSON form of its declaration, so the one parser checks it.
 
 use std::ffi::{c_char, c_void};
 use std::marker::PhantomData;
@@ -10,12 +9,13 @@ use serde_json::{Map, Value as Json, json};
 use super::{RLMeshEnvTags, RLMeshModelSpec};
 use crate::abi::sizing::{self, SizedInput};
 use crate::abi::status::{CapiError, RLMeshStatus, guard};
+use crate::border::Out;
 use crate::spaces::slice_arg;
-use crate::value::{dtype::dtype_from_c, handle::write_out};
+use crate::value::dtype::dtype_from_c;
 
 type Result<T> = std::result::Result<T, CapiError>;
 
-/// A struct field, with its length where the header has one. `None` is an unset field.
+/// `None` is an unset field.
 trait Member {
     unsafe fn json(&self) -> Result<Option<Json>>;
 }
@@ -170,7 +170,7 @@ words! {
     StateContainers: ["array", "list"];
     TextContainers: ["str", "list"];
     Sources: ["observation", "action"];
-    Projections: ["drop_action", "select_state", "rebind_camera", "flip_gripper", "convert_units"];
+    Projections: ["drop_action", "select_state", "rebind_camera", "flip_gripper", "convert_units", "change_rate"];
 }
 
 #[repr(C)]
@@ -224,7 +224,6 @@ unsafe fn put_extra(out: &mut Map<String, Json>, extra: *const c_char) -> Result
     Ok(())
 }
 
-/// A leaf that is read into `T`'s JSON form.
 trait Leaf: SizedInput {
     const NAME: &'static str;
     unsafe fn fields(&self) -> Result<Map<String, Json>>;
@@ -236,10 +235,9 @@ trait Leaf: SizedInput {
     }
 }
 
-/// Every field of the declaration type is listed, or this does not compile: the pattern has no
-/// `..`.
+/// The pattern has no `..`: a declaration field that is not listed does not compile.
 macro_rules! leaves {
-    ($($name:ident for $native:ident $(($unknown:ident))? {
+    ($($name:ident for $native:ident $(($($unwritten:ident),+))? {
         $($field:ident: $member:ty,)+
         $(; $custom:ident as $key:literal: $custom_member:ty,)?
     })+) => {$(
@@ -255,7 +253,7 @@ macro_rules! leaves {
         unsafe impl SizedInput for $name {
             const BOOL_FIELDS: &'static [(usize, &'static str)] = &[];
         }
-        const _: fn(a::$native) = |a::$native { $($field: _,)+ $($unknown: _)? }| ();
+        const _: fn(a::$native) = |a::$native { $($field: _,)+ $($($unwritten: _),+)? }| ();
         impl Leaf for $name {
             const NAME: &'static str = stringify!($name);
             unsafe fn fields(&self) -> Result<Map<String, Json>> {
@@ -291,6 +289,7 @@ leaves! {
         part: Text,
         provenance: Word<Provenances>,
         polarity: Word<Polarities>,
+        unit: Number,
         labels: Labels,
     }
     RLMeshField for Field (unknown) {
@@ -302,6 +301,7 @@ leaves! {
         part: Text,
         provenance: Word<Provenances>,
         polarity: Word<Polarities>,
+        unit: Number,
         labels: Labels,
     }
     RLMeshSplit for SplitLayout {
@@ -346,6 +346,7 @@ leaves! {
         source: Word<Sources>,
         provenance: [Word<Provenances>; 4],
         polarity: Word<Polarities>,
+        unit: Number,
         optional: Flag,
         fill: Number,
         index: CountAt,
@@ -373,7 +374,7 @@ leaves! {
     RLMeshCustom for Custom (unknown) {
         transform: Text,
     }
-    RLMeshActuator for Actuator (unknown) {
+    RLMeshActuator for Actuator (unknown, drops_nonfinite) {
         role: Text,
         dim: Count,
         encoding: Word<Rotations>,
@@ -430,7 +431,7 @@ pub struct RLMeshNodeEntry {
     key: *const c_char,
     node: RLMeshNode,
 }
-/// The levels a tree may have: room for the leaves below what the JSON parser takes.
+/// Leaves room for the leaves below the depth the JSON parser takes.
 const MAX_DEPTH: usize = 100;
 
 impl Member for RLMeshNode {
@@ -546,6 +547,7 @@ pub struct RLMeshModelSpecDesc {
     output: Leaves<RLMeshActuator>,
     allow: [Word<Projections>; 8],
     execution: Count,
+    tick_hz: Number,
 }
 const _: fn(a::EnvTags) = |a::EnvTags {
                                observation: _,
@@ -561,7 +563,10 @@ const _: fn(a::ModelSpec) = |a::ModelSpec {
                                  allow: _,
                                  timing: _,
                              }| ();
-const _: fn(a::Timing) = |a::Timing { execution: _ }| ();
+const _: fn(a::Timing) = |a::Timing {
+                              execution: _,
+                              tick_hz: _,
+                          }| ();
 
 trait Description: SizedInput {
     const NAME: &'static str;
@@ -610,6 +615,7 @@ impl Description for RLMeshModelSpecDesc {
             put(&mut output, "components", &self.output).map_err(|error| at(".output", error))?;
             put(&mut out, "allow", &self.allow)?;
             put(&mut timing, "execution", &self.execution)?;
+            put(&mut timing, "tick_hz", &self.tick_hz)?;
         }
         out.insert("output".into(), output.into());
         out.insert("timing".into(), timing.into());
@@ -622,12 +628,12 @@ impl Description for RLMeshModelSpecDesc {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_env_tags_new(
     desc: *const RLMeshEnvTagsDesc,
-    out: *mut *mut RLMeshEnvTags,
+    out: Out<*mut RLMeshEnvTags>,
 ) -> RLMeshStatus {
-    guard(|| unsafe {
-        write_out(out, std::ptr::null_mut())?;
-        let tags = RLMeshEnvTags::new(Description::declare(desc)?);
-        write_out(out, Box::into_raw(Box::new(tags)))
+    guard(|| {
+        out.clear()?;
+        let tags = RLMeshEnvTags::new(unsafe { Description::declare(desc) }?);
+        out.give(tags)
     })
 }
 /// # Safety
@@ -635,11 +641,11 @@ pub unsafe extern "C" fn rlmesh_env_tags_new(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_model_spec_new(
     desc: *const RLMeshModelSpecDesc,
-    out: *mut *mut RLMeshModelSpec,
+    out: Out<*mut RLMeshModelSpec>,
 ) -> RLMeshStatus {
-    guard(|| unsafe {
-        write_out(out, std::ptr::null_mut())?;
-        let spec = RLMeshModelSpec::new(Description::declare(desc)?);
-        write_out(out, Box::into_raw(Box::new(spec)))
+    guard(|| {
+        out.clear()?;
+        let spec = RLMeshModelSpec::new(unsafe { Description::declare(desc) }?);
+        out.give(spec)
     })
 }

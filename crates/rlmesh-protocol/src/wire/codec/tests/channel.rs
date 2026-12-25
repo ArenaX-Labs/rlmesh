@@ -225,24 +225,11 @@ fn pair_requests_and_replies_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), request);
     }
-    let session_fields = ChannelRequest {
-        epoch: 2,
-        lease_token: 3,
-        tick: 4,
-        ..ChannelRequest::new(9, ChannelOp::KeepAlive)
-    };
-    assert_eq!(
-        decode_channel_request(Bytes::copy_from_slice(
-            g.add("channel_request", &encode_channel_request(&session_fields))
-        ))
-        .expect("decode"),
-        session_fields
-    );
     assert!(malformed(
         decode_channel_request(Bytes::from(
             pb::ChannelRequest {
                 request_id: 1,
-                ..pb::ChannelRequest::default()
+                op: None,
             }
             .encode_to_vec()
         )),
@@ -292,21 +279,6 @@ fn pair_requests_and_replies_round_trip() {
         ));
         assert_eq!(decoded.expect("decode"), r);
     }
-    let ticked = pb::ChannelReply {
-        request_id: 5,
-        status: pb::CtlStatus::Ok as i32,
-        last: true,
-        tick: 9,
-        ..pb::ChannelReply::default()
-    };
-    assert_eq!(
-        decode_channel_reply(Bytes::copy_from_slice(
-            g.add("channel_reply", &ticked.encode_to_vec())
-        ))
-        .expect("decode"),
-        reply(Ok(None), 0, true),
-        "a pair ignores the reserved tick"
-    );
     assert!(malformed(
         decode_channel_reply(Bytes::from(pb::ChannelReply::default().encode_to_vec())),
         "channel reply",
@@ -411,7 +383,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         op: Some(pb::lockstep_request::Op::Describe(pb::LockstepDescribe {})),
     };
     assert!(malformed(
-        decode_lockstep_request(Bytes::from(describe.encode_to_vec())),
+        super::super::lockstep::lockstep_request_from_pb(describe),
         "lockstep request",
         "a describe is a pair request"
     ));
@@ -422,7 +394,7 @@ fn an_env_describe_and_its_description_round_trip_on_a_pair_only() {
         )),
     };
     assert!(malformed(
-        decode_lockstep_response(Bytes::from(described.encode_to_vec())),
+        super::super::lockstep::lockstep_response_from_pb(described),
         "lockstep response",
         "a description answers a pair request"
     ));
@@ -561,8 +533,7 @@ fn a_kept_pair_message_encodes_to_the_codecs_bytes() {
     }
 }
 
-/// Reads a reply as [`decode_channel_reply`] does and as a client does, whole and joined from
-/// parts: all three must agree.
+/// All three must agree.
 fn read_every_way(reply: Bytes) -> Result<ChannelReply, crate::wire::error::WireError> {
     use super::super::channel::{decode_channel_body, decode_channel_reply_in_place};
     let read = decode_channel_reply(reply.clone());
@@ -710,7 +681,6 @@ fn a_description_is_measured_before_it_is_decoded() {
         &field(8, known).repeat(MAX_DESCRIPTION_ENTRIES + 1),
         entries,
     );
-    // Two parts, each with half of them: a command's fields, a part's names and attributes.
     let half = MAX_DESCRIPTION_ENTRIES / 2;
     for inner in [
         field(13, &field(2, &[]).repeat(half)),

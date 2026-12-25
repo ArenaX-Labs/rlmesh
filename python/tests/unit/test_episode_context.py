@@ -5,11 +5,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import rlmesh
-from rlmesh._models._episodes import (
-    EPISODE_STATE_CAPACITY,
-    EpisodeStore,
-    episode_capacity,
-)
+from rlmesh._models._episodes import EpisodeStore
 from rlmesh._models.base import accepts_episode_id
 from rlmesh.numpy import Model
 
@@ -125,8 +121,6 @@ def test_store_capacity_reads_the_env_override(
         store.context(raw(episode_id))
     with pytest.raises(RuntimeError, match="already tracks 3 live episodes"):
         store.context(raw("d"))
-    monkeypatch.setenv("RLMESH_EPISODE_CAPACITY", "not a number")
-    assert episode_capacity() == EPISODE_STATE_CAPACITY
 
 
 def test_accepts_episode_id_reads_the_hook_signature() -> None:
@@ -261,12 +255,10 @@ class _Env:
         self._t = 0
 
     def reset(self, *, seed: object = None, options: object = None) -> Any:
-        _ = (seed, options)
         self._t = 0
         return np.zeros(3, dtype=np.float32), {}
 
     def step(self, action: object) -> Any:
-        _ = action
         self._t += 1
         return np.zeros(3, dtype=np.float32), 0.0, self._t >= 2, False, {}
 

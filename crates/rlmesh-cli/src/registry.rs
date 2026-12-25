@@ -89,8 +89,6 @@ pub async fn registry_login(
     Ok(())
 }
 
-/// Implements docker's credential-helper protocol: the operation arrives as
-/// argv, its payload on stdin, and the response goes to stdout.
 pub async fn credential_helper(
     profiles: &mut ProfileStore,
     args: &CredentialHelperArgs,

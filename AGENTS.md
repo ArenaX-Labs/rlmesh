@@ -79,4 +79,5 @@ header, C# and JSDoc API docs, and proto comments. Keep their usage sections
 lines and license headers stay.
 
 Maintainer docs: `docs/layout.md`, `docs/local-dev.md`, `docs/testing.md`,
-`CONTRIBUTING.md`, and each binding's `MAINTAINING.md`.
+`CONTRIBUTING.md`, `crates/rlmesh-capi/DESIGN.md`, and each binding's
+`MAINTAINING.md`.

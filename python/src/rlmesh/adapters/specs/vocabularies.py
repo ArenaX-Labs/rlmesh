@@ -1,10 +1,4 @@
-"""Image, resample and rotation-encoding vocabularies (typing views over native sets).
-
-``IMAGE_LAYOUTS``, ``RESAMPLES``, ``CROP_MODES``, ``CHANNEL_ORDERS`` and
-``ROTATION_DIMS`` are defined in the ``rlmesh-adapters`` crate and re-exported
-through the native bindings. ``ImageLayout``/``Resample``/``CropMode``/
-``ChannelOrder``/``RotationEncoding`` are typing views of the same value sets.
-"""
+"""The vocabularies of a spec: the native sets, and typing views of them."""
 
 from typing import Literal, TypeAlias
 
@@ -29,7 +23,7 @@ RotationEncoding: TypeAlias = Literal[
 ]
 FitMode: TypeAlias = Literal["stretch", "crop", "pad"]
 
-# ``_aa`` names are PIL's; bare ``bicubic``/``lanczos3`` are absent so a spec cannot silently get the other library's kernel.
+# ``_aa`` names are PIL's; bare ``bicubic`` and ``lanczos3`` are left out, since the libraries' kernels differ.
 Resample: TypeAlias = Literal[
     "bilinear", "bilinear_aa", "bicubic_aa", "lanczos3_aa", "area"
 ]

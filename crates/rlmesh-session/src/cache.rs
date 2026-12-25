@@ -1,40 +1,3 @@
-//! The controller's input cache and history windows, built into the
-//! controller runtime so users write no cache code.
-//!
-//! [`InputCache`] is sans-IO: one slot per bound stream plus a ring as deep as
-//! the deepest window on it, fed sample by sample and snapshotted at each
-//! controller start.
-//!
-//! - **Snapshot.** Every input's newest sample, its seq and its conservative
-//!   age `now − capture + ε_pub + ε_self`, each capture time exposed.
-//! - **Fresh** means a conservative age within the entry's bound. A sample with
-//!   no clock mapping, or stamped in the future beyond the error bound
-//!   (`future_timestamp`), is never fresh.
-//! - **Stale required input:** with `allow: hold` it is delivered and flagged;
-//!   without, the start is skipped (`stale_input`).
-//! - **Never received** in this epoch: the start waits (`waiting_for`). Blank
-//!   inputs never wait.
-//! - **Windows** are the last `history` samples by seq, oldest first. A seq
-//!   gap inside the window skips starts (`window_gap`) until it is filled
-//!   ([`Inputs::recover`]) or a complete new window exists. An incomplete
-//!   window is never delivered: at episode start the start waits for a full
-//!   one, unless `allow: warmup` pads it by repeating the first sample.
-//! - **Epochs.** When the session's epoch advances (an `arm`), every state
-//!   stream is cleared ([`InputCache::advance`]) and samples from an older
-//!   epoch are dropped. Event streams keep their last value until a newer one
-//!   replaces it.
-//! - **Provenance.** Each snapshot records, per stream, the seq range used
-//!   (`based_on` for the chunks computed from it).
-//!
-//! [`Inputs`] is the network end: one subscription per bound stream, feeding
-//! the cache from the transport callback (which keeps draining while `predict`
-//! runs; windows and event streams warm from the host's history store on
-//! attach). [`Inputs::observe`] is a controller start: the snapshot, each sample it
-//! uses decoded and each entry's plan applied, so the values are what
-//! `predict` receives. [`Inputs::stats`] counts each input's samples received
-//! and lost, and a snapshot warns, at most once per input every
-//! [`LOSS_WARNING_GAP`], when an input that takes every sample lost some.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -52,7 +15,6 @@ use crate::sample::{Received, SampleSubscriber, SubscribeOptions};
 
 pub use rlmesh_protocol::cache::{Cached, InputCache, InputSnapshot, Skip, Snapshot};
 
-/// The least time between two warnings of one input's lost samples.
 pub const LOSS_WARNING_GAP: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,49 +36,28 @@ impl LossWarning {
     }
 }
 
-/// A controller start: each input as `predict` receives it, and the snapshot it
-/// came from (ages, staleness, padding, provenance: `obs.meta`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Observation {
-    /// The values, by entry, in controller order.
     pub values: Vec<(String, Value)>,
-    /// The snapshot.
     pub meta: Snapshot,
 }
 
 impl Observation {
-    /// The value of `entry`.
     pub fn value(&self, entry: &str) -> Option<&Value> {
         self.values.iter().find(|(e, _)| e == entry).map(|(_, v)| v)
     }
 }
 
-/// Why a start produced no observation.
 #[derive(Debug, thiserror::Error)]
 pub enum ObserveError {
-    /// The start is skipped.
     #[error("start skipped: {0:?}")]
     Skipped(Skip),
-    /// A sample did not decode (`decode_mismatch`).
     #[error("{entry}: {source}")]
-    Decode {
-        /// The entry.
-        entry: String,
-        /// Why.
-        source: SessionError,
-    },
-    /// A sample does not fit its plan.
+    Decode { entry: String, source: SessionError },
     #[error("{entry}: {source}")]
-    Apply {
-        /// The entry.
-        entry: String,
-        /// Why.
-        source: ApplyError,
-    },
+    Apply { entry: String, source: ApplyError },
 }
 
-/// A binding's inputs, fed from the network: the cache plus one
-/// subscription per bound stream.
 pub struct Inputs {
     binding: Binding,
     cache: Arc<Mutex<InputCache>>,
@@ -135,7 +76,6 @@ struct Decoded {
 }
 
 impl Inputs {
-    /// Subscribes to every stream `binding` reads, feeding a fresh cache.
     pub async fn open(participant: &Participant, binding: &Binding) -> Result<Self, SessionError> {
         let cache = Arc::new(Mutex::new(InputCache::new(binding)));
         let view = participant.authority_view();
@@ -173,8 +113,7 @@ impl Inputs {
                     }
                 }
             };
-            // An event stream warms too: it is published once per episode, so a
-            // controller attaching later would otherwise wait for it forever.
+            // An event is published once per episode: a late controller would wait for it forever.
             let options = SubscribeOptions {
                 on_sample: Some(Arc::new(feed)),
                 window: depth,
@@ -207,8 +146,6 @@ impl Inputs {
         })
     }
 
-    /// A controller start now: the snapshot, decoded and through each entry's
-    /// plan.
     pub fn observe(&self, now_session_ns: i64) -> Result<Observation, ObserveError> {
         let meta = self
             .snapshot(now_session_ns)
@@ -262,8 +199,6 @@ impl Inputs {
         Ok(Observation { values, meta })
     }
 
-    /// Each input bound to a part, in controller order: the samples its
-    /// subscription received and lost.
     pub fn stats(&self) -> Vec<InputStats> {
         self.binding
             .inputs
@@ -305,8 +240,6 @@ impl Inputs {
         }
     }
 
-    /// The snapshot at a controller start now (session time, this controller's
-    /// clock mapping).
     pub fn snapshot(&self, now_session_ns: i64) -> Result<Snapshot, Skip> {
         self.warn_losses(now_session_ns);
         let self_error = self
@@ -322,8 +255,6 @@ impl Inputs {
         }
     }
 
-    /// Fills each window's first gap from the host's history store (attach, swap and
-    /// recovery only). Returns how many samples arrived.
     pub async fn recover(&self, participant: &Participant) -> Result<usize, SessionError> {
         let gaps: Vec<(StreamSpec, Epoch, u64, u64)> = {
             let Ok(cache) = self.cache.lock() else {

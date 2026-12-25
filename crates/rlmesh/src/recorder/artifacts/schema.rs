@@ -1,5 +1,4 @@
-//! The per-episode artifact contract: the tree layout and the JSON records.
-//! Names and field spellings define the saved artifact layout.
+//! The names and spellings here are the saved layout.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -14,18 +13,9 @@ pub const EPISODE_PERTURBATIONS: &str = "perturbations.jsonl";
 pub const EPISODE_VIDEO_DIR: &str = "video";
 pub const TELEMETRY_WINDOWS: &str = "telemetry/windows.jsonl";
 
-/// `episodes/ep000001`: episode indices are 1-based.
+/// 1-based.
 pub fn episode_dir(episode_index: u32) -> String {
     format!("{EPISODES_PREFIX}ep{episode_index:06}")
-}
-
-pub fn episode_video(episode_index: u32, camera: &str, stream: RecordStream) -> String {
-    format!(
-        "{}/{EPISODE_VIDEO_DIR}/{}.{}.mp4",
-        episode_dir(episode_index),
-        sanitize_path_part(camera),
-        stream.as_str()
-    )
 }
 
 pub fn sanitize_path_part(value: &str) -> String {
@@ -46,17 +36,6 @@ pub fn sanitize_path_part(value: &str) -> String {
     }
 }
 
-pub fn is_safe_relative_path(path: &str) -> bool {
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') {
-        return false;
-    }
-    !path
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
-}
-
-/// The kind an attempt-relative path is listed under in `episode.json`
-/// `files`.
 pub fn infer_artifact_kind(path: &str) -> &'static str {
     if path == "attempt.json" {
         return "attempt";
@@ -90,7 +69,6 @@ pub fn infer_artifact_kind(path: &str) -> &'static str {
     "artifact"
 }
 
-/// Hardware and software provenance of the machine that ran an evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptStamp {
@@ -115,15 +93,13 @@ pub struct AttemptStamp {
     pub nvidia_driver: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cuda: Option<String>,
-    /// The ROCm release installed where the evaluation ran (`/opt/rocm`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rocm: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kernel: Option<String>,
 }
 
-/// `episodes/epNNNNNN/episode.json`, written once the episode dir is closed.
-/// `files` and `recordings` paths are attempt-relative.
+/// Paths are relative to the attempt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EpisodeJson {
@@ -136,8 +112,7 @@ pub struct EpisodeJson {
     pub env_index: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
-    /// The benchmark trial ordinal this episode walked; `None` when the run
-    /// named no trial base.
+    /// `None` when the run named no trial base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial_index: Option<u64>,
     pub reward: f64,
@@ -146,16 +121,14 @@ pub struct EpisodeJson {
     pub verdict: Verdict,
     pub terminated: bool,
     pub truncated: bool,
-    /// Why a run hook ended the episode; absent for every other episode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
     pub files: Vec<EpisodeFile>,
     pub recordings: Vec<EpisodeRecording>,
-    /// Per-episode invariant checks that tripped.
     #[serde(default)]
     pub flags: Vec<EpisodeFlag>,
-    /// FNV-1a 64 of the primary camera's reset frame, so different tasks
-    /// that reset into the same scene stand out.
+    /// FNV-1a 64 of the primary camera's reset frame: tasks that reset into the same scene share
+    /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_frame_hash: Option<String>,
 }
@@ -183,7 +156,7 @@ pub struct EpisodeTiming {
     pub duration_ms: u64,
 }
 
-/// `unknown` when the env reports no verdict; never inferred.
+/// `Unknown` when the env reports none; never inferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Verdict {
@@ -222,8 +195,7 @@ pub struct EpisodeRecording {
     pub height: u32,
 }
 
-/// `raw` is what the env produced, `perturbed` what the model received
-/// (after any observation transform), `extra` more raw cameras.
+/// `Raw` is what the env produced, `Perturbed` what the model received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordStream {
@@ -242,8 +214,6 @@ impl RecordStream {
     }
 }
 
-/// The `record` block: which videos and trajectory columns an
-/// episode writes, and for which episodes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RecordSpec {
@@ -259,10 +229,9 @@ pub struct VideoRecordSpec {
     pub extra: Vec<String>,
     pub fps: u32,
     pub when: RecordWhen,
-    /// Every Nth episode, 1-based inclusive: 1, 1+N, 1+2N, ….
+    /// Every Nth episode, from the first.
     pub every: u32,
-    /// Encode every Nth frame of a recorded episode. Playback fps stays as
-    /// configured, so a stride-k video plays k× faster than wall time.
+    /// The playback rate stays, so a stride of k plays k times faster than wall time.
     pub stride: u32,
 }
 
@@ -294,7 +263,6 @@ pub struct TrajectoryRecordSpec {
 }
 
 impl TrajectoryRecordSpec {
-    /// A trajectory is written when any column beyond `step`/`t_ns` is on.
     pub fn enabled(&self) -> bool {
         self.obs != TrajectoryStream::None
             || self.action != TrajectoryStream::None
@@ -319,8 +287,7 @@ impl Default for TrajectoryRecordSpec {
     }
 }
 
-/// `failures` keeps anything not proven a success; `successes` keeps only
-/// proven successes.
+/// `Failures` keeps anything not proven a success.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordWhen {

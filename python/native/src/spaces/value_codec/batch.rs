@@ -10,11 +10,10 @@ use rlmesh::binding::{Edge, Place};
 use super::ValueBackend;
 use super::codec::{
     encode_i64_sequence_bytes, note_undeclared, py_any_to_space_value_unchecked,
-    space_value_to_py_neutral, space_value_to_py_with_backend, tensor_from_shape,
-    validate_received_value,
+    space_value_to_py_neutral, space_value_to_py_with_backend, validate_received_value,
 };
-use super::normalization::normalize_space_value_input;
-use crate::spaces::tensor::{extract_tensor, wrap_native_tensor};
+use super::normalization::plain_value;
+use crate::spaces::tensor::{extract_tensor, make_tensor, wrap_native_tensor};
 use crate::spaces::utils::dtype_name;
 
 pub(crate) fn batched_space_values_to_py_with_backend<'py>(
@@ -141,7 +140,7 @@ fn py_any_to_batched_space_values_unchecked(
 
     match space.spec.as_ref() {
         Some(SpaceKind::Dict(spec)) => {
-            let normalized = normalize_space_value_input(value)?;
+            let normalized = plain_value(value)?;
             let dict = normalized.cast::<PyDict>()?;
             if dict.len() != spec.keys.len() {
                 note_undeclared(dict, &spec.keys, place)?;
@@ -244,8 +243,7 @@ fn py_any_to_batched_space_values_unchecked(
     }
 }
 
-/// The lanes of a numeric ndarray batch of a Box space, each a view of it: no element
-/// becomes a Python object on the way. Only for an exact `numpy.ndarray`: a subclass (a
+/// Views, so no element becomes a Python object. Only for an exact `numpy.ndarray`: a subclass (a
 /// masked array) says what its elements are through its own `tolist`.
 fn array_lanes<'py>(
     py: Python<'py>,
@@ -282,8 +280,6 @@ fn array_lanes<'py>(
     Ok(Some(lanes))
 }
 
-/// Neutral-backend batched decode: native tensors stay zero-copy where the
-/// backend can hand them over directly.
 pub(crate) fn batched_space_values_to_py_neutral<'py>(
     py: Python<'py>,
     values: &[SpaceValue],
@@ -365,7 +361,7 @@ fn batch_array_bytes<'py>(
     }
     let mut shape = vec![values.len()];
     shape.extend(space.shape.iter().map(|dim| *dim as usize));
-    tensor_from_shape(py, bytes, shape, dtype_name(space.dtype))
+    make_tensor(py, &bytes, shape, dtype_name(space.dtype))
 }
 
 fn batch_kind_err(space: &str) -> PyErr {
@@ -426,7 +422,7 @@ fn batched_items<'py>(
             .collect();
     }
 
-    let normalized = normalize_space_value_input(value)?;
+    let normalized = plain_value(value)?;
     if normalized.is_instance_of::<PyString>()
         || normalized.is_instance_of::<PyBytes>()
         || normalized.is_instance_of::<PyDict>()
@@ -459,13 +455,12 @@ mod tests {
     };
     use crate::spaces::ValueBackend;
     use crate::spaces::tensor::{extract_tensor, wrap_native_tensor};
-    use pyo3::Python;
     use rlmesh_spaces::spaces::BoxSpaceBuilder;
     use rlmesh_spaces::{DType, SpaceValue, Tensor};
 
     #[test]
     fn native_tensor_action_splits_into_lanes() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
                 .dtype(DType::Uint8)
                 .build()
@@ -507,7 +502,7 @@ mod tests {
 
     #[test]
     fn received_box_lanes_stack_into_one_tensor() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let space = BoxSpaceBuilder::scalar(0.0, 255.0, vec![2])
                 .dtype(DType::Uint8)
                 .build()
@@ -537,7 +532,7 @@ mod tests {
 
     #[test]
     fn batched_box_decode_propagates_inhomogeneous_shape_error() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             if py.import("numpy").is_err() {
                 return;
             }

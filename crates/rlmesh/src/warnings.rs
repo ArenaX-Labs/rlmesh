@@ -1,10 +1,9 @@
-//! Warnings with RLMesh's categories.
-
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::Result;
+use crate::per_process::PerProcess;
 
 /// A warning category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -138,12 +137,9 @@ fn deliver(warning: &Warning) -> Result<()> {
 
 #[allow(clippy::print_stderr)]
 fn default_handler(warning: &Warning) {
-    static SEEN: Mutex<Option<HashSet<(WarningCategory, String)>>> = Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|err| err.into_inner());
-    if seen
-        .get_or_insert_with(HashSet::new)
-        .insert((warning.category, warning.message.clone()))
-    {
+    static SEEN: PerProcess<Mutex<HashSet<(WarningCategory, String)>>> = PerProcess::new();
+    let mut seen = SEEN.lock();
+    if seen.insert((warning.category, warning.message.clone())) {
         eprintln!("rlmesh: {warning}");
     }
 }
@@ -164,7 +160,8 @@ pub(crate) fn work_context() -> Option<WorkContext> {
     WORK.with(|work| work.borrow().clone())
 }
 
-pub(crate) fn check_cancelled() -> Result<()> {
+#[doc(hidden)]
+pub fn check_cancelled() -> Result<()> {
     if work_context().is_some_and(|work| work.cancelled.load(std::sync::atomic::Ordering::SeqCst)) {
         Err(crate::Error::Cancelled)
     } else {

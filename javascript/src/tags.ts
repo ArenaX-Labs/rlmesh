@@ -18,7 +18,7 @@ export interface ActionForm {
   toWire(action: unknown, path: string): unknown;
 }
 
-/** The boxes of an action, in order. None when something else is in it. */
+/** None when something other than boxes is in it. */
 function boxesOf(space: Space): Box[] | undefined {
   if (isLeaf(space)) return space.type === "box" ? [space] : undefined;
   const children = Object.values(space).map(boxesOf);
@@ -49,7 +49,6 @@ export function actionForm(space: Space): ActionForm {
   return plainForm(space, actionJson(partsOf(boxes[0]!), parts ? clip : undefined));
 }
 
-/** An action that travels as the program has it. */
 const plainForm = (space: Space, tags?: object): ActionForm => ({
   json: spaceJson(space),
   tags,
@@ -57,7 +56,6 @@ const plainForm = (space: Space, tags?: object): ActionForm => ({
   toWire: (action, path) => arrange(space, action, path),
 });
 
-/** An action of several boxes, which travels as one array that joins them. */
 function joinedForm(space: Space, boxes: Box[]): ActionForm {
   const dtypes = [...new Set(boxes.map((box) => box.dtype))];
   const [dtype] = dtypes;

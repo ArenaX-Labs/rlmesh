@@ -5,8 +5,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyInt, PyList, PyMapping, PyTuple};
 use rlmesh_spaces::{DType, MetaMap, MetaValue};
 
-use super::normalization::normalize_metadata_value;
+use super::normalization::plain_value;
 use crate::spaces::tensor::extract_tensor;
+use crate::types::if_there;
 
 pub(crate) fn meta_map_to_pydict<'py>(
     py: Python<'py>,
@@ -20,7 +21,7 @@ pub(crate) fn meta_map_to_pydict<'py>(
 }
 
 pub(crate) fn py_any_to_meta_map(value: &Bound<'_, PyAny>) -> PyResult<MetaMap> {
-    let normalized = normalize_metadata_value(value)?;
+    let normalized = plain_value(value)?;
     if let Ok(dict) = normalized.cast::<PyDict>() {
         return fields(dict, "");
     }
@@ -33,7 +34,8 @@ pub(crate) fn py_any_to_meta_map(value: &Bound<'_, PyAny>) -> PyResult<MetaMap> 
 fn fields(dict: &Bound<'_, PyDict>, path: &str) -> PyResult<MetaMap> {
     let mut fields = BTreeMap::new();
     for (key, item) in dict.iter() {
-        let path = format!("{path}[{}]", key.repr()?);
+        // Not the object itself: PyO3 asks Python for its text, and drops a Ctrl-C that comes then.
+        let path = format!("{path}[{}]", key.repr()?.to_string_lossy());
         fields.insert(
             key.extract::<String>()?,
             py_any_to_meta_value(&item, &path)?,
@@ -78,7 +80,7 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
     if let Some(array) = numpy_value(value, path)? {
         return Ok(array);
     }
-    let normalized = normalize_metadata_value(value)?;
+    let normalized = plain_value(value)?;
 
     if normalized.is_none() {
         return Ok(MetaValue::Null);
@@ -90,7 +92,6 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
             rlmesh::binding::tensor_core(&tensor).clone(),
         ));
     }
-    // Match `bytes` before the sequence and integer paths: it is neither a list nor a scalar.
     if let Ok(bytes) = normalized.cast::<PyBytes>() {
         return Ok(MetaValue::Bytes(bytes.as_bytes().to_vec()));
     }
@@ -118,7 +119,7 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
     if let Ok(number) = normalized.extract::<i64>() {
         return Ok(MetaValue::Int(number));
     }
-    // An integer beyond i64 must not fall into the float branch and round silently.
+    // A larger integer must not become a rounded float below.
     if normalized.is_instance_of::<PyInt>() {
         return Err(PyValueError::new_err(format!(
             "metadata integer {normalized} at {path} does not fit int64; RLMesh metadata \
@@ -135,7 +136,7 @@ fn py_any_to_meta_value(value: &Bound<'_, PyAny>, path: &str) -> PyResult<MetaVa
     if normalized.hasattr("value")? {
         let enum_value = normalized.getattr("value")?;
         if !enum_value.is(&normalized)
-            && let Ok(meta_value) = py_any_to_meta_value(&enum_value, path)
+            && let Some(meta_value) = if_there(value.py(), py_any_to_meta_value(&enum_value, path))?
         {
             return Ok(meta_value);
         }
@@ -227,7 +228,7 @@ mod tests {
 
     #[test]
     fn meta_preserves_int_float_bytes_types_exactly() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let value = py
                 .eval(
                     pyo3::ffi::c_str!(
@@ -262,7 +263,7 @@ mod tests {
 
     #[test]
     fn meta_rejects_integers_wider_than_int64() {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             for source in [
                 pyo3::ffi::c_str!("{'n': 2**63}"),
                 pyo3::ffi::c_str!("{'n': -(2**63) - 1}"),

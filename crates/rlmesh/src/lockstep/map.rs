@@ -1,19 +1,13 @@
-//! A Gym env as a robot: its spaces and v1 tags become a robot map,
-//! and its observation and action leaves become part slabs.
-//!
-//! Every observation leaf lands in exactly one part, so the v1 bytes of an observation are
-//! recoverable bit for bit from the parts. A tagged leaf whose role has no core kind, or whose
-//! leaf does not fit the kind's layout, keeps the custom kind of its space at its key path,
-//! with the tag in `env_tags`. Each part carries its original keys (`gym_key`) and tag
-//! (`env_tags`) in `attrs`; the robot's first part carries the whole contract and handshake
-//! (`gym_env`), from which the driver rebuilds the spaces and this same map.
+//! Every observation leaf lands in exactly one part, so an observation comes back bit for bit.
+//! The robot's first part carries the contract (`gym_env`), from which the driver rebuilds the same
+//! map.
 
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use rlmesh_adapters::v1::{EnvTags, ObsLeaf, ObsNode, read_peer_tags};
 use rlmesh_session::wire::codec::MAX_DESCRIPTION_BYTES;
-use rlmesh_session::wire::{ChannelId, DType, Layout, PartLimits, PartSpec, ParticipantId};
+use rlmesh_session::wire::{DType, Layout, PartLimits, PartSpec, ParticipantId};
 use rlmesh_spaces::{AutoresetMode, EnvContract, SpaceKind, SpaceSpec};
 use serde_json::{Value, json};
 
@@ -24,60 +18,34 @@ use crate::lockstep::meta_json;
 use crate::lockstep::part_roles as roles;
 use crate::lockstep::space_json;
 
-/// What a driver needs to drive a Gym env it cannot handshake with: the
-/// contract and the handshake answers, carried in `gym_env` as plain JSON
-/// (spaces in their describe form with a Box's bounds by value, metadata as tagged meta JSON).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GymEnvInfo {
-    /// The v1 env contract (spaces, metadata and tags, `num_envs`,
-    /// autoreset).
     pub contract: EnvContract,
-    /// The workflow edition the env declares.
     pub workflow_edition: String,
-    /// Its handshake capabilities (`subset_step`).
     pub capabilities: Vec<String>,
-    /// The edition values it publishes for its driver to apply; `None` from an
-    /// env built before they were published.
+    /// `None` from an env built before they were published.
     pub driver_defaults: Option<DriverDefaults>,
 }
 
-/// The most bytes one lane's observation and action take together: what one message carries.
+/// What one message carries.
 const MAX_LANE_BYTES: usize = 1 << 30;
-/// The most bytes of the keys that lead to one array: every part repeats its own.
+/// Every part repeats its own keys.
 const MAX_KEY_BYTES: usize = 4096;
-/// The most levels one metadata value nests: `serde_json` opens 127 containers, and three hold it.
+/// `serde_json` opens 127 containers, and three hold the value.
 const MAX_METADATA_LEVELS: usize = 124;
-/// The most lanes a served env has.
 const MAX_LANES: u32 = 1 << 20;
 
-/// The handshake capability of an env whose lanes step and reset
-/// individually (v1's `subset_step`).
 pub const SUBSET_STEP: &str = "subset_step";
 
 impl GymEnvInfo {
-    /// Whether lanes step and reset individually (`subset_step`).
     pub fn subset_step(&self) -> bool {
         self.capabilities.iter().any(|c| c == SUBSET_STEP)
     }
 
-    /// The ticks the env plays per chunk, as it declares under
-    /// [`ENV_CHUNK_KEY`](crate::ENV_CHUNK_KEY): 1 when it declares none. Read the way
-    /// `Model.run` reads it, for a custom driver's
-    /// [`ChunkSchedule`](crate::binding::runtime::ChunkSchedule).
-    ///
-    /// # Errors
-    /// [`GymError::Config`] for a declaration that is not a whole number of actions from 1 to
-    /// [`MAX_REPLAN_EVERY`](crate::binding::runtime::MAX_REPLAN_EVERY).
     pub fn env_chunk(&self) -> Result<u32, GymError> {
         crate::clock::declared_env_chunk(&self.contract).map_err(GymError::Config)
     }
 
-    /// The env's tick rate in steps per second, as it declares under
-    /// [`ENV_TICK_HZ_KEY`](crate::ENV_TICK_HZ_KEY) or describes on the pair: `None` when it
-    /// declares none. Read the way `Model.run` reads it.
-    ///
-    /// # Errors
-    /// [`GymError::Config`] for a declaration that is not a positive number.
     pub fn tick_hz(&self) -> Result<Option<f64>, GymError> {
         crate::clock::declared_tick_hz(&self.contract).map_err(GymError::Config)
     }
@@ -99,15 +67,14 @@ impl GymEnvInfo {
         info
     }
 
-    /// What its driver assumes: what it published, else [`DriverDefaults::unpublished`].
     pub fn driver_defaults(&self) -> DriverDefaults {
         self.driver_defaults
             .clone()
             .unwrap_or_else(DriverDefaults::unpublished)
     }
 
-    /// Parses a `gym_env` attribute: JSON text in a JSON string, as an attribute's own numbers
-    /// are rounded to doubles and `1.0` there is `1`.
+    /// JSON text in a JSON string: an attribute's own numbers are rounded to doubles, and `1.0`
+    /// there is `1`.
     pub fn from_attr(text: &str) -> Result<Self, GymError> {
         let bad = |why: String| GymError::Map(format!("gym_env: {why}"));
         let value: Value = serde_json::from_str::<String>(text)
@@ -140,8 +107,6 @@ impl GymEnvInfo {
     }
 }
 
-/// An env contract as JSON: spaces, metadata and tags, `num_envs`,
-/// autoreset.
 pub fn contract_to_json(c: &EnvContract) -> Value {
     let space = |spec: &Option<SpaceSpec>| {
         spec.as_ref()
@@ -159,8 +124,7 @@ pub fn contract_to_json(c: &EnvContract) -> Value {
     })
 }
 
-/// The inverse of [`contract_to_json`]. A peer's spaces are held to the
-/// builders' invariants, as a v1 handshake holds them.
+/// A peer's spaces must hold the builders' invariants.
 pub fn contract_from_json(c: &Value) -> Result<EnvContract, GymError> {
     let bad = |why: String| GymError::Map(format!("env contract: {why}"));
     let spaces = space_json::read_spaces(c).map_err(bad)?;
@@ -217,61 +181,47 @@ fn check_metadata(metadata: &Value) -> Result<(), GymError> {
     Ok(())
 }
 
-/// One fundamental leaf of a Gym space.
 #[derive(Clone, Debug)]
 pub struct Leaf {
-    /// Its keys from the root.
     pub keys: Vec<KeySeg>,
-    /// Its space, a Box without its bounds.
+    /// A Box without its bounds.
     pub spec: SpaceSpec,
-    /// Bytes per lane (`None`: text, variable).
+    /// `None`: text, of variable size.
     pub lane_bytes: Option<usize>,
 }
 
-/// Where a part field's bytes come from: a byte range of one leaf's lane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldSource {
-    /// The leaf.
     pub leaf: usize,
-    /// Byte offset in the leaf's lane.
     pub offset: usize,
-    /// Byte length.
     pub len: usize,
 }
 
-/// One part of a Gym robot.
 #[derive(Clone, Debug)]
 pub struct PartMap {
-    /// The part as normalised (channel 0 until a host assigns one).
+    /// Channel 0 until a host assigns one.
     pub spec: PartSpec,
-    /// Its packed layout.
     pub layout: Layout,
-    /// One source per field, in payload order.
+    /// In payload order.
     pub sources: Vec<FieldSource>,
-    /// The slab is the leaf's own bytes (one whole leaf, 8-aligned lanes),
-    /// so it is not copied either way.
+    /// The part is one whole leaf with 8-aligned lanes, so it is not copied either way.
     pub zero_copy: bool,
 }
 
-/// The observation or the action side of a Gym robot.
 #[derive(Clone, Debug, Default)]
 pub struct Side {
-    /// The space's leaves, in canonical (pre-) order.
+    /// In canonical (pre-) order.
     pub leaves: Vec<Leaf>,
-    /// Its parts, in declaration order.
+    /// In declaration order.
     pub parts: Vec<PartMap>,
 }
 
-/// A Gym env as a robot.
 #[derive(Clone, Debug)]
 pub struct GymMap {
-    /// The authored robot map, JSON in declaration order.
+    /// In declaration order.
     pub robot_json: String,
-    /// Observation leaves and parts.
     pub observation: Side,
-    /// Action leaves and parts.
     pub action: Side,
-    /// The contract and handshake.
     pub info: GymEnvInfo,
 }
 
@@ -361,7 +311,6 @@ fn walk(spec: &SpaceSpec, keys: &mut Vec<KeySeg>, out: &mut Vec<Leaf>) -> Result
     Ok(())
 }
 
-/// The leaves of a space in canonical order.
 pub fn leaves(spec: &SpaceSpec) -> Result<Vec<Leaf>, GymError> {
     let mut out = Vec::new();
     walk(spec, &mut Vec::new(), &mut out)?;
@@ -377,11 +326,7 @@ fn tag_at<'t>(node: &'t ObsNode, keys: &[KeySeg]) -> Option<&'t ObsLeaf> {
     }
 }
 
-/// The v1 tags a contract publishes, and each key of them this build does not know and skipped;
-/// `None` when it is untagged.
-///
-/// # Errors
-/// [`GymError::Map`] for a value it cannot read, naming the tag.
+/// Beside the tags, the keys this build does not know and skipped.
 pub fn contract_tags(contract: &EnvContract) -> Result<Option<(EnvTags, Vec<String>)>, GymError> {
     let published = contract
         .metadata
@@ -472,8 +417,7 @@ fn custom_kind(leaf: &Leaf, hz: f64) -> Result<(String, DeclKeys), GymError> {
 }
 
 impl GymMap {
-    /// The robot map of a Gym env with `info`'s contract, at a notional
-    /// rate of `hz` (lockstep never paces).
+    /// `hz` is notional: lockstep never paces.
     pub fn new(info: GymEnvInfo, hz: f64) -> Result<Self, GymError> {
         if info.contract.num_envs > MAX_LANES {
             return Err(bad(format!(
@@ -887,7 +831,6 @@ impl GymMap {
         Ok(true)
     }
 
-    /// The part with `path`.
     pub fn part(&self, path: &str) -> Option<&PartMap> {
         self.observation
             .parts
@@ -896,12 +839,10 @@ impl GymMap {
             .find(|p| p.spec.path.as_str() == path)
     }
 
-    /// Every part, observations first.
     pub fn parts(&self) -> impl Iterator<Item = &PartMap> {
         self.observation.parts.iter().chain(&self.action.parts)
     }
 
-    /// Takes each part's channel id from the declared parts (by path).
     pub fn bind_channels(&mut self, declared: &[PartSpec]) -> Result<(), GymError> {
         for part in self
             .observation
@@ -928,19 +869,6 @@ impl GymMap {
             part.spec.owner = found.owner.clone();
         }
         Ok(())
-    }
-
-    /// Numbers the parts 1, 2, ... (no host: the in-process path).
-    pub fn number_channels(&mut self) {
-        for (i, part) in self
-            .observation
-            .parts
-            .iter_mut()
-            .chain(self.action.parts.iter_mut())
-            .enumerate()
-        {
-            part.spec.channel = ChannelId(i as u32 + 1);
-        }
     }
 }
 
@@ -982,7 +910,6 @@ fn part_map(draft: Draft, spec: PartSpec, leaves: &[Leaf]) -> Result<PartMap, Gy
     })
 }
 
-/// Packs a side's leaf slabs (`lanes` lanes each) into one slab per part.
 pub fn pack(side: &Side, leaves: &[Bytes], lanes: usize) -> Result<Vec<Bytes>, GymError> {
     if leaves.len() != side.leaves.len() {
         return Err(GymError::Malformed(format!(
@@ -1029,7 +956,6 @@ pub fn pack(side: &Side, leaves: &[Bytes], lanes: usize) -> Result<Vec<Bytes>, G
         .collect()
 }
 
-/// Unpacks one slab per part (in part order) into the side's leaf slabs.
 pub fn unpack(side: &Side, slabs: &[Bytes], lanes: usize) -> Result<Vec<Bytes>, GymError> {
     if slabs.len() != side.parts.len() {
         return Err(GymError::Malformed(format!(

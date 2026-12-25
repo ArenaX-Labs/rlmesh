@@ -1,5 +1,3 @@
-//! `Box` and its bounds.
-
 use std::fmt;
 
 use rlmesh_spaces::scalar::{Scalar, decode_scalars};
@@ -82,9 +80,9 @@ impl fmt::Display for Bound {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum BoxBound {
-    /// One bound for every element (`uniform` and `typed_uniform`).
+    /// One bound for every element.
     Uniform(Bound),
-    /// One bound per element (`elementwise` and `typed_elementwise`).
+    /// One bound per element.
     Elementwise(Vec<Bound>),
 }
 
@@ -94,25 +92,19 @@ pub enum BoxBound {
 pub enum BoundsKind {
     /// `"unbounded"`.
     Unbounded,
-    /// `"uniform"`: one float pair.
+    /// `"uniform"`: one pair.
     Uniform,
-    /// `"elementwise"`: float pairs per element.
+    /// `"elementwise"`: a pair per element.
     Elementwise,
-    /// `"typed_uniform"`: one pair in the dtype's domain.
-    TypedUniform,
-    /// `"typed_elementwise"`: pairs per element in the dtype's domain.
-    TypedElementwise,
 }
 
 impl BoundsKind {
-    /// The canonical spelling (`"typed_uniform"`).
+    /// The canonical spelling (`"uniform"`).
     pub fn as_str(self) -> &'static str {
         match self {
             BoundsKind::Unbounded => "unbounded",
             BoundsKind::Uniform => "uniform",
             BoundsKind::Elementwise => "elementwise",
-            BoundsKind::TypedUniform => "typed_uniform",
-            BoundsKind::TypedElementwise => "typed_elementwise",
         }
     }
 }
@@ -175,11 +167,9 @@ impl Box {
     /// How the bounds are stored: `None` when the spec has no bounds.
     pub fn bounds_kind(&self) -> Option<BoundsKind> {
         Some(match self.wire_bounds()? {
-            BoxBounds::Unbounded(_) => BoundsKind::Unbounded,
-            BoxBounds::Uniform(_) => BoundsKind::Uniform,
-            BoxBounds::Elementwise(_) => BoundsKind::Elementwise,
-            BoxBounds::TypedUniform(_) => BoundsKind::TypedUniform,
-            BoxBounds::TypedElementwise(_) => BoundsKind::TypedElementwise,
+            BoxBounds::Unbounded => BoundsKind::Unbounded,
+            BoxBounds::Uniform { .. } => BoundsKind::Uniform,
+            BoxBounds::Elementwise { .. } => BoundsKind::Elementwise,
         })
     }
 
@@ -197,27 +187,15 @@ impl Box {
                 .map(|scalars| scalars.into_iter().map(|s| typed_bound(s, dtype)).collect())
                 .unwrap_or_default()
         };
-        let floats = |values: &[f64]| values.iter().map(|v| Bound::Float(*v)).collect();
         Some(match self.wire_bounds()? {
-            BoxBounds::Unbounded(_) => return None,
-            BoxBounds::Uniform(b) => (
-                BoxBound::Uniform(Bound::Float(b.low)),
-                BoxBound::Uniform(Bound::Float(b.high)),
+            BoxBounds::Unbounded => return None,
+            BoxBounds::Uniform { low, high } => (
+                BoxBound::Uniform(*typed(low).first()?),
+                BoxBound::Uniform(*typed(high).first()?),
             ),
-            BoxBounds::Elementwise(b) => (
-                BoxBound::Elementwise(floats(&b.low)),
-                BoxBound::Elementwise(floats(&b.high)),
-            ),
-            BoxBounds::TypedUniform(b) => {
-                let (low, high) = (typed(&b.low), typed(&b.high));
-                (
-                    BoxBound::Uniform(*low.first()?),
-                    BoxBound::Uniform(*high.first()?),
-                )
-            }
-            BoxBounds::TypedElementwise(b) => (
-                BoxBound::Elementwise(typed(&b.low)),
-                BoxBound::Elementwise(typed(&b.high)),
+            BoxBounds::Elementwise { low, high } => (
+                BoxBound::Elementwise(typed(low)),
+                BoxBound::Elementwise(typed(high)),
             ),
         })
     }

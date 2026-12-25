@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import threading
+import warnings
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -64,6 +65,78 @@ def _step_event(info: dict[str, Any] | None = None, read: Any = None) -> StepEve
         step_ms=0.0,
         read=read if read is not None else (lambda _item: None),
     )
+
+
+def _play(hooks: Any, *events: StepEvent, reward: float = 1.0) -> None:
+    hooks.on_episode_start(episode=0, seed=0)
+    for event in events:
+        hooks.on_step(event)
+    hooks.on_episode_end(_episode(0, reward=reward, success=True))
+
+
+class _CountsReads:
+    num_envs = 1
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    @property
+    def contract(self) -> None:
+        self.reads += 1
+
+    def frame_sources(self) -> Any:
+        from rlmesh._models._view import FrameSources
+
+        self.reads += 1
+        return FrameSources(roles=(), render_label=None, render=None)
+
+
+class _OneStep(gym.Env[Any, Any]):
+    observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+    action_space = gym.spaces.Discrete(2)
+
+    def __init__(self, render_mode: str | None = None) -> None:
+        self.render_mode = render_mode
+        self.renders = 0
+
+    def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+        return np.zeros(1, np.float32), {}
+
+    def step(self, action: object) -> Any:
+        return np.zeros(1, np.float32), 1.0, True, False, {}
+
+    def render(self) -> Any:
+        self.renders += 1
+        return np.zeros((32, 32, 3), np.uint8)
+
+
+class _Camera(gym.Env[Any, Any]):
+    observation_space = gym.spaces.Dict(
+        {"cam": gym.spaces.Box(0, 255, (16, 16, 3), np.uint8)}
+    )
+    action_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
+
+    def __init__(self, length: int) -> None:
+        self.length = length
+
+    def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+        self.steps = 0
+        return self._observe(), {}
+
+    def step(self, action: object) -> Any:
+        self.steps += 1
+        done = self.steps >= self.length
+        info = {"is_success": True} if done else {}
+        return self._observe(), 1.0, done, False, info
+
+    def _observe(self) -> Any:
+        return {"cam": np.full((16, 16, 3), 40 + self.steps * 20, np.uint8)}
+
+
+_CAMERA_TAGS = adapt.EnvTags(
+    observation={"cam": adapt.ImageTag(role=adapt.IMAGE_PRIMARY)},
+    action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
+)
 
 
 def test_add_records_schema_and_metrics() -> None:
@@ -205,9 +278,7 @@ def test_export_folder_clears_stale_media(tmp_path: Path) -> None:
 
     rec1 = Recorder()
     hooks = rec1.capture(model="m", env="e", task="t", cameras=["cam0"])
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=lambda _item: img))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=lambda _item: img))
     rec1.export(dest)
     assert (dest / rec1.workloads[0].episodes[0].media[0].path).is_file()
     rec1.close()
@@ -224,10 +295,7 @@ def test_capture_records_av1_mp4(tmp_path: Path) -> None:
     img = np.full((32, 32, 3), 128, dtype=np.uint8)
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
 
-    hooks.on_episode_start(episode=0, seed=7)
-    for _ in range(5):
-        hooks.on_step(_step_event(read=lambda _item: img))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, *[_step_event(read=lambda _item: img)] * 5)
 
     ref = rec.workloads[0].episodes[0].media[0]
     assert ref.kind == "video" and ref.format == "mp4"
@@ -266,9 +334,7 @@ def test_capture_multi_camera_records_each(tmp_path: Path) -> None:
     img = np.full((32, 32, 3), 64, dtype=np.uint8)
     hooks = rec.capture(model="m", env="e", task="t", cameras=["front", "wrist"])
 
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=lambda _item: img))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=lambda _item: img))
 
     media = rec.workloads[0].episodes[0].media
     assert sorted(m.camera for m in media) == ["front", "wrist"]
@@ -288,10 +354,7 @@ def test_capture_records_render_source(tmp_path: Path) -> None:
     rec = Recorder(fps=20)
     session: Any = _context(_Client(), None)
     hooks = rec.capture(model="m", env="e", task="t", binding=session)
-    hooks.on_episode_start(episode=0, seed=0)
-    for _ in range(4):
-        hooks.on_step(_step_event())
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, *[_step_event()] * 4)
 
     media = rec.workloads[0].episodes[0].media
     assert [m.camera for m in media] == ["render"]
@@ -304,38 +367,7 @@ def test_capture_records_render_source(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("path", ["bind", "native"])
 def test_capture_smoke_with_a_real_run(tmp_path: Path, path: str) -> None:
-    class _ImageEnv:
-        def __init__(self) -> None:
-            self.metadata: dict[str, object] = {}
-            self.observation_space = gym.spaces.Dict(
-                {"cam": gym.spaces.Box(0, 255, shape=(16, 16, 3), dtype=np.uint8)}
-            )
-            self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
-            self._step = 0
-
-        def _obs(self) -> dict[str, object]:
-            return {"cam": np.full((16, 16, 3), 40 + self._step * 20, dtype=np.uint8)}
-
-        def reset(
-            self, *, seed: object = None, options: object = None
-        ) -> tuple[dict[str, object], dict[str, object]]:
-            self._step = 0
-            return self._obs(), {"seed": seed}
-
-        def step(
-            self, action: object
-        ) -> tuple[dict[str, object], float, bool, bool, dict[str, object]]:
-            self._step += 1
-            return self._obs(), 1.0, self._step >= 2, False, {"action": action}
-
-        def close(self) -> None:
-            pass
-
-    tags = adapt.EnvTags(
-        observation={"cam": adapt.ImageTag(role=adapt.IMAGE_PRIMARY)},
-        action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-    )
-    env = adapt.tag(_ImageEnv(), tags)
+    env = adapt.tag(_Camera(2), _CAMERA_TAGS)
 
     from rlmesh.numpy import Model
 
@@ -403,37 +435,6 @@ def test_native_capture_records_render_of_a_local_env(tmp_path: Path) -> None:
 def test_record_writes_the_episode_artifact_tree_of_a_run(tmp_path: Path) -> None:
     from rlmesh.numpy import Model
 
-    class _ImageEnv:
-        def __init__(self) -> None:
-            self.metadata: dict[str, object] = {}
-            self.observation_space = gym.spaces.Dict(
-                {"cam": gym.spaces.Box(0, 255, shape=(16, 16, 3), dtype=np.uint8)}
-            )
-            self.action_space = gym.spaces.Box(-1.0, 1.0, shape=(1,), dtype=np.float32)
-            self._step = 0
-
-        def reset(self, *, seed: object = None, options: object = None) -> Any:
-            self._step = 0
-            return {"cam": np.zeros((16, 16, 3), np.uint8)}, {}
-
-        def step(self, action: object) -> Any:
-            self._step += 1
-            done = self._step >= 3
-            return (
-                {"cam": np.zeros((16, 16, 3), np.uint8)},
-                1.0,
-                done,
-                False,
-                ({"is_success": True} if done else {}),
-            )
-
-        def close(self) -> None:
-            pass
-
-    tags = adapt.EnvTags(
-        observation={"cam": adapt.ImageTag(role=adapt.IMAGE_PRIMARY)},
-        action=adapt.Action(adapt.Actuator(adapt.ACTION_GRIPPER, dim=1)),
-    )
     rec = Recorder()
     hooks = rec.record(
         model="zeros",
@@ -444,7 +445,7 @@ def test_record_writes_the_episode_artifact_tree_of_a_run(tmp_path: Path) -> Non
         },
     )
     Model(lambda obs: np.zeros(1, np.float32), spec=rlmesh.NO_ADAPTER).run(
-        adapt.tag(_ImageEnv(), tags), seeds=[5, 6], hooks=hooks
+        adapt.tag(_Camera(3), _CAMERA_TAGS), seeds=[5, 6], hooks=hooks
     )
     out = rec.export(tmp_path / "bundle")
     document = json.loads((out / "result.json").read_text())
@@ -476,15 +477,12 @@ def test_a_run_after_a_failed_one_keeps_every_episode_already_recorded(
 
     others_ended, failing = threading.Event(), threading.Event()
 
-    class _Env(gym.Env[Any, Any]):
-        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
-        action_space = gym.spaces.Discrete(2)
-
+    class _Env(_OneStep):
         def reset(self, *, seed: Any = None, options: Any = None) -> Any:
             self._seed = seed
             if seed == 3:
                 others_ended.set()
-            return np.zeros(1, np.float32), {}
+            return super().reset()
 
         def step(self, action: object) -> Any:
             if self._seed == 0:
@@ -523,16 +521,6 @@ def test_an_episode_a_failed_run_did_not_report_takes_no_later_one_s_files(
 ) -> None:
     from rlmesh.numpy import Model
 
-    class _Env(gym.Env[Any, Any]):
-        observation_space = gym.spaces.Box(-1.0, 1.0, (1,), np.float32)
-        action_space = gym.spaces.Discrete(2)
-
-        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
-            return np.zeros(1, np.float32), {}
-
-        def step(self, action: object) -> Any:
-            return np.zeros(1, np.float32), 1.0, True, False, {}
-
     class _Fails(rlmesh.RunHooks):
         def on_episode_end(self, result: EpisodeResult) -> None:
             if result.seed == 1:
@@ -542,14 +530,84 @@ def test_an_episode_a_failed_run_did_not_report_takes_no_later_one_s_files(
     hooks = [_Fails(), rec.record(model="m", env="e")]
     model = Model(lambda _: 0)
     with pytest.raises(RuntimeError, match="boom"):
-        model.run(_Env(), seeds=[0, 1, 2], hooks=hooks)
-    model.run(_Env(), seeds=[10, 11], hooks=hooks)
+        model.run(_OneStep(), seeds=[0, 1, 2], hooks=hooks)
+    model.run(_OneStep(), seeds=[10, 11], hooks=hooks)
 
     out = rec.export(tmp_path / "bundle")
     workload = json.loads((out / "result.json").read_text())["workloads"][0]
     records = (out / workload["artifactRoot"]).glob("episodes/*/episode.json")
     kept = sorted(json.loads(path.read_text())["seed"] for path in records)
     assert kept == [e["seed"] for e in workload["episodes"]] == [0, 10, 11]
+
+
+@pytest.mark.parametrize(
+    ("given", "recorded"), [({"seeds": [41, 42]}, [41, 42]), ({"episodes": 2}, [7, 7])]
+)
+def test_an_episode_is_recorded_under_the_run_s_seed_before_the_env_s(
+    tmp_path: Path, given: dict[str, Any], recorded: list[int]
+) -> None:
+    from rlmesh.numpy import Model
+
+    class _Env(_OneStep):
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            return super().reset()[0], {"seed": 7}
+
+        def step(self, action: object) -> Any:
+            return *super().step(action)[:4], {"seed": 8}
+
+    rec = Recorder()
+    Model(lambda _: 0).run(_Env(), hooks=rec.record(model="m", env="e"), **given)
+    out = rec.export(tmp_path / "bundle")
+    workload = json.loads((out / "result.json").read_text())["workloads"][0]
+    records = sorted((out / workload["artifactRoot"]).glob("episodes/*/episode.json"))
+    assert [json.loads(path.read_text())["seed"] for path in records] == recorded
+    assert [episode["seed"] for episode in workload["episodes"]] == recorded
+
+
+def test_a_bundle_numbers_the_episodes_as_the_run_does(tmp_path: Path) -> None:
+    from rlmesh.numpy import Model
+
+    others_ended = threading.Event()
+
+    class _Env(_OneStep):
+        def reset(self, *, seed: Any = None, options: Any = None) -> Any:
+            self._seed = seed
+            if seed == 12:
+                others_ended.set()
+            return super().reset()
+
+        def step(self, action: object) -> Any:
+            if self._seed == 10:
+                assert others_ended.wait(30)
+            return super().step(action)
+
+    ended: list[int | None] = []
+
+    class _Ended(rlmesh.RunHooks):
+        def on_episode_end(self, result: EpisodeResult) -> None:
+            ended.append(result.seed)
+
+    rec = Recorder()
+    record = rec.record(model="m", env="e")
+    hooks = [_Ended(), record, rec.capture(model="m", env="e", cameras=[])]
+    for seeds in ([10, 11, 12], [20, 21, 22]):
+        server = rlmesh.EnvServer([_Env(), _Env()], "127.0.0.1:0/env")
+        server.start()
+        try:
+            Model(lambda _: 0).run(server.address, seeds=seeds, hooks=hooks)
+        finally:
+            server.shutdown()
+
+    assert ended[0] == 11
+    out = rec.export(tmp_path / "bundle")
+    recorded, captured = json.loads((out / "result.json").read_text())["workloads"]
+    expected = list(enumerate([10, 11, 12, 20, 21, 22]))
+    for workload in (recorded, captured):
+        assert [(e["index"], e["seed"]) for e in workload["episodes"]] == expected
+    tree = out / recorded["artifactRoot"] / "episodes"
+    for index, seed in expected:
+        episode = json.loads((tree / f"ep{index + 1:06}" / "episode.json").read_text())
+        assert episode["seed"] == seed
 
 
 def test_another_thread_reads_the_document_while_the_recorder_warns() -> None:
@@ -660,9 +718,7 @@ def test_auto_discovery_records_image_role_named_render() -> None:
 
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", binding=session)
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=read))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=read))
 
     media = rec.workloads[0].episodes[0].media
     assert [m.camera for m in media] == ["render()", "render"]
@@ -690,9 +746,7 @@ def test_auto_discovery_reads_render_role_without_render_source() -> None:
 
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", binding=session)
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=read))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=read))
 
     media = rec.workloads[0].episodes[0].media
     assert [m.camera for m in media] == ["render"]
@@ -706,9 +760,7 @@ def test_media_paths_unique_across_workloads(tmp_path: Path) -> None:
     paths = []
     for model in ("a", "b"):
         hooks = rec.capture(model=model, env="e", task="t", cameras=["cam0"])
-        hooks.on_episode_start(episode=0, seed=0)
-        hooks.on_step(_step_event(read=lambda _item: img))
-        hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+        _play(hooks, _step_event(read=lambda _item: img))
         paths.append(rec.workloads[-1].episodes[0].media[0].path)
 
     assert paths[0] != paths[1]
@@ -722,9 +774,7 @@ def test_colliding_camera_names_get_distinct_paths(tmp_path: Path) -> None:
     img = np.full((32, 32, 3), 90, dtype=np.uint8)
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam/left", "cam left"])
 
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=lambda _item: img))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=lambda _item: img))
 
     media = rec.workloads[0].episodes[0].media
     assert len({m.path for m in media}) == 2
@@ -742,9 +792,7 @@ def test_env_video_eager_copy_survives_overwrite(
     hooks = rec.capture(model="m", env="e", task="t")
 
     src.write_bytes(b"AAAA-ep0")
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(info={"video_artifact_path": str(src)}))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(info={"video_artifact_path": str(src)}))
 
     src.write_bytes(b"BBBB-ep1")
     hooks.on_episode_start(episode=1, seed=1)
@@ -800,59 +848,60 @@ def test_env_videos_of_overlapping_episodes_stay_with_their_own(
     assert videos == [["of 0"], ["of 1"], [], []]
 
 
+def test_each_run_of_one_capture_records_its_own_env() -> None:
+    from rlmesh.numpy import Model
+
+    rec = Recorder()
+    hooks = rec.capture(model="m", env="e")
+    envs = [_OneStep("rgb_array"), _OneStep(), _OneStep("rgb_array")]
+    with warnings.catch_warnings(record=True) as raised:
+        warnings.simplefilter("always")
+        for env in envs:
+            Model(lambda _: 0).run(env, seeds=[0], hooks=hooks)
+    assert ["no render()" in str(warning.message) for warning in raised] == [True]
+    assert [env.renders for env in envs] == [1, 0, 1]
+    media = [episode.media for episode in rec.workloads[0].episodes]
+    assert [[m.camera for m in each] for each in media] == [["render"], [], ["render"]]
+
+
+def test_a_capture_listed_after_a_hook_that_stops_the_start_still_records() -> None:
+    from rlmesh.numpy import Model
+
+    class _Stops(rlmesh.RunHooks):
+        def on_run_start(self, context: object) -> None:
+            raise rlmesh.StopRun("before the first")
+
+    rec = Recorder()
+    hooks = [_Stops(), rec.capture(model="m", env="e")]
+    with Model(lambda _: 0).bind(_OneStep("rgb_array"), hooks=hooks) as binding:
+        binding.reset(seed=1)
+        binding.step()
+    workload = rec.workloads[0]
+    assert workload.stop_reason == "before the first"
+    assert [[m.camera for m in e.media] for e in workload.episodes] == [["render"]]
+
+
 def test_capture_defers_camera_discovery_to_first_step() -> None:
     rec = Recorder()
 
-    class _Spy:
-        reads = 0
-        num_envs = 1
-
-        @property
-        def contract(self) -> None:
-            type(self).reads += 1
-            return None
-
-        def frame_sources(self) -> Any:
-            type(self).reads += 1
-            from rlmesh._models._view import FrameSources
-
-            return FrameSources(roles=(), render_label=None, render=None)
-
-    spy: Any = _Spy()
+    spy: Any = _CountsReads()
     hooks = rec.capture(model="m", env="e", task="t", binding=spy)
-    assert _Spy.reads == 0
+    assert spy.reads == 0
 
     hooks.on_episode_start(episode=0, seed=0)
     with pytest.warns(UserWarning, match="no render.* or image roles"):
         hooks.on_step(_step_event())
-    assert _Spy.reads >= 1
+    assert spy.reads >= 1
 
 
 def test_explicit_empty_cameras_skips_discovery() -> None:
     rec = Recorder()
 
-    class _Spy:
-        reads = 0
-        num_envs = 1
-
-        @property
-        def contract(self) -> None:
-            type(self).reads += 1
-            return None
-
-        def frame_sources(self) -> Any:
-            type(self).reads += 1
-            from rlmesh._models._view import FrameSources
-
-            return FrameSources(roles=(), render_label=None, render=None)
-
-    spy: Any = _Spy()
+    spy: Any = _CountsReads()
     hooks = rec.capture(model="m", env="e", task="t", cameras=[], binding=spy)
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event())
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event())
 
-    assert _Spy.reads == 0
+    assert spy.reads == 0
     assert rec.workloads[0].episodes[0].media == ()
 
 
@@ -868,10 +917,7 @@ def test_transient_read_error_skips_frame_keeps_camera() -> None:
         return img
 
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
-    hooks.on_episode_start(episode=0, seed=0)
-    for _ in range(3):
-        hooks.on_step(_step_event(read=read))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, *[_step_event(read=read)] * 3)
 
     ref = rec.workloads[0].episodes[0].media[0]
     assert ref.camera == "cam0" and ref.frame_count == 2
@@ -901,9 +947,7 @@ def test_capture_hook_guards_encode_errors() -> None:
 def test_capture_metrics_only_when_no_media() -> None:
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t")
-    hooks.on_episode_start(episode=0, seed=7)
-    hooks.on_step(_step_event())
-    hooks.on_episode_end(_episode(0, reward=3.0, success=True))
+    _play(hooks, _step_event(), reward=3.0)
 
     ep = rec.workloads[0].episodes[0]
     assert ep.media == () and ep.reward == 3.0
@@ -924,9 +968,7 @@ def test_context_manager_cleans_staging(tmp_path: Path) -> None:
     img = np.full((32, 32, 3), 50, dtype=np.uint8)
     with Recorder() as rec:
         hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
-        hooks.on_episode_start(episode=0, seed=0)
-        hooks.on_step(_step_event(read=lambda _item: img))
-        hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+        _play(hooks, _step_event(read=lambda _item: img))
         staging = rec._stager._dir
         rec.export(tmp_path / "bundle")
     assert staging is None or not Path(staging).exists()
@@ -982,9 +1024,7 @@ def test_export_after_close_with_media_errors(tmp_path: Path) -> None:
     img = np.full((32, 32, 3), 50, dtype=np.uint8)
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=lambda _item: img))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=lambda _item: img))
     rec.export(tmp_path / "a.zip")
     rec.close()
     with pytest.raises(RuntimeError, match="closed"):
@@ -1002,9 +1042,7 @@ def test_zip_export_stores_media_uncompressed(tmp_path: Path) -> None:
     img = np.full((32, 32, 3), 90, dtype=np.uint8)
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", cameras=["cam0"])
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=lambda _item: img))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=lambda _item: img))
     out = rec.export(tmp_path / "bundle.zip")
     with zipfile.ZipFile(out) as zf:
         by_name = {info.filename: info.compress_type for info in zf.infolist()}
@@ -1024,9 +1062,7 @@ def test_explicit_render_camera_prefers_declared_role() -> None:
 
     rec = Recorder()
     hooks = rec.capture(model="m", env="e", task="t", cameras=["render"])
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event(read=read))
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event(read=read))
 
     assert reads == ["render"]
     media = rec.workloads[0].episodes[0].media
@@ -1048,9 +1084,7 @@ def test_explicit_render_camera_falls_back_to_render_source() -> None:
     hooks = rec.capture(
         model="m", env="e", task="t", cameras=["render"], binding=session
     )
-    hooks.on_episode_start(episode=0, seed=0)
-    hooks.on_step(_step_event())
-    hooks.on_episode_end(_episode(0, reward=1.0, success=True))
+    _play(hooks, _step_event())
 
     media = rec.workloads[0].episodes[0].media
     assert [m.camera for m in media] == ["render"] and media[0].frame_count == 1
@@ -1142,22 +1176,6 @@ def test_an_absent_camera_warns_once_and_a_raising_handler_does_not_abort_the_ru
 ) -> None:
     import warnings as warnings_mod
 
-    class _Env:
-        def __init__(self) -> None:
-            from rlmesh import spaces
-
-            self.observation_space = spaces.Discrete(3)
-            self.action_space = spaces.Discrete(3)
-
-        def reset(self, *, seed: object = None, options: object = None) -> Any:
-            return 0, {}
-
-        def step(self, action: object) -> Any:
-            return 1, 1.0, True, False, {}
-
-        def close(self) -> None:
-            pass
-
     shown: list[tuple[type[Warning], str]] = []
 
     def show(message: Warning | str, category: type[Warning], *_: object) -> None:
@@ -1170,7 +1188,7 @@ def test_an_absent_camera_warns_once_and_a_raising_handler_does_not_abort_the_ru
         monkeypatch.setattr(warnings_mod, "showwarning", show)
         with Recorder() as recorder:
             capture = recorder.capture(model="model", env="env", cameras=["absent"])
-            result = rlmesh.Model(lambda obs: 0).run(_Env(), hooks=capture)
+            result = rlmesh.Model(lambda obs: 0).run(_OneStep(), hooks=capture)
     assert result.num_episodes == 1
     assert shown == [
         (

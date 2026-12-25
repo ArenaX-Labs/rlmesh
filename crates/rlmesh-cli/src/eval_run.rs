@@ -1,11 +1,9 @@
-//! `rlmesh eval run`: an evaluation on this machine, in Docker.
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::eval_plan::{self as plan, EvalRequest, ImageEntry, Images, Plan, Workload};
+use crate::eval_plan::{self as plan, EvalRequest, ImageEntry, Images, Plan, Replan, Workload};
 use anyhow::{Context, Result, bail};
 use rlmesh::binding::report::{EvalReport, read_bundles};
 use serde_json::{Value, json};
@@ -17,6 +15,8 @@ use crate::image_check::{DESCRIBE_LABEL, ImageConfig, PACKAGE_LABEL};
 const CATALOG_PREFIX: &str = "prebuilt/";
 const CATALOG_REGISTRY: &str = "registry.rlmesh.dev";
 const INDEX_SCHEMA: &str = "rlmesh.eval-run.v1";
+const OTHER_INTERVAL: &str =
+    "a run of an earlier rlmesh, or one that replanned at another interval";
 const RUN_MODULE: &str = "rlmesh._eval_run";
 
 pub(crate) fn eval_run(
@@ -46,6 +46,11 @@ pub(crate) fn eval_run(
     for warning in &plan.warnings {
         writeln!(stderr, "warning: {warning}")?;
     }
+    for model in &plan.models {
+        if let Some(replan) = &model.replan {
+            writeln!(stderr, "{}", replan_line(&model.label, replan))?;
+        }
+    }
     let gpus = match &args.gpus {
         Some(gpus) => Some(gpus.clone()),
         None => default_gpus(&plan, stderr)?,
@@ -62,10 +67,15 @@ pub(crate) fn eval_run(
         let previous: Value = serde_json::from_str(&std::fs::read_to_string(&index_path)?)
             .with_context(|| format!("reading {}", index_path.display()))?;
         if let Some(changed) = changed_since(&previous, &document, &plan, &ids)? {
-            bail!(
-                "{} holds {changed}; --resume continues only the same run",
-                args.out.display()
-            );
+            let out = args.out.display();
+            if changed == OTHER_INTERVAL {
+                bail!(
+                    "{out} holds {changed}; finish it with the rlmesh that started it, or read \
+                     what is done with `rlmesh eval report {}`",
+                    args.out.join("workloads").display()
+                );
+            }
+            bail!("{out} holds {changed}; --resume continues only the same run");
         }
     }
     std::fs::create_dir_all(args.out.join("workloads"))?;
@@ -138,7 +148,18 @@ pub(crate) fn eval_run(
     Ok(runner.unwrap_or(i32::from(!failed.is_empty())))
 }
 
-/// `request` with every task that names no `workers` on one env container.
+fn replan_line(model: &str, replan: &Replan) -> String {
+    let every = match replan.every {
+        1 => "every step".to_string(),
+        every => format!("every {every} steps"),
+    };
+    format!(
+        "eval run: model {} is asked to replan {every} ({})",
+        shown(model),
+        replan.from
+    )
+}
+
 fn one_worker_per_task(mut request: EvalRequest) -> EvalRequest {
     for task in &mut request.tasks {
         task.workers.get_or_insert(1);
@@ -146,8 +167,6 @@ fn one_worker_per_task(mut request: EvalRequest) -> EvalRequest {
     request
 }
 
-/// The request a model or env name stands for: an image reference as given,
-/// else a catalog name.
 fn request_name(name: &str) -> String {
     let reference = name.starts_with("docker://")
         || name.starts_with("sha256:")
@@ -161,7 +180,6 @@ fn request_name(name: &str) -> String {
     }
 }
 
-/// A request name as a person typed it.
 fn shown(name: &str) -> &str {
     name.strip_prefix(CATALOG_PREFIX).unwrap_or(name)
 }
@@ -198,12 +216,14 @@ fn build_request(
             entry
         })
         .collect();
-    Ok(json!({"models": models, "tasks": tasks}))
+    let mut request = json!({"models": models, "tasks": tasks});
+    if let Some(every) = args.replan_every {
+        request["replanEvery"] = json!(every);
+    }
+    Ok(request)
 }
 
-/// The task ids `asked` names on an env offering `offered`: a scenario as
-/// given, a group as each of its scenarios. An env without scenarios runs
-/// one task named after it.
+/// An env without scenarios runs one task named after it.
 fn expand_tasks(
     env: &str,
     offered: &[(String, Vec<String>)],
@@ -269,7 +289,6 @@ fn expand_tasks(
     Ok(tasks)
 }
 
-/// `all` when an image of the plan needs a GPU and Docker here has one.
 fn default_gpus(plan: &Plan, stderr: &mut impl Write) -> Result<Option<String>> {
     let mut needs = plan
         .models
@@ -335,11 +354,34 @@ fn changed_since(
         Some("a run that recorded no image ids, so its images cannot be verified")
     } else if previous["images"] != serde_json::to_value(ids)? {
         Some("a run of other images (one was rebuilt or retagged since)")
-    } else if previous["plan"] != serde_json::to_value(plan)? {
-        Some("a run of another plan")
     } else {
-        None
+        let mut plans = [previous["plan"].clone(), serde_json::to_value(plan)?];
+        if plans[0] == plans[1] {
+            return Ok(None);
+        }
+        plans.iter_mut().for_each(strip_replans);
+        Some(match plans[0] == plans[1] {
+            true => OTHER_INTERVAL,
+            false => "a run of another plan",
+        })
     })
+}
+
+fn strip_replans(plan: &mut Value) {
+    if let Some(plan) = plan.as_object_mut() {
+        plan.remove("executionHorizon");
+        plan.remove("warnings");
+        for model in plan
+            .get_mut("models")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(model) = model.as_object_mut() {
+                model.remove("replan");
+            }
+        }
+    }
 }
 
 fn bundle_dir(out: &Path, workload: &Workload) -> PathBuf {
@@ -452,7 +494,6 @@ fn route_seeds(plan: &Plan) -> BTreeMap<&str, Vec<i64>> {
         .collect()
 }
 
-/// What a request's model and env names run, resolved once each.
 struct Resolver<'a> {
     tag: &'a str,
     labelled: Option<Vec<Labelled>>,
@@ -460,7 +501,6 @@ struct Resolver<'a> {
     ids: BTreeMap<String, String>,
 }
 
-/// A local image whose package label names a catalog entry.
 struct Labelled {
     image: String,
     name: String,
@@ -500,7 +540,7 @@ impl<'a> Resolver<'a> {
                 package: package_label(&image, &config)?,
                 describe: match env {
                     true => describe(&image, id, &config, stderr)?,
-                    false => Value::Null,
+                    false => model_describe(&image, &config, stderr)?,
                 },
                 image,
             };
@@ -541,10 +581,6 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// The image a request name runs, and how it was found. A catalog name
-/// (`prebuilt/<name>`) is the local image whose package label names it at
-/// `tag`, else a local image of exactly `<name>`, else the registry's; any
-/// other name is an image reference as given.
 fn locate(
     name: &str,
     tag: &str,
@@ -590,6 +626,16 @@ fn locate(
     }
     if exists(path) {
         return Ok((path.to_string(), "local image"));
+    }
+    if !repo.contains('/')
+        && own_tag.is_some_and(|tag| {
+            tag.starts_with(char::is_uppercase) && tag.contains(char::is_lowercase)
+        })
+    {
+        bail!(
+            "{path} looks like Python's module:Class, and eval run takes images: check a class \
+             with `rlmesh check {path}`, or name an image as docker://{path}"
+        );
     }
     Ok((
         format!(
@@ -672,7 +718,6 @@ fn pull(image: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether Docker here can run `--gpus`: an `nvidia` runtime, or a CDI NVIDIA GPU.
 fn has_gpus(info: &Value) -> bool {
     info["Runtimes"].get("nvidia").is_some()
         || info["DiscoveredDevices"]
@@ -697,16 +742,39 @@ fn package_label(image: &str, config: &ImageConfig) -> Result<Value> {
 }
 
 fn describe(image: &str, id: &str, config: &ImageConfig, stderr: &mut impl Write) -> Result<Value> {
-    let raw = match config.labels.get(DESCRIBE_LABEL) {
-        Some(raw) => raw.clone(),
-        None => {
-            let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
-            writeln!(stderr, "eval run: describing {image}")?;
-            run_describe(&args).with_context(|| image.to_owned())?
+    if let Some(described) = describe_label(image, config)? {
+        return Ok(described);
+    }
+    let args = describe_run_args(id, config, None).with_context(|| image.to_owned())?;
+    writeln!(stderr, "eval run: describing {image}")?;
+    let raw = run_describe(&args).with_context(|| image.to_owned())?;
+    parse_describe(image, &raw)
+}
+
+/// Only its chunk is read, so one that isn't JSON doesn't stop the run.
+fn model_describe(image: &str, config: &ImageConfig, stderr: &mut impl Write) -> Result<Value> {
+    Ok(match describe_label(image, config) {
+        Ok(described) => described.unwrap_or_default(),
+        Err(error) => {
+            writeln!(
+                stderr,
+                "warning: {error}, so the model's chunk is not known"
+            )?;
+            Value::Null
         }
-    };
-    serde_json::from_str(&raw)
-        .with_context(|| format!("{image}: its describe envelope is not JSON"))
+    })
+}
+
+fn describe_label(image: &str, config: &ImageConfig) -> Result<Option<Value>> {
+    config
+        .labels
+        .get(DESCRIBE_LABEL)
+        .map(|raw| parse_describe(image, raw))
+        .transpose()
+}
+
+fn parse_describe(image: &str, raw: &str) -> Result<Value> {
+    serde_json::from_str(raw).with_context(|| format!("{image}: its describe envelope is not JSON"))
 }
 
 #[cfg(test)]

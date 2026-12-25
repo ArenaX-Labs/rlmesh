@@ -6,10 +6,8 @@ use rlmesh_session::controller::sleep_until;
 use rlmesh_session::sdk;
 use rlmesh_session::{Clock, SystemMonotonicClock};
 
-/// A fixed-rate loop timer on `time.monotonic_ns()`: `sleep()` waits for
-/// the next period (coarse sleep, then a short spin) with the GIL
-/// released. A tick more than a period late skips the missed ones rather
-/// than bursting.
+/// A fixed-rate loop timer on ``time.monotonic_ns()``. More than a period late, it skips the
+/// missed ones rather than bursting.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Rate", frozen)]
 pub struct PyRate {
@@ -26,8 +24,7 @@ impl PyRate {
         })
     }
 
-    /// Waits until the next period starts; returns how late this call was
-    /// for it, in ns.
+    /// Wait, without Python's lock, for the next period; returns how late this call was, in ns.
     fn sleep(&self, py: Python<'_>) -> i64 {
         let clock = SystemMonotonicClock;
         let (next, late) = self.rate.next(clock.now_ns());
@@ -35,7 +32,7 @@ impl PyRate {
         late
     }
 
-    /// Periods skipped because a call came more than a period late.
+    /// Periods skipped.
     #[getter]
     fn missed(&self) -> u64 {
         self.rate.missed()

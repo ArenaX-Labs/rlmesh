@@ -1,5 +1,3 @@
-//! Fixtures the variant tests share.
-
 use serde_json::{Map, Value, json};
 
 use crate::image_check::{CheckReport, DESCRIBE_LABEL, ImageConfig, PACKAGE_LABEL};
@@ -34,7 +32,6 @@ pub(super) fn with_torch(mut config: ImageConfig, versions: Value) -> ImageConfi
     config
 }
 
-/// Assert each bucket holds exactly one message per needle, in order.
 pub(super) fn assert_buckets(report: &CheckReport, failed: &[&str], warnings: &[&str]) {
     for (bucket, expected) in [(&report.failed, failed), (&report.warnings, warnings)] {
         assert_eq!(bucket.len(), expected.len(), "{report:#?}");

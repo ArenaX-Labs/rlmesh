@@ -7,8 +7,6 @@ use super::PyPredict;
 use super::predict::{decode_rows, episode_context_dict};
 use crate::adapters::{decode_value, encode_value};
 
-/// A model's preprocess callables, one per corner they preprocess for. A corner with one takes
-/// what it returns in place of its observations.
 #[derive(Default)]
 pub(crate) struct PreprocessFns {
     pub(crate) predict: Option<Py<PyAny>>,
@@ -48,15 +46,13 @@ impl PreprocessFns {
 struct PyPreprocessed(Py<PyAny>);
 
 impl PyPredict {
-    /// What `corner`'s forward receives for `observation`: its preprocess's result, else the
-    /// observation itself.
     pub(super) fn preprocessed_arg<'py>(
         &self,
         py: Python<'py>,
         corner: Corner,
         observation: Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        match self.preprocess_fns.get(corner) {
+        match self.authored.preprocess_fns.get(corner) {
             Some(preprocess) => preprocess.bind(py).call1((observation,)),
             None => Ok(observation),
         }
@@ -68,13 +64,13 @@ impl PyPredict {
         inputs: Vec<Value>,
     ) -> rlmesh::Result<Preprocessed> {
         rlmesh::binding::check_model_call()?;
-        let Some(preprocess) = self.preprocess_fns.get(corner) else {
+        let Some(preprocess) = self.authored.preprocess_fns.get(corner) else {
             return Err(RLMeshError::Internal(format!(
                 "{} has no preprocess stage",
                 corner.name()
             )));
         };
-        Python::attach(|py| -> PyResult<Py<PyAny>> {
+        crate::gate::attach(|py| -> PyResult<Py<PyAny>> {
             let argument = if corner.is_batched() {
                 let list = pyo3::types::PyList::empty(py);
                 for input in &inputs {
@@ -108,13 +104,13 @@ impl PyPredict {
             )));
         };
         let forward = match corner {
-            Corner::Predict => Some(&self.predict_fn),
-            Corner::PredictChunk => self.predict_chunk_fn.as_ref(),
-            Corner::PredictBatch => self.predict_batch_fn.as_ref(),
-            Corner::PredictChunkBatch => self.predict_chunk_batch_fn.as_ref(),
+            Corner::Predict => Some(&self.authored.predict_fn),
+            Corner::PredictChunk => self.authored.predict_chunk_fn.as_ref(),
+            Corner::PredictBatch => self.authored.predict_batch_fn.as_ref(),
+            Corner::PredictChunkBatch => self.authored.predict_chunk_batch_fn.as_ref(),
         }
         .ok_or_else(|| RLMeshError::Internal(format!("{} is not defined", corner.name())))?;
-        Python::attach(|py| -> PyResult<Vec<Value>> {
+        crate::gate::attach(|py| -> PyResult<Vec<Value>> {
             if corner.is_batched() {
                 let contexts = pyo3::types::PyList::empty(py);
                 for episode in episodes {

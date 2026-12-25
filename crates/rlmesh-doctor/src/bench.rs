@@ -1,6 +1,3 @@
-//! The batch sweep: how a served model's throughput grows with the number of
-//! sessions predicting at once, and the `max_batch_size` it recommends.
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,20 +9,16 @@ use rlmesh::binding::routes::{Route, merge_results, run_routes};
 use rlmesh::{RemoteModel, RemoteModelOptions, RunHooks, RunOptions, StepEvent, TelemetryRow};
 
 const BENCH_CHECK_NAMES: &[&str] = &["handshake", "batch_sweep"];
-/// The sweep's batch sizes.
 pub const SWEEP_SIZES: [u32; 6] = [1, 2, 4, 8, 16, 32];
 const SWEEP_WARMUP: u32 = 3;
 const SWEEP_ITERATIONS: u32 = 20;
 
-/// What [`bench_model`] sweeps.
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
-    /// The model's describe and reference env, as [`super::probe_model`]
-    /// takes them.
     pub probe: ModelProbeOptions,
-    /// Concurrent sessions per sweep point, ascending.
+    /// Ascending.
     pub sizes: Vec<u32>,
-    /// Predicts each session times per point, after `warmup` untimed ones.
+    /// Per session and point, after `warmup` untimed ones.
     pub iterations: u32,
     pub warmup: u32,
 }
@@ -41,16 +34,13 @@ impl Default for BenchOptions {
     }
 }
 
-/// A sweep: the report (the `handshake` and `batch_sweep` checks, the baseline and the
-/// recommendation) and the telemetry of the single-session point, whose reset and step rows
-/// are the round trips a run pays around each predict.
+/// `single` is the single-session point's telemetry: what a run pays around each predict.
 #[derive(Debug, Clone)]
 pub struct BenchResult {
     pub report: ProbeReport,
     pub single: Vec<TelemetryRow>,
 }
 
-/// Sweep the model served at `address`.
 pub fn bench_model(address: &str, options: &BenchOptions) -> BenchResult {
     let mut probe = Probe::new(ProbeSubject::Model, BENCH_CHECK_NAMES);
     let (synthesized, env, peer) = match super::model::connect(&mut probe, address, &options.probe)

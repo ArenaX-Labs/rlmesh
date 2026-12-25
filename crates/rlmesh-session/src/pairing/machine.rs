@@ -1,8 +1,3 @@
-//! Machine pairing over the network: the laptop's side ([`pair`]), rlmeshd's pairing endpoint
-//! ([`PairService`]), and the host file a paired machine keeps
-//! ([`HostFile`]), which its participants attach with
-//! ([`paired_credential`]).
-
 use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -39,16 +34,6 @@ fn pair_failed(err: PairError) -> SessionError {
     }
 }
 
-/// Pairs this machine with the rlmeshd at `base` as `name`, of `kind`
-/// ([`pairing::MACHINE`], or another kind this build pairs):
-/// `show` gets the code to type on the robot (`rlmesh pair approve`), and
-/// the result arrives once the owner has.
-///
-/// # Errors
-/// [`SessionError::Rejected`] when rlmeshd or the owner refused,
-/// [`SessionError::Timeout`] when rlmeshd never answered or no one
-/// approved in time, [`SessionError::Key`] when the exchange failed its
-/// checks (someone in the middle).
 pub async fn pair(
     base: SocketAddr,
     name: &str,
@@ -117,7 +102,6 @@ async fn ask(
 
 struct Desk {
     pairings: Pairings,
-    /// Held `PairWait` queries by exchange.
     held: HashMap<[u8; 16], Vec<Query>>,
 }
 
@@ -136,9 +120,6 @@ fn answer(query: Query, reply: Vec<u8>) {
     let _ = query.reply(key, reply).wait();
 }
 
-/// rlmeshd's pairing endpoint (`rlmeshd/pair`): it answers laptops'
-/// exchanges, and takes the owner's approvals from the daemon's local
-/// channel. Dropping it stops answering.
 pub struct PairService {
     desk: Arc<Mutex<Desk>>,
     started: Instant,
@@ -152,7 +133,6 @@ fn lock(desk: &Mutex<Desk>) -> std::sync::MutexGuard<'_, Desk> {
 }
 
 impl PairService {
-    /// Serves pairing on `transport` as `identity`.
     pub async fn start(
         transport: &Transport,
         identity: Arc<HostIdentity>,
@@ -213,17 +193,10 @@ impl PairService {
         i64::try_from(self.started.elapsed().as_nanos()).unwrap_or(i64::MAX)
     }
 
-    /// The exchanges showing a code, waiting for the owner.
     pub fn pending(&self) -> Vec<Pending> {
         lock(&self.desk).pairings.pending(self.now())
     }
 
-    /// The owner typed `code`: the exchange to enroll, then
-    /// [`decide`](Self::decide).
-    ///
-    /// # Errors
-    /// [`ApproveError`]: nothing approved (and the exchanges it refused
-    /// are told).
     pub fn approve(&self, code: u32) -> Result<Approved, ApproveError> {
         let mut desk = lock(&self.desk);
         let approved = desk.pairings.approve(code);
@@ -231,8 +204,7 @@ impl PairService {
         approved
     }
 
-    /// The outcome of an approved exchange, sent to its machine: whether
-    /// the exchange was still there (not expired).
+    /// Whether the exchange was still there.
     pub fn decide(&self, exchange: [u8; 16], result: Result<PairInfo, CtlError>) -> bool {
         let mut desk = lock(&self.desk);
         let kept = desk.pairings.decide(exchange, result);
@@ -247,25 +219,10 @@ impl Drop for PairService {
     }
 }
 
-/// What a paired machine knows of one host (`{host id}.toml` in
-/// [`super::hosts_dir`], 0600): the host's static key, id and addresses, and this
-/// machine's device id and key there.
-///
-/// ```toml
-/// host_id = "rlm-3f9a2c"
-/// host_key = "…"                # base32
-/// addresses = ["192.168.1.20:7447", "robot.local:7447"]
-/// device = "laptop-josh"
-/// device_key = "…"              # base32, a secret
-/// ```
 pub struct HostFile {
-    /// The host id.
     pub host_id: String,
-    /// The host's static X25519 key.
     pub host_key: [u8; 32],
-    /// Its base addresses, `host:port`.
     pub addresses: Vec<String>,
-    /// This machine's device id there.
     pub device: String,
     device_key: Zeroizing<[u8; 32]>,
 }
@@ -281,8 +238,6 @@ impl std::fmt::Debug for HostFile {
 }
 
 impl HostFile {
-    /// What `paired` stores; `dialed`, the address pairing reached the
-    /// host at, comes first unless the host gave it too.
     pub fn new(paired: &Paired, dialed: &str) -> Self {
         let mut addresses = vec![dialed.to_string()];
         for address in &paired.info.addresses {
@@ -301,8 +256,6 @@ impl HostFile {
         }
     }
 
-    /// Writes it to `{host id}.toml` in `dir` (0600, the directory 0700):
-    /// its path.
     pub fn write(&self, dir: &Path) -> Result<PathBuf, SessionError> {
         if self.host_id.is_empty()
             || !self
@@ -335,7 +288,6 @@ impl HostFile {
         Ok(path)
     }
 
-    /// The host file at `path`.
     pub fn read(path: &Path) -> Result<Self, SessionError> {
         let bad = |why: &str| SessionError::Config(format!("{}: {why}", path.display()));
         let text = Zeroizing::new(std::fs::read_to_string(path)?);
@@ -367,7 +319,6 @@ impl HostFile {
         })
     }
 
-    /// The credential its participants attach with.
     pub fn credential(&self) -> Credential {
         let mut private = self.device_key.clone();
         Credential::new(StaticKeypair::from_private(&mut private), self.host_key)
@@ -382,8 +333,6 @@ impl HostFile {
     }
 }
 
-/// The credential of the host file in `dir` one of whose addresses is
-/// `base`, if any.
 pub fn paired_credential(dir: &Path, base: SocketAddr) -> Option<Credential> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?

@@ -1,43 +1,26 @@
-//! The host's `Signed` broadcasts: authority state, device views and host health, in clear,
-//! signed with the host's Ed25519 key.
-//!
-//! | Offset | Size | Field |
-//! |---|---|---|
-//! | 0 | 1 | `version` = 1 |
-//! | 1 | 1 | `kind`: 20 authority state, 22 device view, 23 host health |
-//! | 2 | 8 | `host_instance` (u64 LE) |
-//! | 10 | 8 | `seq` (u64 LE): one counter per host instance, across every kind |
-//! | 18 | n | `body` |
-//! | 18 + n | 64 | Ed25519 signature over `lp("rlmesh/v2 signed") ‖ header ‖ lp(key expression) ‖ body` |
+//! `version` (1) ‖ `kind` ‖ `host_instance` (u64 LE) ‖ `seq` (u64 LE) ‖ body ‖ Ed25519 signature
+//! over `lp("rlmesh/v2 signed") ‖ header ‖ lp(key expression) ‖ body`. `seq` is one counter per
+//! host instance, across every kind.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use super::lp::{LpTooLong, push_lp};
 use crate::prelude::*;
 
-/// The envelope version this build writes and reads.
 pub const VERSION: u8 = 1;
-/// Header length.
 pub const HEADER_LEN: usize = 18;
-/// Signature length.
 pub const SIGNATURE_LEN: usize = 64;
-/// The label the signature's input starts with.
 pub const LABEL: &[u8] = b"rlmesh/v2 signed";
 
-/// What a `Signed` carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum SignedKind {
-    /// `AuthorityState` on `host/state`.
     AuthorityState = 20,
-    /// `DeviceView` on `host/view/{robot}`.
     DeviceView = 22,
-    /// `HostHealth` on `host/health`.
     HostHealth = 23,
 }
 
 impl SignedKind {
-    /// The kind with this byte, if any.
     pub fn from_u8(byte: u8) -> Option<Self> {
         match byte {
             20 => Some(Self::AuthorityState),
@@ -47,7 +30,6 @@ impl SignedKind {
         }
     }
 
-    /// The wire byte.
     pub fn as_u8(self) -> u8 {
         self as u8
     }
@@ -63,19 +45,14 @@ impl SignedKind {
 
 const KINDS: usize = 3;
 
-/// A parsed `Signed` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedHeader {
-    /// The kind.
     pub kind: SignedKind,
-    /// The host instance that signed it.
     pub host_instance: u64,
-    /// The host's publication counter.
     pub seq: u64,
 }
 
 impl SignedHeader {
-    /// The header's bytes.
     pub fn to_bytes(&self) -> [u8; HEADER_LEN] {
         let mut out = [0u8; HEADER_LEN];
         out[0] = VERSION;
@@ -86,7 +63,6 @@ impl SignedHeader {
     }
 }
 
-/// The bytes the signature covers.
 pub fn signing_input(
     header: &[u8; HEADER_LEN],
     keyexpr: &str,
@@ -100,52 +76,35 @@ pub fn signing_input(
     Ok(out)
 }
 
-/// Why a broadcast couldn't be signed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SignError {
-    /// The key expression is over 65,535 bytes.
     #[error("the key expression is over 65535 bytes")]
     KeyExprTooLong,
-    /// Every `seq` of this host instance is used.
     #[error("the host's publication counter is exhausted")]
     SeqExhausted,
 }
 
-/// Why a broadcast was dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SignedError {
-    /// Shorter than a header and a signature.
     #[error("truncated")]
     Truncated,
-    /// A version other than 1.
     #[error("unknown version {0}")]
     Version(u8),
-    /// The kind byte is not 20, 22 or 23.
     #[error("unknown kind {0}")]
     UnknownKind(u8),
-    /// Signed by another host instance than the handshake authenticated.
     #[error("from host instance {0}, not the authenticated one")]
     WrongInstance(u64),
-    /// Not above the last `seq` accepted for this kind.
     #[error("seq {0} is not above the last accepted")]
     Stale(u64),
-    /// The key expression is over 65,535 bytes.
     #[error("the key expression is over 65535 bytes")]
     KeyExprTooLong,
-    /// The signature doesn't verify.
     #[error("bad signature")]
     BadSignature,
-    /// The host signing key is not a valid Ed25519 public key, or is a weak (small-order) one.
     #[error("invalid host signing key")]
     BadKey,
 }
 
-/// A broadcast's header and body, **unverified**: for a participant's bootstrap read of
-/// `host_instance` before its handshake, and for readers that hold no host key.
-/// Never a basis for acting.
-///
-/// # Errors
-/// [`SignedError`] for a malformed envelope.
+/// **Unverified**: never a basis for acting.
 pub fn peek(msg: &[u8]) -> Result<Verified<'_>, SignedError> {
     if msg.len() < HEADER_LEN + SIGNATURE_LEN {
         return Err(SignedError::Truncated);
@@ -169,7 +128,6 @@ pub fn peek(msg: &[u8]) -> Result<Verified<'_>, SignedError> {
     })
 }
 
-/// The host's side: its signing key and its one publication counter.
 pub struct SignedSender {
     key: SigningKey,
     host_instance: u64,
@@ -185,7 +143,6 @@ impl core::fmt::Debug for SignedSender {
 }
 
 impl SignedSender {
-    /// A sender for `host_instance`, signing with the Ed25519 secret `secret`.
     pub fn new(secret: &[u8; 32], host_instance: u64) -> Self {
         Self {
             key: SigningKey::from_bytes(secret),
@@ -194,15 +151,11 @@ impl SignedSender {
         }
     }
 
-    /// The public key receivers verify with (`HandshakeAccept.host_sign_key`).
     pub fn verifying_key(&self) -> [u8; 32] {
         self.key.verifying_key().to_bytes()
     }
 
-    /// Sign `body` as the next publication, of `kind`, on `keyexpr`.
-    ///
-    /// # Errors
-    /// [`SignError`]; the counter is unchanged then.
+    /// After an error the counter is unchanged.
     pub fn sign(
         &mut self,
         kind: SignedKind,
@@ -234,17 +187,12 @@ impl SignedSender {
     }
 }
 
-/// A verified broadcast.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Verified<'m> {
-    /// The header.
     pub header: SignedHeader,
-    /// The body, in clear.
     pub body: &'m [u8],
 }
 
-/// A receiver's side: the host's key and instance from the handshake (`HandshakeAccept`),
-/// and the last `seq` accepted per kind.
 #[derive(Debug, Clone)]
 pub struct SignedReceiver {
     key: VerifyingKey,
@@ -253,11 +201,7 @@ pub struct SignedReceiver {
 }
 
 impl SignedReceiver {
-    /// A receiver of `host_instance`'s broadcasts, signed by `host_sign_key`.
-    ///
-    /// # Errors
-    /// [`SignedError::BadKey`] if the key is not a valid Ed25519 point or
-    /// is weak (small-order).
+    /// Refuses a weak (small-order) key.
     pub fn new(host_sign_key: &[u8; 32], host_instance: u64) -> Result<Self, SignedError> {
         let key = VerifyingKey::from_bytes(host_sign_key).map_err(|_| SignedError::BadKey)?;
         if key.is_weak() {
@@ -270,15 +214,6 @@ impl SignedReceiver {
         })
     }
 
-    /// The last `seq` accepted for `kind`.
-    pub fn last(&self, kind: SignedKind) -> Option<u64> {
-        self.last[kind.index()]
-    }
-
-    /// Verify `msg`, received on `keyexpr`, and record its `seq`.
-    ///
-    /// # Errors
-    /// [`SignedError`]; nothing is recorded then.
     pub fn verify<'m>(
         &mut self,
         keyexpr: &str,

@@ -25,7 +25,6 @@ internal static unsafe class Utf8
     internal static string? Decode(sbyte* text) => Marshal.PtrToStringUTF8((IntPtr)text);
     internal static string Decode(RLMeshStr text) => Encoding.UTF8.GetString((byte*)text.data, checked((int)text.len));
 
-    /// <summary>Reads text the library hands over.</summary>
     internal static string Take(Read read)
     {
         RLMeshBytes bytes = default;
@@ -35,7 +34,6 @@ internal static unsafe class Utf8
     }
 }
 
-/// <summary>Arrays, texts and structs that stay in place for one native call.</summary>
 internal sealed unsafe class Pins : IDisposable
 {
     private readonly List<GCHandle> pins = new();

@@ -1,26 +1,23 @@
-//! Driving a borrowed future on the caller.
-//!
-//! A run or session call is one future over owned state. Whatever it needs from the caller's
-//! borrows (a local env's `reset`/`step`, a run hook) it sends as a [`Job`] through a
-//! [`CallerPort`] and awaits. The sync entry points poll the future on the calling thread in
-//! segments and run each job between them, outside any async context, so a hook or env method
-//! may make sync rlmesh calls. The `_async` twins run the jobs inside their own future.
+//! A run is one future that sends what it needs from the caller's borrows (an env's `step`, a hook)
+//! through a [`CallerPort`]. A sync entry point runs those jobs between polls, outside any async
+//! context, so that a hook may make sync calls.
+#![allow(missing_docs)]
 
 use std::cell::Cell;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::per_process::PerProcess;
 use crate::{Env, Error, Result, RunHooks, VectorEnv};
 
-/// The library's shared tokio runtime.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    static RUNTIME: PerProcess<tokio::runtime::Runtime> = PerProcess::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -163,10 +160,7 @@ thread_local! {
     static CALLER_POLL: std::cell::RefCell<Option<Arc<dyn Fn() + Send + Sync>>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(crate) fn with_caller_poll<R>(
-    poll: Arc<dyn Fn() + Send + Sync>,
-    call: impl FnOnce() -> R,
-) -> R {
+pub fn with_caller_poll<R>(poll: Arc<dyn Fn() + Send + Sync>, call: impl FnOnce() -> R) -> R {
     struct Restore(Option<Arc<dyn Fn() + Send + Sync>>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -261,14 +255,12 @@ pub(crate) fn run_sync<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Drive `future` to completion on the library runtime from a thread outside
-/// any runtime.
+/// From a thread outside any runtime.
 pub fn block_on_library<F: Future>(future: F) -> F::Output {
     block_on(future, || false)
 }
 
-/// [`block_on_library`], looking for the caller's signals meanwhile: `future` must end once the
-/// caller's poll cancels it.
+/// Looks for the caller's signals meanwhile: `future` must end once the poll cancels it.
 pub(crate) fn block_on_polling<F: Future>(future: F) -> F::Output {
     block_on(future, caller_poll)
 }

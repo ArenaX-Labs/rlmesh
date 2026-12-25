@@ -1,17 +1,3 @@
-//! The safety layer's cryptography: byte encodings, the `Sealed` and `Signed` envelopes,
-//! replay windows, the participant's IK handshake and the machine-pairing exchange.
-//!
-//! Sans-IO: randomness comes from the caller ([`Rng`]), nothing here knows about the transport,
-//! protobuf or a clock, and payloads are opaque bytes.
-//!
-//! - [`mod@lp`]: length-prefixed byte encoding.
-//! - [`sealed`]: the `Sealed` envelope, with a sender's per-kind `seq` counters and a
-//!   receiver's replay windows ([`replay`]).
-//! - [`signed`]: the host's `Signed` broadcasts.
-//! - [`handshake`]: the IK handshake, under the suite a connection chose ([`suite`]).
-//! - [`suite`]: the pair channel's crypto suites and the rule that picks one.
-//! - [`pairing`]: Noise XX, then commit-reveal and the SAS.
-//!
 //! Interop vectors are in `tests/vectors/crypto.json`.
 
 use zeroize::Zeroize;
@@ -26,53 +12,39 @@ pub mod sealed;
 pub mod signed;
 pub mod suite;
 
-pub use handshake::{HandshakeError, HostKeys, IkInitiator, IkResponder, ParticipantKeys};
-pub use lp::{LpTooLong, lp};
-pub use pairing::{PairLink, PairingError, Sas};
+pub use handshake::{HandshakeError, IkInitiator, IkResponder};
+pub use pairing::{PairLink, Sas};
 pub use replay::ReplayWindow;
 pub use sealed::{
     Body, Envelope, Kind, KindSet, OpenError, Opened, Opening, SealError, SealReceiver, SealSender,
     Sealing, Security,
 };
-pub use signed::{SignError, SignedError, SignedKind, SignedReceiver, SignedSender};
+pub use signed::{SignedError, SignedKind, SignedReceiver, SignedSender};
 pub use suite::{Stability, Suite, SuiteError, Suites};
 
-/// A source of cryptographic randomness, implemented by the caller: the OS on a host, the
-/// hardware RNG on a board, a fixed stream in tests.
 pub trait Rng {
-    /// Fill `dest` entirely with random bytes.
-    ///
-    /// # Errors
-    /// [`RngError`] if the source failed; nothing drawn is used then.
+    /// After an error nothing drawn is used.
     fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RngError>;
 }
 
-/// The caller's [`Rng`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the random number generator failed")]
 pub struct RngError;
 
-/// A 32-byte symmetric key (a `Sealed` key, a raw-split half), wiped on drop.
-/// Not `Clone`: a key goes into exactly one sender or receiver by value, so one
-/// process cannot run two `seq` counters from 1 under the same key and reuse a nonce.
+/// Not `Clone`: two senders under one key would both count `seq` from 1 and reuse a nonce.
 pub struct Key([u8; 32]);
 
 impl Key {
-    /// The key with these bytes: a delivered key or a stored one.
-    ///
-    /// Nothing stops the bytes being duplicated: keeping one sender per key, and never restarting
-    /// a key's counters by building a second [`SealSender`] from the same bytes, is the caller's
-    /// responsibility.
+    /// Never build a second `SealSender` from the same bytes: its counters start again.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    /// The key's bytes, to deliver it.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
-    /// Whether two keys are equal, in constant time.
+    /// In constant time.
     pub fn ct_eq(&self, other: &Self) -> bool {
         subtle::ConstantTimeEq::ct_eq(&self.0[..], &other.0[..]).into()
     }
@@ -95,7 +67,6 @@ pub(crate) fn x25519_public(secret: &x25519_dalek::StaticSecret) -> [u8; 32] {
     secret.diffie_hellman(&base).to_bytes()
 }
 
-/// A static X25519 key pair: a host's or a participant's Noise identity.
 #[derive(Clone)]
 pub struct StaticKeypair {
     secret: x25519_dalek::StaticSecret,
@@ -103,7 +74,7 @@ pub struct StaticKeypair {
 }
 
 impl StaticKeypair {
-    /// The key pair of this private key, which is wiped in place.
+    /// `private` is wiped in place.
     pub fn from_private(private: &mut [u8; 32]) -> Self {
         let secret = x25519_dalek::StaticSecret::from(*private);
         private.zeroize();
@@ -111,23 +82,17 @@ impl StaticKeypair {
         Self { secret, public }
     }
 
-    /// A new key pair from `rng`.
-    ///
-    /// # Errors
-    /// [`RngError`] if `rng` failed.
     pub fn generate(rng: &mut dyn Rng) -> Result<Self, RngError> {
         let mut private = zeroize::Zeroizing::new([0u8; 32]);
         rng.fill_bytes(&mut private[..])?;
         Ok(Self::from_private(&mut private))
     }
 
-    /// The public key.
     pub fn public(&self) -> &[u8; 32] {
         &self.public
     }
 
-    /// Copies the private key into `out`, for storage, leaving no temporary copy; wiping `out` is
-    /// the caller's job (e.g. a `Zeroizing` buffer).
+    /// Wiping `out` is the caller's job.
     pub fn write_private(&self, out: &mut [u8; 32]) {
         out.copy_from_slice(self.secret.as_bytes());
     }

@@ -959,9 +959,8 @@ fn the_pair_vector_matches_snow_directly() {
     );
 }
 
-/// The classical suite reproduces every byte of the pair vector from before the suite fields,
-/// under that vector's prologue: suite 1's handshake and envelope bytes did not change, only
-/// its prologue did.
+/// Suite 1's handshake and envelope bytes did not change with the suite fields, only its prologue
+/// did.
 #[test]
 fn the_classical_suite_reproduces_the_pair_bytes_from_before_suites() {
     let raw = std::fs::read_to_string(

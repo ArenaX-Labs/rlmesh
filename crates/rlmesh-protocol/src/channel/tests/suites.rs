@@ -7,8 +7,8 @@ use crate::wire::version::{PAIR_REVISION, WIRE_REVISION};
 
 const NEWER: u32 = 77;
 
-/// A handshake request whose prologue binds `bound` (suite, offer) and whose fields say `sent`,
-/// as a newer peer or an attacker on the path would make it.
+/// The prologue binds `bound` and the fields say `sent`, as a newer peer or an attacker on the path
+/// would make it.
 fn crafted(
     rig: &Rig,
     bound: (u32, &[u32]),
@@ -406,9 +406,11 @@ fn a_server_holds_at_most_its_bound_of_candidates_and_states_bounded_features() 
     config.candidates = 5000;
     let server = ChannelServer::new(keypair(1), config.clone());
     assert_eq!(server.config().candidates, MAX_CANDIDATES);
-    config.supports = (0..=MAX_FEATURES).map(|i| format!("f{i}")).collect();
+    config.supports = (0..=server::MAX_FEATURES)
+        .map(|i| format!("f{i}"))
+        .collect();
     assert!(config.check().unwrap_err().contains("at most 32"));
-    config.supports = vec!["x".repeat(MAX_FEATURE_BYTES + 1)];
+    config.supports = vec!["x".repeat(server::MAX_FEATURE_BYTES + 1)];
     assert!(config.check().unwrap_err().contains("at most 128"));
     let mut rig = Rig::with(config);
     let request = crafted(&rig, (1, &[1]), (1, &[1]), None);

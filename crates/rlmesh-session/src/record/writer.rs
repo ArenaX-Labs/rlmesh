@@ -1,5 +1,3 @@
-//! The writer thread: queued messages into one MCAP file or rolling segments.
-
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::BufWriter;
@@ -98,12 +96,9 @@ pub(super) struct Segment {
     path: PathBuf,
     pub(super) started: i64,
     schemas: BTreeMap<&'static str, u16>,
-    /// MCAP channel and its newest log time, by topic.
+    /// The MCAP channel and its newest log time.
     channels: BTreeMap<TopicKey, (u16, u64)>,
-    /// The first message's log time: none is written before it, so the
-    /// snapshot a segment opens with reads back first. (A sample's log time
-    /// is its receipt, which can precede the stamp the recorder's own
-    /// snapshot subscriber gives the snapshot that declared its part.)
+    /// No message is written before it, so the snapshot a segment opens with reads back first.
     floor: Option<u64>,
 }
 

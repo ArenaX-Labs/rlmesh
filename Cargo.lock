@@ -2795,18 +2795,6 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nix"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
-dependencies = [
- "bitflags 2.13.0",
- "cfg-if",
- "cfg_aliases",
- "libc",
-]
-
-[[package]]
-name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
@@ -3941,7 +3929,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -3961,10 +3949,10 @@ dependencies = [
  "rav1e",
  "rayon",
  "re_mp4",
- "rlmesh-adapters 0.2.0-alpha.8",
+ "rlmesh-adapters 0.2.0-alpha.9",
  "rlmesh-protocol",
  "rlmesh-session",
- "rlmesh-spaces 0.2.0-alpha.8",
+ "rlmesh-spaces 0.2.0-alpha.9",
  "scoped-tls-hkt",
  "serde",
  "serde_json",
@@ -3996,14 +3984,14 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-adapters"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "image",
  "jpeg-encoder",
  "rlmesh-adapters 0.1.0",
  "rlmesh-protocol",
  "rlmesh-spaces 0.1.0",
- "rlmesh-spaces 0.2.0-alpha.8",
+ "rlmesh-spaces 0.2.0-alpha.9",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -4012,17 +4000,17 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-capi"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "libc",
  "rlmesh",
- "rlmesh-spaces 0.2.0-alpha.8",
+ "rlmesh-spaces 0.2.0-alpha.9",
  "serde_json",
 ]
 
 [[package]]
 name = "rlmesh-cli"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -4048,7 +4036,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-device"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "bytes",
  "rlmesh-protocol",
@@ -4061,14 +4049,14 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-doctor"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "chrono",
  "image",
  "rlmesh",
- "rlmesh-adapters 0.2.0-alpha.8",
+ "rlmesh-adapters 0.2.0-alpha.9",
  "rlmesh-session",
- "rlmesh-spaces 0.2.0-alpha.8",
+ "rlmesh-spaces 0.2.0-alpha.9",
  "serde",
  "serde_json",
  "tempfile",
@@ -4079,7 +4067,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-managed"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4096,7 +4084,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-node"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "bytes",
  "half",
@@ -4104,7 +4092,7 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "rlmesh",
- "rlmesh-adapters 0.2.0-alpha.8",
+ "rlmesh-adapters 0.2.0-alpha.9",
  "rlmesh-session",
  "serde_json",
  "tokio",
@@ -4113,7 +4101,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-protocol"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "blake2 0.10.6",
  "blake3",
@@ -4140,7 +4128,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-python"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4154,15 +4142,14 @@ dependencies = [
  "pyo3-stub-gen-derive",
  "rand 0.10.1",
  "rlmesh",
- "rlmesh-adapters 0.2.0-alpha.8",
+ "rlmesh-adapters 0.2.0-alpha.9",
  "rlmesh-cli",
  "rlmesh-session",
- "rlmesh-spaces 0.2.0-alpha.8",
+ "rlmesh-spaces 0.2.0-alpha.9",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
- "thiserror",
  "tokio",
  "tokio-util",
  "tracing",
@@ -4172,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-session"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "axum",
  "blake3",
@@ -4218,7 +4205,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-spaces"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "bytes",
  "chacha20 0.10.2",
@@ -4231,7 +4218,7 @@ dependencies = [
 
 [[package]]
 name = "rlmesh-wasm"
-version = "0.2.0-alpha.8"
+version = "0.2.0-alpha.9"
 dependencies = [
  "bytes",
  "console_error_panic_hook",
@@ -6492,7 +6479,6 @@ dependencies = [
  "zenoh-config",
  "zenoh-link-commons",
  "zenoh-link-tcp",
- "zenoh-link-unixsock_stream",
  "zenoh-protocol",
  "zenoh-result",
 ]
@@ -6537,25 +6523,6 @@ dependencies = [
  "zenoh-link-commons",
  "zenoh-protocol",
  "zenoh-result",
-]
-
-[[package]]
-name = "zenoh-link-unixsock_stream"
-version = "1.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6151ad387d7ace51c668246bb1f030d8da2b5234a2d20e9f5171e0e1fd6703a7"
-dependencies = [
- "async-trait",
- "nix 0.29.0",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
- "zenoh-core",
- "zenoh-link-commons",
- "zenoh-protocol",
- "zenoh-result",
- "zenoh-runtime",
 ]
 
 [[package]]
@@ -6825,7 +6792,7 @@ dependencies = [
  "indexmap 2.14.0",
  "libc",
  "memchr",
- "nix 0.32.0",
+ "nix",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",

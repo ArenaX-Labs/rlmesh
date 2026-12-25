@@ -1,14 +1,12 @@
-"""An env that chunks itself, shaped like a world model: 16 ticks per call, a 520-step cap."""
-
 from __future__ import annotations
 
-import threading
 from typing import Any, ClassVar
 
 import gymnasium as gym
 import numpy as np
 import pytest
 import rlmesh
+from live_support import NoViewer, served_model
 from rlmesh.numpy import Model
 
 CHUNK = 16
@@ -16,9 +14,7 @@ CAP = 520
 
 
 class WorldModel(gym.Env[np.ndarray, np.ndarray]):
-    """Generates a chunk's frames in one call to `plan`, then plays them one per step. Frame k
-    of call c is worth `100 * c + k`, plus the actions' sum, so results depend on the plan."""
-
+    # Frame k of call c is worth 100 * c + k plus the actions' sum, so results depend on the plan.
     metadata: ClassVar[dict[str, Any]] = {
         "render_modes": [],
         rlmesh.ENV_CHUNK_KEY: CHUNK,
@@ -120,24 +116,12 @@ def test_a_cadence_that_does_not_divide_the_env_chunk_is_refused_before_a_reset(
     assert env.calls == [] and env.steps == 0
 
 
-class _Viewer:
+class _Viewer(NoViewer):
     def __init__(self) -> None:
         self.fed = 0
 
     def feed(self, **_frame: Any) -> None:
         self.fed += 1
-
-    def pace(self) -> float:
-        return 0.0
-
-    def consume_skip(self) -> bool:
-        return False
-
-    def quit_requested(self) -> bool:
-        return False
-
-    def close(self, *, hold: bool = True) -> None:
-        pass
 
 
 class _ObservationsOnly(rlmesh.RunHooks):
@@ -237,14 +221,6 @@ class _PredictOnly(Model):
         return np.zeros(1, np.float32)
 
 
-def _serve(model: Any, port: int) -> tuple[str, threading.Thread]:
-    thread = threading.Thread(
-        target=model.serve, args=(f"127.0.0.1:{port}",), kwargs={"name": "policy"}
-    )
-    thread.start()
-    return f"127.0.0.1:{port}/policy", thread
-
-
 @pytest.mark.parametrize(
     ("served", "refusal"),
     [
@@ -257,30 +233,20 @@ def _serve(model: Any, port: int) -> tuple[str, threading.Thread]:
     ids=["predict-only", "no-corners"],
 )
 def test_a_served_model_that_cannot_be_known_to_chunk_is_refused_before_a_reset(
-    served: Any, refusal: str, session_port: int
+    served: Any, refusal: str
 ) -> None:
-    model = served()
-    address, thread = _serve(model, session_port)
-    try:
+    with served_model(served()) as address:
         env = WorldModel()
         with pytest.raises(ValueError, match=refusal):
             rlmesh.Model(address).run(env, seeds=[1], max_episode_steps=CAP)
         assert env.resets == 0
-    finally:
-        model.close()
-        thread.join()
 
 
-def test_a_served_model_that_lists_its_chunk_corner_runs(session_port: int) -> None:
-    model = Chunked()
-    address, thread = _serve(model, session_port)
-    try:
+def test_a_served_model_that_lists_its_chunk_corner_runs() -> None:
+    with served_model(Chunked()) as address:
         env = WorldModel()
         result = rlmesh.Model(address).run(env, seeds=[1], max_episode_steps=CAP)
         assert result.num_episodes == 1 and env.hand_stepped == 0
-    finally:
-        model.close()
-        thread.join()
 
 
 class _ShortChunks(Model):
@@ -348,12 +314,12 @@ class _CountsChunks(Model):
         return np.zeros((32, 1), np.float32)
 
 
-def test_the_low_level_bind_with_no_cadence_follows_the_envs_chunk() -> None:
+def test_a_bind_with_no_cadence_follows_the_envs_chunk() -> None:
     server = rlmesh.EnvServer(WorldModel(), ":0/world-model")
     server.start()
     model = _CountsChunks()
     try:
-        binding = model._install_worker().bind(server.address)
+        binding = model.bind(server.address)
         try:
             binding.reset(seed=1)
             for _ in range(CHUNK):

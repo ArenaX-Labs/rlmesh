@@ -6,18 +6,13 @@ use serde::{Deserialize, Serialize};
 use super::FrameRef;
 use super::custom_encoding::ActionEncoding;
 
-/// One contiguous slice of an action vector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Actuator {
-    /// A role-less actuator is *opaque*: it occupies `dim` dims of the action
-    /// vector with the constant `fill`, matched by no model role -- the
-    /// action-side mirror of a role-less `Field`.
+    /// Without a role the actuator is opaque: `dim` times `fill`, driven by no model output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(deserialize_with = "crate::spec::num::de_count")]
     pub dim: u32,
-    /// A single native encoding (bare string) or a custom-encoding object
-    /// (`{base, ...}`) that shadows to its `base`.
     #[serde(default)]
     pub encoding: Option<ActionEncoding>,
     #[serde(default, deserialize_with = "crate::spec::num::de_opt_range")]
@@ -30,16 +25,15 @@ pub struct Actuator {
         deserialize_with = "crate::spec::num::de_opt_number"
     )]
     pub scale: Option<f64>,
-    /// Added after `scale` and before `invert`: `value * scale + offset`, the
-    /// stand pose a joint target is expressed around.
+    /// Added after `scale` and before `invert`, such as the stand pose a joint target is relative
+    /// to.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::spec::num::de_opt_number"
     )]
     pub offset: Option<f64>,
-    /// The per-axis forms of `scale`/`offset`, one value per axis in this
-    /// actuator's own label order (its `dim` otherwise).
+    /// One value per axis, in this side's own label order.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -60,62 +54,48 @@ pub struct Actuator {
         deserialize_with = "crate::spec::num::de_opt_number"
     )]
     pub threshold: Option<f64>,
-    /// Env-side per-actuator safety clamp: clamp this component's mapped value to
-    /// its declared `range` (the global `Action.clip` cannot, since it applies one
-    /// bound to a whole mixed-range vector).
+    /// Clamps to `range`, on the env's side only. `Action::clip` cannot do it for actuators of
+    /// different ranges.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clip: bool,
-    /// Constant emitted for each dim of a role-less (opaque) actuator -- the env
-    /// requires these dims but no model produces them.
     #[serde(default, skip_serializing_if = "is_default_fill")]
     pub fill: f64,
-    /// On a *roled* actuator: the role is optional. If no model output declares it,
-    /// resolution fills the actuator's `dim` dims with `fill` instead of failing; a
-    /// model that outputs the role drives it normally. Rejected on a role-less
-    /// actuator.
+    /// Filled with `fill` when the model does not output the role.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
-    /// The coordinate frame a Cartesian command's axes are expressed in, optional on an
-    /// absolute pose (`action/eef_*`) and on a delta: when both sides declare one they
-    /// must agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<FrameRef>,
-    /// What a *delta* command is integrated against (`action/delta_eef_*`): the
-    /// env declares what its controller adds the delta to, a model declares what
-    /// it was trained against, and a disagreement is a hard resolve error.
+    /// What a delta is added to, `current` or `target`; `frame` says along which axes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<FrameRef>,
-    /// The body part this actuator drives, when the role repeats across a
-    /// body (`left_arm`, `right_arm`, ...): an identity key, matched never
-    /// checked.
+    /// For a role that repeats on a body: any name both sides spell the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
-    /// The axis names this actuator drives, `dim` of them in this side's own
-    /// order. When both sides carry them they must name the same set, and the
-    /// model's output is permuted onto the env's axes by name. An opaque actuator
-    /// may not carry them.
+    /// The model's output is reordered onto the env's axes by these names; both sides must name the
+    /// same set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<String>>,
-    /// Which way a gripper moves as this command rises (`action/gripper`):
-    /// see `Polarity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarity: Option<Polarity>,
-    /// The SI size (metres, or radians for a rotation) of one unit of this
-    /// delta command (`action/delta_eef_*`).
+    /// The SI size of one unit (0.0174533 for degrees), on the env's side of this side's own
+    /// `scale` and `offset`: of what they give, or of what the env's controller takes.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::spec::num::de_opt_number"
     )]
     pub unit: Option<f64>,
-    /// Unrecognized additive fields, retained for round-trip and surfaced to the
-    /// publish-door `reject_unknowns` guard.
+    /// Set for a robot. An action with a value that is not finite comes out infinite throughout,
+    /// for the robot's side to drop whole, and the action space's bounds are its limits, not a
+    /// `range`.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drops_nonfinite: bool,
     #[serde(flatten)]
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Actuator {
-    /// A role-less actuator of `dim` 0: set `dim`, and `role` unless it is opaque.
     fn default() -> Self {
         Self {
             role: None,
@@ -138,13 +118,13 @@ impl Default for Actuator {
             labels: None,
             polarity: None,
             unit: None,
+            drops_nonfinite: false,
             unknown: BTreeMap::new(),
         }
     }
 }
 
 impl Actuator {
-    /// An actuator of `dim` dims driving `role`, every other field at its default.
     pub fn new(role: impl Into<String>, dim: u32) -> Self {
         Self {
             role: Some(role.into()),
@@ -158,10 +138,6 @@ fn is_default_fill(fill: &f64) -> bool {
     *fill == 0.0
 }
 
-/// Ordered action components plus optional clipping bounds.
-///
-/// Deserialization rejects a duplicate component `(role, part)`: one role may repeat
-/// across parts, never within one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "ActionWire")]
 pub struct Action {
@@ -171,7 +147,6 @@ pub struct Action {
 }
 
 impl Action {
-    /// An action layout of `components`, in order, with no clip.
     pub fn new(components: impl IntoIterator<Item = Actuator>) -> Self {
         Self {
             components: components.into_iter().collect(),

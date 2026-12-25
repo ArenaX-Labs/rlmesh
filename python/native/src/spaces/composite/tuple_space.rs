@@ -29,12 +29,10 @@ pub(crate) fn make_tuple<'py>(
 }
 
 pub(crate) fn parse_tuple<'py>(space: &Bound<'py, PyAny>) -> PyResult<SpaceSpec> {
-    let spaces_any = space.getattr("spaces")?;
-    let py_tuple = spaces_any.cast::<PyTuple>()?;
-
-    let spaces = py_tuple
-        .iter()
-        .map(|v| parse_space(&v))
+    let spaces = space
+        .getattr("spaces")?
+        .try_iter()?
+        .map(|v| parse_space(&v?))
         .collect::<Result<Vec<_>, _>>()?;
 
     TupleSpaceBuilder::new()

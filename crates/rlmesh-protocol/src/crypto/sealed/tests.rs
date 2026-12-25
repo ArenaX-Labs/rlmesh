@@ -57,6 +57,21 @@ fn round_trips_at_each_level() {
 }
 
 #[test]
+fn the_retired_kinds_11_and_12_name_nothing() {
+    for byte in [11, 12] {
+        assert_eq!(Kind::from_u8(byte), None);
+        assert_eq!(KindSet::of_const(&[byte]), KindSet::of(&[]));
+        let (mut tx, mut rx) = pair(Security::Mac);
+        let mut msg = tx.seal(Kind::Sample, KEYEXPR, b"x").unwrap();
+        msg[2] = byte;
+        assert_eq!(
+            rx.open(KEYEXPR, &mut msg),
+            Err(OpenError::UnknownKind(byte))
+        );
+    }
+}
+
+#[test]
 fn counters_are_dense_per_kind() {
     let (mut tx, _) = pair(Security::Mac);
     let seqs: Vec<u64> = [Kind::Sample, Kind::Sample, Kind::Applied, Kind::Sample]
@@ -122,13 +137,7 @@ fn rejects_a_configured_kind_at_the_wrong_security() {
     let mut seal = SealSender::new(1, key(), KindSet::ALL, Security::Seal);
     let mut want_seal = SealReceiver::new(1, key(), KindSet::ALL, Security::Seal);
     let mut want_sign = SealReceiver::new(1, key(), KindSet::ALL, Security::Mac);
-    for kind in [
-        Kind::ActionChunk,
-        Kind::Sample,
-        Kind::Applied,
-        Kind::LockstepRequest,
-        Kind::LockstepReply,
-    ] {
+    for kind in [Kind::ActionChunk, Kind::Sample, Kind::Applied] {
         let mut clear = sign.seal(kind, KEYEXPR, b"x").unwrap();
         assert_eq!(
             want_seal.open(KEYEXPR, &mut clear),
@@ -292,7 +301,7 @@ fn seq_exhaustion_stops_the_flow() {
 #[test]
 fn rejects_a_key_expression_over_lp_max() {
     let (mut tx, mut rx) = pair(Security::Seal);
-    let long = "k".repeat(super::super::lp::LP_MAX + 1);
+    let long = "k".repeat(65_536);
     assert_eq!(
         tx.seal(Kind::Sample, &long, b"x"),
         Err(SealError::KeyExprTooLong)

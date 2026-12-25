@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <execinfo.h>
+#include <fcntl.h>
 #include <malloc.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -30,14 +31,70 @@ static const char kMap[] =
     "\"hz\":50,\"command\":\"position\",\"safe\":\"hold\","
     "\"limits\":{\"pos\":[[-0.6,0.6],[-0.4,0.4]]}}}";
 #define PARTS 2
+/* What one poll may compute and wait for, not counting its waits for a CPU. */
 #define RLMESH_POLL_BOUND_US 20000
-/* How long the heap is read for in each cycle: several commands and heartbeats. */
+/* Several commands and heartbeats. */
 #define SETTLE_US 300000
 
 static uint64_t now_us(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+/* How long the main thread was ready to run and the kernel gave it no CPU. */
+static uint64_t starved_us(void) {
+  static int fd = -1;
+  if (fd < 0) fd = open("/proc/thread-self/schedstat", O_RDONLY);
+  char text[96] = {0};
+  unsigned long long ran, waited;
+  if (pread(fd, text, sizeof text - 1, 0) <= 0 || sscanf(text, "%llu %llu", &ran, &waited) != 2) {
+    fprintf(stderr, "this kernel does not say how long a thread waits for a CPU\n");
+    exit(1);
+  }
+  return waited / 1000u;
+}
+
+typedef struct {
+  uint64_t at;
+  uint64_t starved;
+} lap_t;
+
+static lap_t lap_start(void) {
+  uint64_t starved = starved_us();
+  return (lap_t){now_us(), starved};
+}
+
+/* What the main thread computed and waited for since `lap`, and in `took` the time that passed. */
+static uint64_t lap_own_us(lap_t lap, uint64_t* took) {
+  *took = now_us() - lap.at;
+  uint64_t starved = starved_us() - lap.starved;
+  return *took > starved ? *took - starved : 0;
+}
+
+/* Chunks that a poll left lying although they were there as it began. The linker sends the
+ * transport's two calls through here (--wrap): what it queues, and what a poll takes. */
+static _Atomic uint64_t queued_us[64];
+static uint64_t poll_us[2], left_lying;
+
+int __real_rlmesh_device_datagram_lane(const uint8_t*, size_t, uint16_t*, uint32_t*);
+int __wrap_rlmesh_device_datagram_lane(const uint8_t* data, size_t len, uint16_t* route,
+                                       uint32_t* seq) {
+  int chunk = __real_rlmesh_device_datagram_lane(data, len, route, seq);
+  if (chunk == 1) atomic_store(&queued_us[*route % 64], now_us());
+  return chunk;
+}
+
+int __real_rlmesh_device_robot_datagram(rlmesh_device_robot_t*, const uint8_t*, size_t, uint64_t);
+int __wrap_rlmesh_device_robot_datagram(rlmesh_device_robot_t* robot, const uint8_t* data,
+                                        size_t len, uint64_t now) {
+  uint16_t route;
+  uint32_t seq;
+  if (__real_rlmesh_device_datagram_lane(data, len, &route, &seq) == 1 &&
+      atomic_load(&queued_us[route % 64]) < poll_us[0]) {
+    left_lying++;
+  }
+  return __real_rlmesh_device_robot_datagram(robot, data, len, now);
 }
 
 static int fill_random(uint8_t* buf, size_t len) {
@@ -489,13 +546,19 @@ int main(int argc, char** argv) {
              "nft add rule inet soak in tcp sport %u drop",
              (unsigned)proxy.base, (unsigned)proxy.base);
     uint64_t stall_at = 0, safe_at = 0, back_at = 0, again_at = 0, accepted_back = 0;
-    uint64_t poll_max = 0, poll_max_stalled = 0, end = start + 60000000u;
+    uint64_t poll_max = 0, poll_max_stalled = 0, took = 0, took_max = 0;
+    lap_t asleep = lap_start();
+    struct timespec bound = {0, RLMESH_POLL_BOUND_US * 1000L};
+    nanosleep(&bound, NULL);
+    bool sees_waits = lap_own_us(asleep, &took) >= RLMESH_POLL_BOUND_US;
+    uint64_t end = start + 60000000u;
     while (now_us() < end && again_at == 0) {
-      uint64_t before = now_us();
+      lap_t poll = lap_start();
       rlmesh_zenoh_poll(&z);
-      uint64_t took = now_us() - before;
-      if (took > poll_max) poll_max = took;
-      if (stall_at != 0 && back_at == 0 && took > poll_max_stalled) poll_max_stalled = took;
+      uint64_t own = lap_own_us(poll, &took);
+      if (took > took_max) took_max = took;
+      if (own > poll_max) poll_max = own;
+      if (stall_at != 0 && back_at == 0 && own > poll_max_stalled) poll_max_stalled = own;
       rlmesh_device_robot_status(robot, &status);
       uint64_t now = now_us();
       if (now >= next_sample) {
@@ -543,13 +606,14 @@ int main(int argc, char** argv) {
       nanosleep(&pause, NULL);
     }
     printf(
-        "stall: longest poll %.1f ms (%.1f ms while stalled), safe after %.0f ms, commands "
-        "again %.1f s after the links came back, %u attaches\n",
-        (double)poll_max / 1e3, (double)poll_max_stalled / 1e3,
+        "stall: longest poll %.1f ms (%.1f ms while stalled; %.1f ms with its waits for a CPU), "
+        "safe after %.0f ms, commands again %.1f s after the links came back, %u attaches\n",
+        (double)poll_max / 1e3, (double)poll_max_stalled / 1e3, (double)took_max / 1e3,
         safe_at ? (double)(safe_at - stall_at) / 1e3 : -1.0,
         again_at ? (double)(again_at - back_at) / 1e6 : -1.0, rlmesh_device_robot_attaches(robot));
-    bool ok_stall = stall_at != 0 && poll_max < RLMESH_POLL_BOUND_US && safe_at != 0 &&
-                    safe_at - stall_at <= 500000u && again_at != 0 &&
+    if (!sees_waits) printf("stall: a wait of the loop's own does not show in its polls' time\n");
+    bool ok_stall = sees_waits && stall_at != 0 && poll_max < RLMESH_POLL_BOUND_US &&
+                    safe_at != 0 && safe_at - stall_at <= 500000u && again_at != 0 &&
                     again_at - back_at <= 20000000u;
     rlmesh_zenoh_close(&z);
     rlmesh_device_robot_free(robot);
@@ -572,7 +636,17 @@ int main(int argc, char** argv) {
     bool warmed = false;
     long hold_loop_ms = getenv("SOAK_HOLD_LOOP_MS") != NULL ? atol(getenv("SOAK_HOLD_LOOP_MS")) : 0;
     uint64_t next_hold = warm;
+    /* Per part, once its state's plan is in: of the periods of a reader at SOAK_HZ that had a
+     * sample offered, those that had one sent. The plan leaves none out. */
+    double reader_hz = getenv("SOAK_HZ") != NULL ? atof(getenv("SOAK_HZ")) : 0;
+    struct {
+      uint32_t attach, planned; /* The present one, and the one its plan came in. */
+      uint64_t period, offered, served, sent, before; /* `before`: sent in earlier attaches. */
+      bool in_period;
+    } state[PARTS] = {0};
     while (now_us() < end) {
+      poll_us[0] = poll_us[1];
+      poll_us[1] = now_us();
       rlmesh_zenoh_poll(&z);
       rlmesh_device_robot_status(robot, &status);
       uint64_t now = now_us();
@@ -617,6 +691,25 @@ int main(int argc, char** argv) {
           }
           rlmesh_device_robot_publish(robot, (uint8_t)parts[i], now, (const uint8_t*)position[i],
                                       sizeof position[i], now);
+          rlmesh_device_publishing_t out;
+          rlmesh_device_robot_publishing(robot, (uint8_t)parts[i], &out);
+          uint32_t attach = rlmesh_device_robot_attaches(robot);
+          if (state[i].attach != attach) state[i].before = state[i].sent;
+          state[i].attach = attach;
+          bool sent = out.state_sent > state[i].sent;
+          state[i].sent = out.state_sent;
+          if (reader_hz > 0 && (double)out.state_hz >= reader_hz) state[i].planned = attach;
+          if (state[i].planned != attach) continue;
+          uint64_t period = (uint64_t)((double)now * reader_hz / 1e6);
+          if (period != state[i].period) {
+            state[i].period = period;
+            state[i].offered++;
+            state[i].in_period = false;
+          }
+          if (sent && !state[i].in_period) {
+            state[i].in_period = true;
+            state[i].served++;
+          }
         }
         next_sample = now + 20000;
       }
@@ -648,6 +741,12 @@ int main(int argc, char** argv) {
     print_sites();
     bool ok_load =
         status.chunks_accepted > (uint64_t)cycles * 20u && (budget == 0 || peak <= budget);
+    for (int i = 0; reader_hz > 0 && i < PARTS; ++i) {
+      printf("sent %s in %llu of %llu periods, %llu since it joined\n", i == 0 ? "eyes" : "neck",
+             (unsigned long long)state[i].served, (unsigned long long)state[i].offered,
+             (unsigned long long)(state[i].sent - state[i].before));
+      ok_load = ok_load && state[i].offered > 0 && state[i].served * 30 >= state[i].offered * 29;
+    }
     if (hold_loop_ms > 0) {
       uint64_t late = 0, expired = 0;
       for (int i = 0; i < PARTS; ++i) {
@@ -668,11 +767,12 @@ int main(int argc, char** argv) {
       rlmesh_zenoh_stats(&z, &stats);
       printf(
           "held loop: %ld ms a second; %llu chunks over the datagram path, %llu taken 64 ms "
-          "or more late, %llu refused expired, %u replaced by a newer one waiting\n",
+          "or more late, %llu left lying by the loop, %llu refused expired, %u replaced by a "
+          "newer one waiting\n",
           hold_loop_ms, (unsigned long long)dgram.received, (unsigned long long)late,
-          (unsigned long long)expired, stats.dgram_superseded);
-      ok_load = ok_load && dgram.active && dgram.received > (uint64_t)cycles * 20u && late == 0 &&
-                expired == 0;
+          (unsigned long long)left_lying, (unsigned long long)expired, stats.dgram_superseded);
+      ok_load = ok_load && dgram.active && dgram.received > (uint64_t)cycles * 20u &&
+                left_lying == 0 && expired == 0;
     }
     rlmesh_zenoh_close(&z);
     rlmesh_device_robot_free(robot);

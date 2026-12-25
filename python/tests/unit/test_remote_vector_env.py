@@ -116,9 +116,6 @@ class _FakeNativeClient:
     def handshake(self) -> Any:
         return SimpleNamespace(num_envs=self._num_envs)
 
-    def drives_view(self) -> bool:
-        return False
-
     def env_id(self) -> str:
         return "env-id"
 
@@ -129,10 +126,11 @@ class _FakeNativeClient:
 def test_accessors_read_state_cached_at_construction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from rlmesh._client import _remote_base
     from rlmesh._native import RemoteVectorEnv
 
     fake = _FakeNativeClient(num_envs=3)
-    monkeypatch.setattr(RemoteVectorEnv, "_make_client", lambda self, a, c, r: fake)
+    monkeypatch.setattr(_remote_base, "load_native", lambda _: lambda *_, **__: fake)
     env = RemoteVectorEnv("127.0.0.1:5555/env")
     fake.env_id = None  # type: ignore[method-assign]
     assert env.env_id == "env-id"
@@ -142,21 +140,23 @@ def test_accessors_read_state_cached_at_construction(
 def test_client_timeouts_pass_through_to_native(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from rlmesh._client import _remote_base
     from rlmesh._native import RemoteVectorEnv
 
     captured: dict[str, Any] = {}
 
-    def fake_make(
-        self: Any,
-        address: str,
-        connect: float | None,
-        request: float | None,
-    ) -> Any:
-        captured["connect"], captured["request"] = connect, request
+    def client(address: str, **options: Any) -> Any:
+        captured.update(options, address=address)
         return _FakeNativeClient(num_envs=3)
 
-    monkeypatch.setattr(RemoteVectorEnv, "_make_client", fake_make)
+    monkeypatch.setattr(
+        _remote_base, "load_native", lambda name: {"PyVectorEnvClient": client}[name]
+    )
     RemoteVectorEnv(
         "127.0.0.1:5555/env", connect_timeout_seconds=1.5, request_timeout_seconds=2.5
     )
-    assert captured == {"connect": 1.5, "request": 2.5}
+    assert captured == {
+        "address": "127.0.0.1:5555/env",
+        "connect_timeout_seconds": 1.5,
+        "request_timeout_seconds": 2.5,
+    }

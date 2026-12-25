@@ -1,5 +1,3 @@
-//! What the library has to say to whoever runs it, told to the program as it happens.
-
 use std::sync::Arc;
 
 use napi::Status;
@@ -7,9 +5,8 @@ use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode::
 use napi_derive::napi;
 use rlmesh::binding::ADVISORY_HOOK;
 
-/// Calls `listener`, which keeps no process alive, with the advisories of each model that is fitted to an
-/// environment here, for a run or a served model, and with the library's own warnings. A process has
-/// one listener: the first.
+/// Hears the advisories of each model that is fitted to an environment here, and the library's own
+/// warnings. A process has one listener, the first, and it keeps no process alive.
 #[napi]
 pub fn on_advice(listener: ThreadsafeFunction<String, (), String, Status, false, true>) {
     let listener = Arc::new(listener);

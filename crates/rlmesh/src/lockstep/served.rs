@@ -1,12 +1,4 @@
-//! The env side of the Gym path: a served env behind the lockstep
-//! exchange, on native values.
-//!
-//! - **Reward width.** Gym rewards are `f64` and the Gym path sends `f64 [N]` so they stay
-//!   bit-exact; readers take `f32 [N]` or `f64 [N]` by length.
-//! - **Info.** `info_json` always carries the env's `info` ([`mod@crate::lockstep::meta_json`]);
-//!   empty means unset.
-//! - **Episode ids.** A driver numbers its episodes (1, 2, ...) in `LockstepReset.episode_ids`; a
-//!   `LockstepStep` has no id field and a reply's `episode_ids` stays empty.
+//! Rewards are `f64`, so they stay bit-exact; readers take `f32` or `f64` by length.
 
 use std::sync::Arc;
 
@@ -21,48 +13,34 @@ use rlmesh_spaces::leaves::{decode_leaf_slab, encode_leaf_slab};
 use rlmesh_spaces::{EnvContract, MetaMap, SpaceSpec, SpaceValue};
 use tokio_util::sync::CancellationToken;
 
-use crate::lockstep::error::GymError;
-use crate::lockstep::exchange::{LockstepHandler, Request, TickOut};
+use crate::lockstep::error::{GymError, STOPPED_SERVING};
+use crate::lockstep::exchange::{LockstepHandler, Request, TickOut, panic_text};
 use crate::lockstep::map::{self, GymMap, Side};
 use crate::lockstep::meta_json;
-use crate::lockstep::record::Tee;
 use crate::{EnvironmentError, ErrorCode};
 
-/// A reset's answer: one observation per lane reset, and the info.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reset {
-    /// One observation per lane.
     pub observations: Vec<SpaceValue>,
-    /// The info.
     pub info: Option<MetaMap>,
 }
 
-/// A step's answer, one entry per lane stepped.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
-    /// One observation per lane.
     pub observations: Vec<SpaceValue>,
-    /// One reward per lane.
     pub rewards: Vec<f64>,
-    /// Per-lane `terminated`.
     pub terminated: Vec<bool>,
-    /// Per-lane `truncated`.
     pub truncated: Vec<bool>,
-    /// The info.
     pub info: Option<MetaMap>,
 }
 
-/// An env as the lockstep path serves it. `lanes` names lanes by index
-/// (empty: every lane); a reset's `seeds` are positional to them.
+/// `lanes` empty is every lane; a reset's `seeds` are positional to them.
 #[async_trait]
 pub trait Served: Send + Sync + 'static {
-    /// The contract, its `num_envs` the env's lane count.
     fn contract(&self) -> EnvContract;
 
-    /// Whether lanes reset and step individually (v1's `subset_step`).
     fn subset_step(&self) -> bool;
 
-    /// Resets `lanes`.
     async fn reset(
         &self,
         lanes: &[u32],
@@ -70,35 +48,26 @@ pub trait Served: Send + Sync + 'static {
         options: Option<MetaMap>,
     ) -> Result<Reset, EnvironmentError>;
 
-    /// Steps `lanes` with one action each.
-    ///
-    /// In a play, a step that holds its thread delays no tick before it
-    /// ([`Served::steps_off_runtime`]). A step answering a single tick runs on the async
-    /// runtime's worker that asked for it: one that holds its thread holds that worker until it
-    /// returns.
+    /// A step answering a single tick runs on the async runtime's worker that asked for it: one
+    /// that blocks holds that worker.
     async fn step(&self, lanes: &[u32], actions: Vec<SpaceValue>)
     -> Result<Step, EnvironmentError>;
 
-    /// Whether `step` and `plan` run on threads of the env's own rather than on the async
-    /// runtime's workers. A play runs the steps and plans of an env that says no on a blocking
-    /// thread, so one that holds its thread never keeps the play from sending the ticks before
-    /// it; an env that says yes and then blocks a worker inside one can delay them.
+    /// Whether `step` and `plan` run on threads of the env's own. An env that says yes and then
+    /// blocks a worker delays the ticks before it.
     fn steps_off_runtime(&self) -> bool {
         false
     }
 
-    /// Hands it, before its first call, what fires when its server is told to stop: an env whose
-    /// calls wait for a thread of their own looks at it there, and fails one that comes too late
-    /// with [`GymError::Stopped`]'s text.
+    /// Called before its first call. An env whose calls wait for a thread of their own looks at
+    /// `stop` there, and fails one that comes too late with [`GymError::Stopped`]'s text.
     fn stopped_by(&self, stop: CancellationToken) {
         let _ = stop;
     }
 
-    /// Lane `lane`'s frame as PNG bytes, if it has one.
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError>;
 
-    /// Hands `lanes` their next actions before the first of them is stepped: `actions[k]` holds
-    /// one action per lane for the k-th step. By default the env takes none.
+    /// `actions[k]` holds one action per lane for the k-th step. By default the env takes none.
     async fn plan(
         &self,
         lanes: &[u32],
@@ -108,7 +77,6 @@ pub trait Served: Send + Sync + 'static {
         Ok(())
     }
 
-    /// Closes the env.
     async fn close(&self) -> Result<(), EnvironmentError>;
 }
 
@@ -156,35 +124,29 @@ fn refused(code: ErrorCode, message: String) -> GymError {
     GymError::env(code, message, true)
 }
 
-/// The env side: a served env answering lockstep requests.
 pub struct GymEnv {
     env: Arc<dyn Served>,
     map: GymMap,
     num_envs: usize,
-    tee: Option<Tee>,
     lanes: Arc<std::sync::Mutex<Vec<LaneTicks>>>,
     chunk: usize,
     off_runtime: bool,
     stop: CancellationToken,
 }
 
-/// One lane's count, as plays are checked against it.
 #[derive(Clone, Copy, Debug, Default)]
 struct LaneTicks {
-    /// Ticks played since the lane's last reset request.
+    /// Since the lane's last reset request.
     played: u64,
-    /// Ticks of the lane's running episode.
     episode: u64,
-    /// The lane's last tick ended its episode, and no step or reset followed.
+    /// And no step or reset followed.
     ended: bool,
-    /// A step, reset or plan of the lane panicked or was lost before it ended: its state is
-    /// unknown, and every later call on it is refused.
+    /// Its state is unknown: every later call on it is refused.
     failed: bool,
-    /// A render of the lane's running episode in a play failed, and was warned about.
     render_warned: bool,
 }
 
-/// Counts a step of the lanes at `picked` that ended the episodes of the rows in `done`.
+/// A tick after an ended one is the env's own reset of that lane: its episode starts again.
 fn note_step(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize], done: &[bool]) {
     let mut ticks = lanes
         .lock()
@@ -203,7 +165,6 @@ fn note_step(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize], done: &
     }
 }
 
-/// Which of a step's `lanes` rows ended their episode.
 fn done_rows(step: &Step, lanes: usize) -> Vec<bool> {
     (0..lanes)
         .map(|row| {
@@ -213,7 +174,6 @@ fn done_rows(step: &Step, lanes: usize) -> Vec<bool> {
         .collect()
 }
 
-/// Marks the lanes at `picked` failed.
 fn fail(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize]) {
     let mut ticks = lanes
         .lock()
@@ -225,7 +185,7 @@ fn fail(lanes: &std::sync::Mutex<Vec<LaneTicks>>, picked: &[usize]) {
     }
 }
 
-/// `call`, its panic caught: nothing beside the call's own state is held while it runs.
+/// Nothing beside the call's own state is held while it runs.
 fn unwound<F: std::future::Future>(
     call: F,
 ) -> futures::future::CatchUnwind<std::panic::AssertUnwindSafe<F>> {
@@ -241,26 +201,14 @@ fn lost(why: String) -> EnvironmentError {
     }
 }
 
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_default()
-}
-
-/// How long a played tick waits to be sent at most when the driver names no bound.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(10);
-/// The most bytes a reply holds when the driver names no bound.
 const REPLY_BYTES: usize = 4 << 20;
 
 impl GymEnv {
-    /// Serves `env` with `map` (channels bound).
     pub fn new(env: Arc<dyn Served>, map: GymMap) -> Self {
         let num_envs = (map.info.contract.num_envs as usize).max(1);
         Self {
             num_envs,
-            tee: None,
             lanes: Arc::new(std::sync::Mutex::new(vec![LaneTicks::default(); num_envs])),
             chunk: crate::clock::declared_env_chunk(&map.info.contract).unwrap_or(1) as usize,
             off_runtime: env.steps_off_runtime(),
@@ -270,8 +218,8 @@ impl GymEnv {
         }
     }
 
-    /// Once `stop` has fired, no reset, step or plan reaches the env, nor another tick of a
-    /// play: each fails with [`GymError::Stopped`].
+    /// Then each reset, step, plan, render and further tick of a play fails with
+    /// [`GymError::Stopped`]. The last tick of a play goes without the frame it was asked for.
     #[must_use]
     pub fn stopped_by(mut self, stop: CancellationToken) -> Self {
         self.env.stopped_by(stop.clone());
@@ -279,14 +227,6 @@ impl GymEnv {
         self
     }
 
-    /// Tees every request and reply into a recording.
-    #[must_use]
-    pub fn with_tee(mut self, tee: Tee) -> Self {
-        self.tee = Some(tee);
-        self
-    }
-
-    /// The map it serves.
     pub fn map(&self) -> &GymMap {
         &self.map
     }
@@ -365,8 +305,6 @@ impl GymEnv {
         }
     }
 
-    /// Notes that the env failed to render `lane` in a play, which leaves the lane out of the
-    /// tick's renders, warning once per episode of the lane.
     fn missed_frame(&self, lane: u32, failure: &EnvironmentError) {
         let mut ticks = self.ticks();
         let Some(state) = ticks.get_mut(lane as usize) else {
@@ -386,7 +324,6 @@ impl GymEnv {
         );
     }
 
-    /// `lanes` (empty: every lane) were reset.
     fn note_reset(&self, lanes: &[u32]) {
         let mut ticks = self.ticks();
         for lane in self.picked(lanes) {
@@ -399,7 +336,6 @@ impl GymEnv {
         }
     }
 
-    /// Refuses a call on `lanes` (empty: every lane) when one of them failed.
     fn refuse_failed(&self, lanes: &[u32]) -> Result<(), GymError> {
         let ticks = self.ticks();
         let failed = if lanes.is_empty() {
@@ -420,7 +356,7 @@ impl GymEnv {
     }
 
     fn failed(&self, failure: EnvironmentError) -> GymError {
-        match self.stop.is_cancelled() && failure.message == GymError::Stopped.to_string() {
+        match self.stop.is_cancelled() && failure.message == STOPPED_SERVING {
             true => GymError::Stopped,
             false => GymError::Env(failure),
         }
@@ -433,9 +369,8 @@ impl GymEnv {
         }
     }
 
-    /// Runs a played env call of the lanes at `picked` to its end whatever becomes of its play:
-    /// on a task of its own, or on a blocking thread when the env's calls run on the runtime's
-    /// workers. A call that panics or is lost fails those lanes before its result is read.
+    /// The call runs to its end whatever becomes of its play. One that panics fails its lanes
+    /// before its result is read.
     fn played<T: Send + 'static>(
         &self,
         picked: Vec<usize>,
@@ -469,8 +404,6 @@ impl GymEnv {
         }
     }
 
-    /// Fails `lanes` (empty: every lane) after a single-tick call of them panicked, and answers
-    /// with the panic.
     fn panicked(
         &self,
         lanes: &[u32],
@@ -483,14 +416,10 @@ impl GymEnv {
         ))))
     }
 
-    /// `lanes` (empty: every lane) played one tick, row `k` ending its episode when `done[k]`.
-    /// A tick after an ended one is the env's own reset of that lane: its episode starts again.
     fn note_step(&self, lanes: &[u32], done: &[bool]) {
         note_step(&self.lanes, &self.picked(lanes), done);
     }
 
-    /// Whether a play of `lanes` from `start` continues them: their count is there, none ended
-    /// its episode on its last tick, and the play starts on one of the env's chunk boundaries.
     fn continues(&self, lanes: &[u32], start: u64) -> bool {
         let ticks = self.ticks();
         self.picked(lanes).into_iter().all(|lane| {
@@ -502,29 +431,26 @@ impl GymEnv {
         })
     }
 
-    /// The tick of the episode the first of `lanes` is at.
     fn episode_tick(&self, lanes: &[u32]) -> u64 {
         let first = self.picked(lanes).first().copied().unwrap_or(0);
         self.ticks().get(first).map_or(0, |lane| lane.episode)
     }
 
-    /// `count × lanes` command rows, one action per lane per tick.
+    fn decoded(&self, commands: &[PartValues], rows: usize) -> Result<Vec<SpaceValue>, GymError> {
+        let side = &self.map.action;
+        let leaves = map::unpack(side, &ordered(side, commands)?, rows)?;
+        let space = Self::space(&self.map.info.contract.action_space)?;
+        decode_leaf_slab(&leaves, space, rows)
+            .map_err(|e| GymError::env(ErrorCode::InvalidAction, e.to_string(), true))
+    }
+
     fn actions(
         &self,
         commands: &[PartValues],
         count: usize,
         lanes: usize,
     ) -> Result<Vec<Vec<SpaceValue>>, GymError> {
-        let rows = count * lanes;
-        let leaves = map::unpack(
-            &self.map.action,
-            &ordered(&self.map.action, commands)?,
-            rows,
-        )?;
-        let space = Self::space(&self.map.info.contract.action_space)?;
-        let mut values = decode_leaf_slab(&leaves, space, rows)
-            .map_err(|e| GymError::env(ErrorCode::InvalidAction, e.to_string(), true))?
-            .into_iter();
+        let mut values = self.decoded(commands, count * lanes)?.into_iter();
         Ok((0..count)
             .map(|_| values.by_ref().take(lanes).collect())
             .collect())
@@ -607,7 +533,7 @@ impl GymEnv {
             if cancel.is_cancelled() {
                 return Err(GymError::Closed("the play was cancelled".into()));
             }
-            if batch.held_past(hold) {
+            if batch.is_due(hold) {
                 batch.flush(out)?;
             }
             let tick = offset as u32;
@@ -624,7 +550,7 @@ impl GymEnv {
                     picked.clone(),
                     async move { env.plan(&planning, block).await },
                 );
-                let result = batch.hold(hold, out, task).await;
+                let result = batch.send_during(hold, out, task).await;
                 if let Some(err) = batch.failed.take() {
                     return Err(err);
                 }
@@ -649,7 +575,7 @@ impl GymEnv {
                     Ok(step)
                 })
             };
-            let stepped = batch.hold(hold, out, stepping).await;
+            let stepped = batch.send_during(hold, out, stepping).await;
             let completed = tokio::time::Instant::now();
             let step = match stepped {
                 Ok(step) => step,
@@ -673,7 +599,7 @@ impl GymEnv {
             }
             let encoded = std::time::Instant::now();
             let staging = self.stage(&play, &step, tick, last, lanes);
-            let staged = batch.hold(hold, out, staging).await;
+            let staged = batch.send_during(hold, out, staging).await;
             if let Some(err) = batch.failed.take() {
                 return Err(err);
             }
@@ -718,7 +644,7 @@ impl GymEnv {
         Err(GymError::Malformed("a play of no ticks".into()))
     }
 
-    /// One tick's observation and renders, as the play asks, before any of it is committed.
+    /// Before any of the tick is committed.
     async fn stage(
         &self,
         play: &LockstepPlay,
@@ -741,6 +667,10 @@ impl GymEnv {
         }
         for ask in play.renders.iter().filter(|ask| ask.tick == tick) {
             for &lane in &ask.lanes {
+                if self.stop.is_cancelled() {
+                    tracing::warn!(lane, tick, "no frame: the server was told to stop");
+                    continue;
+                }
                 let frame = match self.env.render(lane).await {
                     Ok(frame) => frame,
                     Err(failure) if failure.misses_only_the_frame() => {
@@ -784,7 +714,6 @@ impl GymEnv {
                 encode_ns: ns(encoded.elapsed()),
                 ..EndpointTiming::default()
             }),
-            epoch: reset.epoch,
             step: 0,
             observations: tagged(&self.map.observation, slabs),
             reward: Bytes::new(),
@@ -798,14 +727,7 @@ impl GymEnv {
     async fn step(&self, step: &LockstepStep) -> Result<LockstepReply, GymError> {
         let lanes = self.width("subset step", &step.lanes, 0)?;
         let decoded = std::time::Instant::now();
-        let leaves = map::unpack(
-            &self.map.action,
-            &ordered(&self.map.action, &step.commands)?,
-            lanes,
-        )?;
-        let space = Self::space(&self.map.info.contract.action_space)?;
-        let actions = decode_leaf_slab(&leaves, space, lanes)
-            .map_err(|e| GymError::env(ErrorCode::InvalidAction, e.to_string(), true))?;
+        let actions = self.decoded(&step.commands, lanes)?;
         let decode_ns = ns(decoded.elapsed());
         self.refuse_stopped()?;
         let called = std::time::Instant::now();
@@ -814,13 +736,7 @@ impl GymEnv {
             .step(&step.lanes, actions)
             .await
             .map_err(|err| self.failed(err))?;
-        let done: Vec<bool> = ok
-            .terminated
-            .iter()
-            .zip(&ok.truncated)
-            .map(|(terminated, truncated)| *terminated || *truncated)
-            .collect();
-        self.note_step(&step.lanes, &done);
+        self.note_step(&step.lanes, &done_rows(&ok, lanes));
         let user_ns = ns(called.elapsed());
         let encoded = std::time::Instant::now();
         let slabs = self.observations(&ok.observations, lanes)?;
@@ -832,7 +748,6 @@ impl GymEnv {
                 encode_ns: ns(encoded.elapsed()),
                 ..EndpointTiming::default()
             }),
-            epoch: step.epoch,
             step: step.step,
             observations: tagged(&self.map.observation, slabs),
             reward: rewards_bytes(&ok.rewards, lanes),
@@ -846,16 +761,9 @@ impl GymEnv {
 
 #[async_trait]
 impl LockstepHandler for GymEnv {
-    async fn flush(&self) {
-        if let Some(tee) = &self.tee {
-            tee.flush().await;
-        }
-    }
-
     async fn handle(&self, request: Request) -> Result<LockstepReply, GymError> {
         self.refuse_failed(request.lanes())?;
-        let tee = self.tee.as_ref().map(|_| request.clone());
-        let reply = match request {
+        match request {
             // Boxed, so a step's future is not sized for a reset's.
             Request::Reset(reset) => {
                 Box::pin(async {
@@ -869,29 +777,19 @@ impl LockstepHandler for GymEnv {
             Request::Step(step) => unwound(self.step(&step))
                 .await
                 .unwrap_or_else(|panic| self.panicked(&step.lanes, panic)),
-        };
-        if let (Some(tee), Some(request), Ok(reply)) = (&self.tee, tee, &reply) {
-            tee.record(request, reply.clone());
         }
-        reply
     }
 
     async fn render(&self, lane: u32) -> Result<Option<Bytes>, GymError> {
         self.refuse_failed(&[lane])?;
-        let frame = self.env.render(lane).await.map_err(GymError::Env)?;
+        self.refuse_stopped()?;
+        let frame = self.env.render(lane).await;
+        let frame = frame.map_err(|failure| self.failed(failure))?;
         Ok(frame.map(Bytes::from))
     }
 
     fn concurrent(&self) -> bool {
         self.env.subset_step()
-    }
-
-    fn plays(&self) -> bool {
-        self.tee.is_none()
-    }
-
-    fn plans(&self) -> bool {
-        true
     }
 
     async fn play(
@@ -908,7 +806,6 @@ impl LockstepHandler for GymEnv {
     }
 }
 
-/// One tick's observation and renders, encoded.
 #[derive(Default)]
 struct Staged {
     observation: Option<TickParts>,
@@ -916,7 +813,6 @@ struct Staged {
     bytes: usize,
 }
 
-/// Ticks played and not sent yet.
 struct Batch {
     ticks: LockstepTicks,
     reward: Vec<u8>,
@@ -925,10 +821,8 @@ struct Batch {
     observations: Vec<TickParts>,
     renders: Vec<TickRender>,
     bytes: usize,
-    /// When the oldest tick here was played.
     oldest: Option<tokio::time::Instant>,
-    /// A send that failed while an env call was running: the play stops once that call and
-    /// its bookkeeping are done, before another tick.
+    /// The play stops once the running env call and its bookkeeping are done.
     failed: Option<GymError>,
 }
 
@@ -950,15 +844,13 @@ impl Batch {
         }
     }
 
-    /// Whether the oldest tick here waited `hold` or longer.
-    fn held_past(&self, hold: std::time::Duration) -> bool {
+    fn is_due(&self, hold: std::time::Duration) -> bool {
         self.oldest.is_some_and(|oldest| oldest.elapsed() >= hold)
     }
 
-    /// Awaits `work`, sending the ticks here once the oldest has waited `hold`, so no played
-    /// tick waits behind a slow step. A send that fails is kept in `failed` and `work` still
-    /// runs to its end: an env call is never dropped halfway.
-    async fn hold<T>(
+    /// No played tick waits behind a slow step. A send that fails is kept: an env call is never
+    /// dropped halfway.
+    async fn send_during<T>(
         &mut self,
         hold: std::time::Duration,
         out: &mut (dyn TickOut + '_),
@@ -1030,7 +922,7 @@ impl Batch {
         out.send(self.take())
     }
 
-    /// Fails with `refused`, once the ticks played before it are sent.
+    /// The ticks played before a refusal are still sent.
     fn unless(
         &mut self,
         refused: Result<(), GymError>,

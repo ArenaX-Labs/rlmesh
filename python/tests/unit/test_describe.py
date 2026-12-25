@@ -320,7 +320,7 @@ def test_native_chunk_comes_from_the_type_and_must_be_valid() -> None:
 
 
 class _WrappedPolicy:
-    workflow_edition = rlmesh.current_workflow_edition()
+    edition = rlmesh.current_workflow_edition()
 
     def load(self, checkpoint: str = "best") -> None:
         _ = checkpoint
@@ -577,12 +577,13 @@ def test_runtime_names_the_suites_a_server_would_allow(
 
 
 def test_runtime_carries_the_resolved_edition() -> None:
-    from rlmesh._rlmesh import SESSION_WIRE_REVISION, build_info
+    from rlmesh._rlmesh import PAIR_REVISION, SESSION_WIRE_REVISION, build_info
 
     info = build_info()
     runtime = rlmesh.describe(_TinyModel)["runtime"]
     assert runtime["protocol_generation"] == info.protocol_generation
     assert runtime["session_wire_revision"] == SESSION_WIRE_REVISION >= 1
+    assert runtime["pair_revision"] == PAIR_REVISION >= 1
     assert runtime["workflow_edition"] == rlmesh.current_workflow_edition()
     assert runtime["pair_suites"] == ["classical"]
     for gone in (
@@ -594,14 +595,14 @@ def test_runtime_carries_the_resolved_edition() -> None:
         assert gone not in runtime
 
     class Declared(_TinyModel):
-        workflow_edition = rlmesh.current_workflow_edition()
+        edition = rlmesh.current_workflow_edition()
 
     runtime = rlmesh.describe(Declared)["runtime"]
     assert runtime["workflow_edition"] == rlmesh.current_workflow_edition()
     assert rlmesh.describe_json(Declared) == rlmesh.describe_json(Declared)
 
     class Impossible(_TinyModel):
-        workflow_edition = "1999.01"
+        edition = "1999.01"
 
     with pytest.raises(ValueError, match=r"1999\.01"):
         _ = rlmesh.describe(Impossible)
@@ -610,7 +611,7 @@ def test_runtime_carries_the_resolved_edition() -> None:
     def act(observation: object) -> object:
         return observation
 
-    act.workflow_edition = "1999.01"  # type: ignore[attr-defined]
+    act.edition = "1999.01"  # type: ignore[attr-defined]
     with pytest.raises(ValueError, match=r"1999\.01"):
         _ = rlmesh.describe(Model(act))
 
@@ -677,7 +678,7 @@ def test_check_target_buckets(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) ->
     assert any("env_spec: RuntimeError" in m for m in report.failed), report
 
     class Impossible(_SpeccedModel):
-        workflow_edition = "1999.01"
+        edition = "1999.01"
 
     report = check_target(Impossible)
     assert any("workflow edition" in m for m in report.failed), report
@@ -962,6 +963,21 @@ def test_check_passes_tags_that_fit_every_branch() -> None:
     assert _failed(_BranchedFactory) == []
 
 
+class _OddSpaceFactory(rlmesh.EnvFactory):
+    def make(self, **kwargs: Any) -> Any:
+        import gymnasium as gym
+
+        class Odd(gym.Space[int]): ...
+
+        env = _ArmEnv()
+        env.observation_space = cast("Any", Odd())
+        return env
+
+
+def test_an_env_that_cannot_be_described_fails_the_check_and_its_label() -> None:
+    assert any("Unsupported space type: Odd" in m for m in _failed(_OddSpaceFactory))
+
+
 def test_check_fails_tags_that_rlmesh_serve_would_refuse() -> None:
     assert any(
         "does not fit" in m and "width is 1" in m for m in _failed(_WrongWidthFactory)
@@ -1049,8 +1065,6 @@ def test_envelope_bounds_join_like_the_live_spaces() -> None:
 
 
 def test_describe_wrapped_predict_callable_keeps_model_kind() -> None:
-    import rlmesh
-
     def predict(obs):
         return 0
 

@@ -1,6 +1,3 @@
-//! Samples, batches and history queries.
-
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use core::fmt;
@@ -10,23 +7,19 @@ use bytes::Bytes;
 use crate::wire::authority::ReasonCode;
 use crate::wire::ids::{ChannelId, Epoch, LeaseToken};
 
-/// What the edge did on one control tick, per command group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EdgeMode {
     /// No lease, or nothing applied under it yet.
     Idle,
-    /// Dispatching the action due.
     Driving,
     /// Waiting (at most `hold_max`) for a valid action.
     Hold,
-    /// Running the declared safe behaviour.
     Safe,
-    /// The session is in ESTOP.
     Estop,
 }
 
 impl EdgeMode {
-    /// Every mode, in stats order.
+    /// In stats order.
     pub const ALL: [Self; 5] = [
         Self::Idle,
         Self::Driving,
@@ -48,28 +41,25 @@ impl fmt::Display for EdgeMode {
     }
 }
 
-/// The envelope metadata of an applied sample: what the edge dispatched on one
-/// tick, after clamping, and on whose authority.
+/// What the edge dispatched on one tick, after clamping, and on whose authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Applied {
-    /// The edge mode on that tick.
     pub mode: EdgeMode,
-    /// Whether a value was dispatched (Driving, or a position-type Hold).
-    /// Without one the sample has no payload.
+    /// Driving, or a position-type Hold. Without a value the sample has no payload.
     pub present: bool,
-    /// The lease token of the dispatched action's chunk.
+    /// Of the dispatched action's chunk.
     pub lease_token: LeaseToken,
-    /// That chunk's seq.
     pub chunk_seq: u64,
-    /// The action's index in it.
     pub action_index: u32,
-    /// Why the edge is in its mode (Safe, Estop): its own cause
-    /// (`ESTOP_LOCAL`, `QUEUE_DRY`, ...) or the host's `mode_reason`.
+    /// The edge's own cause, or the host's `mode_reason`.
     pub reason: ReasonCode,
+    /// Whether the part's own safe function has worked since its last command and since the
+    /// e-stop began. `None` when the robot's loop does not say: then a second sample in ESTOP
+    /// says only that the loop was told, and came back.
+    pub made_safe: Option<bool>,
 }
 
 impl Applied {
-    /// A tick that dispatched nothing.
     pub fn absent(mode: EdgeMode) -> Self {
         Self {
             mode,
@@ -78,82 +68,65 @@ impl Applied {
             chunk_seq: 0,
             action_index: 0,
             reason: ReasonCode::Unspecified,
+            made_safe: None,
         }
     }
 }
 
-/// One sample of one stream.
-///
-/// Missing samples are explicit: a gap in `seq` is a loss, and a consumer judges age
-/// from `capture_ns`, so it never silently freezes on an old value.
+/// A gap in `seq` is a loss, and a consumer judges age from `capture_ns`, so it never silently
+/// freezes on an old value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sample {
-    /// The stream.
     pub channel: ChannelId,
-    /// The publisher's view of the epoch.
     pub epoch: Epoch,
-    /// Per stream, from 1; a gap is a loss.
+    /// Per stream, from 1.
     pub seq: u64,
-    /// Publisher clock (wall mode) or session time at capture.
+    /// Publisher clock (wall mode) or session time.
     pub capture_ns: i64,
-    /// Publisher clock at publish.
+    /// Publisher clock.
     pub publish_ns: i64,
-    /// The virtual or lockstep tick; 0 in wall mode.
+    /// 0 in wall mode.
     pub tick: u64,
-    /// The packed value (or one encoded image, or UTF-8). Decoded samples
-    /// slice the received buffer rather than copy it.
     pub payload: Bytes,
     /// Applied streams only.
     pub applied: Option<Applied>,
 }
 
-/// One sample of a batch, without its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SampleMeta {
-    /// Its seq.
     pub seq: u64,
-    /// Its capture time.
     pub capture_ns: i64,
-    /// Its tick.
     pub tick: u64,
     /// Applied streams only.
     pub applied: Option<Applied>,
 }
 
-/// An inclusive run of seqs.
+/// Inclusive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SeqRange {
-    /// The first seq.
     pub first: u64,
-    /// The last seq.
     pub last: u64,
 }
 
-/// Several samples of one stream in one epoch: a history-store page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SampleBatch {
-    /// The stream.
     pub channel: ChannelId,
-    /// The epoch every sample belongs to; batches never span epochs.
+    /// Batches never span epochs.
     pub epoch: Epoch,
-    /// Sender clock at publish.
+    /// On the sender's clock.
     pub publish_ns: i64,
     /// One per sample, in seq order.
     pub samples: Vec<SampleMeta>,
-    /// The values.
     pub payload: Bytes,
-    /// History replies: retention ran out before the requested range.
+    /// Retention ran out before the requested range.
     pub truncated: bool,
-    /// History replies: seqs known missing.
+    /// Known missing.
     pub gaps: Vec<SeqRange>,
-    /// History replies: the query this page answers.
     pub request_id: u64,
 }
 
 impl SampleBatch {
-    /// Splits the batch into samples, slicing the payload (no copy). `stride` is the
-    /// stream's stride, `None` for an unbatchable stream, whose batch holds at most one
-    /// sample. Fails when the payload does not match.
+    /// `stride` is `None` for an unbatchable stream, whose batch holds at most one sample.
     pub fn split(&self, stride: Option<usize>) -> Result<Vec<Sample>, String> {
         let n = self.samples.len();
         let expected = match stride {
@@ -189,20 +162,17 @@ impl SampleBatch {
     }
 }
 
-/// A query of the host's history store: samples with `after_seq < seq <=
-/// until_seq` in `epoch`, at most `limit` of them (the newest of the range).
+/// `after_seq < seq <= until_seq`, the newest `limit` of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HistoryQuery {
-    /// The epoch the caller is in; another epoch's samples are never served.
+    /// Another epoch's samples are never served.
     pub epoch: Epoch,
-    /// Exclusive lower bound.
     pub after_seq: u64,
-    /// Inclusive upper bound (a watermark from the live stream); `None`:
-    /// unbounded.
+    /// `None`: unbounded.
     pub until_seq: Option<u64>,
-    /// At most this many samples; `None` takes the store's cap.
+    /// `None`: the store's cap.
     pub limit: Option<u32>,
-    /// Rising per participant generation; the host's pages echo it.
+    /// Rises per participant generation.
     pub request_id: u64,
 }
 

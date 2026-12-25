@@ -1,12 +1,10 @@
-//! Serving a model on a session, and running it locally against an env.
-
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::lifecycle::ShutdownTrigger;
 
 use super::queue::Shared;
-use super::{CancelWatcher, Model, ModelServeOptions};
+use super::{CancelWatcher, ModelServeOptions};
 use crate::{Error, Result};
 
 pub(in crate::model) fn serve_blocking(
@@ -57,18 +55,13 @@ fn start(shared: &Arc<Shared>, address: &str, options: ModelServeOptions) -> Res
         None => address.to_string(),
     };
     let address = participant.as_str();
-    if !crate::address::is_v2(address) {
-        let address = crate::address::redact(address);
-        return Err(Error::invalid_argument(format!(
-            "serve: {address:?} is a v1 model endpoint, which rlmesh 0.2 no longer serves; \
-             serve on a participant address (e.g. 'lab:7447/policy')"
-        )));
+    if let Some(why) = crate::address::refusal(address, "policy") {
+        return Err(Error::invalid_argument(format!("serve: {why}")));
     }
     shared.admit()?;
     let serve = options.unwrap_or_default();
     serve.validate()?;
-    let edition =
-        crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
+    let edition = crate::editions::resolve_workflow_edition(shared.decl.edition.as_deref())?;
     let handler = super::super::bridge::engine_handler(Arc::clone(shared));
     let describe = crate::describe::describe_json(
         crate::describe::Describable::built(shared),
@@ -105,32 +98,13 @@ fn serve_until_stopped(
     let result = crate::drive::block_on_library(serve);
     shared.deregister_serve(serve_id);
     let cancelled = watcher.stop();
-    let interrupted = signals.as_ref().is_some_and(|scope| scope.interrupted());
-    drop(signals);
     let close = shared.close(Some(close_timeout));
+    let told = result.is_ok() && close.is_ok() && !cancelled;
+    let interrupted = signals.is_some_and(|signals| signals.end(told));
     match (result, close) {
         (Err(err), _) => Err(err),
         (Ok(()), Err(err)) => Err(err),
         (Ok(()), Ok(())) if cancelled || interrupted => Err(Error::Cancelled),
         (Ok(()), Ok(())) => Ok(()),
     }
-}
-
-pub(crate) async fn run_local(
-    model: &Model,
-    options: super::super::worker::RunLocalOptions,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn crate::run::runtime::RuntimeHooks>,
-) -> Result<crate::run::runtime::RuntimeReport> {
-    let shared = model.shared();
-    shared.check_not_reentrant("run")?;
-    shared.admit()?;
-    let _slot = shared.claim_run()?;
-    let declared = super::super::local::Declared {
-        model_chunk: shared.decl.native_chunk,
-        has_chunk: Some(shared.decl.has_chunk()),
-    };
-    let mut handler = super::super::bridge::engine_handler(Arc::clone(shared));
-    super::super::local::run_local_declared(&mut handler, options, declared, cancellation, hooks)
-        .await
 }

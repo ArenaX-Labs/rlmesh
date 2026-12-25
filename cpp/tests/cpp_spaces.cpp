@@ -55,7 +55,7 @@ int main() {
   CHECK(number.contains(0.5) && number.sample().as_tensor().shape().empty());
   Box wide = Box(uint64_t{0}, std::numeric_limits<uint64_t>::max(), {2}, {rlmesh::DType::Uint64});
   CHECK(std::get<Bound>(*wide.high()).as_uint() == std::numeric_limits<uint64_t>::max());
-  CHECK(wide.bounds_kind() == BoundsKind::TypedUniform);
+  CHECK(wide.bounds_kind() == BoundsKind::Uniform);
   bool threw_type = false;
   try {
     (void)std::get<Bound>(*wide.high()).as_int();

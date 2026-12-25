@@ -1,29 +1,11 @@
-//! The `Sealed` envelope: a 15-byte header, the body (encrypted or not) and a 16-byte tag,
-//! under the key's [`Envelope`] (ChaCha20-Poly1305 for every suite built today).
+//! `version` (1) ‖ `flags` (bit 0: encrypted) ‖ `kind` ‖ `key_id` (u32 LE) ‖ `seq` (u64 LE) ‖ body
+//! ‖ tag (16).
 //!
-//! | Offset | Size | Field |
-//! |---|---|---|
-//! | 0 | 1 | `version` = 1 |
-//! | 1 | 1 | `flags`: bit 0 = encrypted, every other bit 0 |
-//! | 2 | 1 | `kind` ([`Kind`]) |
-//! | 3 | 4 | `key_id` (u32 LE) |
-//! | 7 | 8 | `seq` (u64 LE) |
-//! | 15 | n | `body` |
-//! | 15 + n | 16 | tag |
+//! Nonce = `kind` ‖ 3 zero bytes ‖ `seq` (u64 LE). Encrypted: AAD = `header ‖ lp(key expression)`,
+//! plaintext = body. Integrity only: AAD = `header ‖ lp(key expression) ‖ body`, plaintext empty.
 //!
-//! Nonce = `kind` ‖ 3 zero bytes ‖ `seq` (u64 LE). Encrypted: AAD = `header ‖ lp(key
-//! expression)`, plaintext = body. Integrity only: AAD = `header ‖ lp(key expression) ‖ body`,
-//! plaintext empty.
-//!
-//! Whether a message is encrypted is never chosen per message: it is the kind's level, or for
-//! kinds 7–9, 11, 12, 24 and 25 the key's [`Security`]. A message whose flag doesn't match is
-//! rejected. Keys go into one [`SealSender`] or [`SealReceiver`] by value, and a sender's
-//! counters start at 1 and never restart, so a (key, kind, seq) nonce is never reused.
-//!
-//! The header never names an algorithm: a key's [`Envelope`] is fixed when the key is built
-//! from its handshake, and a message under the key is opened with that algorithm only. Every
-//! envelope of version 1 has a 32-byte key, a 12-byte nonce and a 16-byte tag; another layout
-//! needs another version.
+//! A sender's counters start at 1 and never restart, so a (key, kind, seq) nonce is never reused.
+//! The header never names an algorithm: it is fixed when the key is built from its handshake.
 
 use bytes::{Buf, BufMut, Bytes};
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
@@ -37,11 +19,9 @@ use super::replay::{ReplayWindow, Replayed};
 use crate::prelude::*;
 use crate::segments::{SegmentBuf, Segments};
 
-/// The AEAD and integrity-only MAC of an envelope key, fixed by the suite its handshake ran.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Envelope {
-    /// ChaCha20-Poly1305; an integrity-only tag is Poly1305 under the one-time key ChaCha20
-    /// derives from the message's nonce.
+    /// An integrity-only tag is Poly1305 under the one-time key ChaCha20 derives from the nonce.
     #[default]
     ChaCha20Poly1305,
 }
@@ -84,101 +64,65 @@ impl Aead {
     }
 }
 
-/// The envelope version this build writes and reads.
 pub const VERSION: u8 = 1;
-/// Header length.
 pub const HEADER_LEN: usize = 15;
-/// Tag length.
 pub const TAG_LEN: usize = 16;
-/// Bytes a `Sealed` adds to its body.
 pub const OVERHEAD: usize = HEADER_LEN + TAG_LEN;
-/// `flags` bit 0: the body is encrypted.
 pub const FLAG_ENCRYPTED: u8 = 1;
 
-/// What a `Sealed` carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Kind {
-    /// A ctl request.
     CtlRequest = 1,
-    /// A ctl reply.
     CtlReply = 2,
-    /// A heartbeat.
     Heartbeat = 3,
-    /// A heartbeat echo.
     HeartbeatEcho = 4,
-    /// A participant report.
     ParticipantReport = 5,
-    /// A key delivery.
     KeyDelivery = 6,
-    /// An action chunk.
     ActionChunk = 7,
-    /// A sample.
     Sample = 8,
-    /// An `_applied` entry.
     Applied = 9,
-    /// A history page.
     HistoryPage = 10,
-    /// A lockstep request.
-    LockstepRequest = 11,
-    /// A lockstep reply.
-    LockstepReply = 12,
-    /// An e-stop signal.
+    // 11 and 12 were a lockstep request and its reply under a lease: neither is used again.
     EstopSignal = 13,
-    /// A history query.
     HistoryQuery = 15,
-    /// Pairing: `PairCommit`.
     PairCommit = 16,
-    /// Pairing: `PairNonce`.
     PairNonce = 17,
-    /// Pairing: `PairReveal`.
     PairReveal = 18,
-    /// Pairing: `PairWait` and its `PairResult` reply.
+    /// `PairResult`, its reply, comes under the same kind.
     PairWait = 19,
-    /// A robot's device view, sealed under its own `k_down`: what a board opens instead of
-    /// checking the host's signature on every view.
+    /// What a board opens instead of checking the host's signature on every view.
     DeviceView = 20,
-    /// A robot's probe on the host's datagram path, under its `k_up`: the host sends a robot's
-    /// datagrams only to an address it opened one from.
+    /// The host sends a robot's datagrams only to an address it opened one from.
     DatagramProbe = 21,
-    /// A pair request carrying an env or model operation, at the connection's level.
+    /// An env or model operation, at the connection's level.
     ChannelRequest = 24,
-    /// A pair reply carrying an env or model answer, at the connection's level.
+    /// An env or model answer, at the connection's level.
     ChannelReply = 25,
-    /// Any other pair request (hello, keep-alive, close, cancel): always encrypted.
+    /// Hello, keep-alive, close and cancel: always encrypted.
     ChannelControl = 26,
-    /// Any other pair reply (welcome, working notice, a refusal, an empty OK): always encrypted.
+    /// Welcome, working notice, refusal and empty OK: always encrypted.
     ChannelNotice = 27,
 }
 
-/// A kind's level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
-    /// Always encrypted.
     Encrypted,
-    /// Always integrity only.
     IntegrityOnly,
-    /// The key's [`Security`]: the part's, stream's or lease's level.
+    /// As the key's `Security` says.
     Configured,
 }
 
-/// The level of a key's configured kinds (`Key.security`): `sign` (integrity only) or
-/// `seal` (encrypted).
-///
-/// The host issues `Seal` when any part the key's scope covers is `seal`, and `Mac` otherwise,
-/// so a `k_cmd` or `k_obs` for a lease mixing both is `Seal` for all of its parts. `k_estop` is
-/// always `Mac`; `k_up`/`k_down` are always `Seal`.
+/// The host issues `Seal` when any part the key covers is sealed. `k_estop` is always `Mac`; `k_up`
+/// and `k_down` are always `Seal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Security {
-    /// Integrity only: a MAC under the key, so every holder of the key (a stream's readers too)
-    /// can make one.
+    /// Every holder of the key, a stream's readers too, can make one.
     Mac,
-    /// Encrypted.
     Seal,
 }
 
 impl Kind {
-    /// The kind with this byte, if any.
     pub fn from_u8(byte: u8) -> Option<Self> {
         use Kind::*;
         Some(match byte {
@@ -192,8 +136,6 @@ impl Kind {
             8 => Sample,
             9 => Applied,
             10 => HistoryPage,
-            11 => LockstepRequest,
-            12 => LockstepReply,
             13 => EstopSignal,
             15 => HistoryQuery,
             16 => PairCommit,
@@ -210,14 +152,10 @@ impl Kind {
         })
     }
 
-    /// The wire byte.
     pub fn as_u8(self) -> u8 {
         self as u8
     }
 
-    /// The kind's level: kinds under `k_up`/`k_down` (1–6, 10, 15, 20, 21), pairing (16–19) and
-    /// a pair channel's control (26, 27) are always encrypted, e-stop signals (13) never, and 7,
-    /// 8, 9, 11, 12, 24 and 25 follow their key's [`Security`].
     pub fn protection(self) -> Protection {
         use Kind::*;
         match self {
@@ -225,12 +163,12 @@ impl Kind {
             | HistoryPage | HistoryQuery | PairCommit | PairNonce | PairReveal | PairWait
             | DeviceView | DatagramProbe | ChannelControl | ChannelNotice => Protection::Encrypted,
             EstopSignal => Protection::IntegrityOnly,
-            ActionChunk | Sample | Applied | LockstepRequest | LockstepReply | ChannelRequest
-            | ChannelReply => Protection::Configured,
+            ActionChunk | Sample | Applied | ChannelRequest | ChannelReply => {
+                Protection::Configured
+            }
         }
     }
 
-    /// Whether this kind is encrypted under a key of `security`.
     pub fn encrypted(self, security: Security) -> bool {
         match self.protection() {
             Protection::Encrypted => true,
@@ -247,27 +185,24 @@ impl Kind {
 const KINDS: usize = 27;
 
 const fn names_kind(byte: u8) -> bool {
-    matches!(byte, 1..=13 | 15..=21 | 24..=27)
+    matches!(byte, 1..=10 | 13 | 15..=21 | 24..=27)
 }
 
-/// The kinds a key may carry (its purpose and scope).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KindSet(u32);
 
 impl KindSet {
-    /// Every kind.
     pub const ALL: Self = Self::of_const(&[
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27,
     ]);
     #[cfg(test)]
     pub(crate) const PAIRING: Self = Self::of_const(&[16, 17, 18, 19]);
 
-    /// Exactly these kinds.
     pub fn of(kinds: &[Kind]) -> Self {
         Self(kinds.iter().fold(0, |set, k| set | 1 << k.as_u8()))
     }
 
-    /// Exactly the kinds with these bytes (bytes that name no kind are ignored).
+    /// Bytes that name no kind are ignored.
     pub const fn of_const(kinds: &[u8]) -> Self {
         let mut set = 0u32;
         let mut i = 0;
@@ -280,27 +215,20 @@ impl KindSet {
         Self(set)
     }
 
-    /// Whether `kind` is in the set.
     pub fn contains(self, kind: Kind) -> bool {
         self.0 & 1 << kind.as_u8() != 0
     }
 }
 
-/// A parsed `Sealed` header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
-    /// Whether the body is encrypted (flags bit 0).
     pub encrypted: bool,
-    /// The kind.
     pub kind: Kind,
-    /// The key the message is sealed under.
     pub key_id: u32,
-    /// The sender's counter for (key, kind).
     pub seq: u64,
 }
 
 impl Header {
-    /// The header's bytes.
     pub fn to_bytes(&self) -> [u8; HEADER_LEN] {
         let mut out = [0u8; HEADER_LEN];
         out[0] = VERSION;
@@ -311,12 +239,6 @@ impl Header {
         out
     }
 
-    /// Parse the header at the front of `msg`, so a receiver can find the key named by
-    /// `key_id`.
-    ///
-    /// # Errors
-    /// [`OpenError`] for a short message, a version other than 1, an unknown
-    /// flag bit or kind, or a flag a fixed-level kind forbids.
     pub fn parse(msg: &[u8]) -> Result<Self, OpenError> {
         if msg.len() < OVERHEAD {
             return Err(OpenError::Truncated);
@@ -326,10 +248,6 @@ impl Header {
         Self::decode(&head)
     }
 
-    /// [`parse`](Self::parse) for a message held in several buffers.
-    ///
-    /// # Errors
-    /// [`OpenError`], as [`parse`](Self::parse).
     pub fn parse_segments(msg: &SegmentBuf<'_>) -> Result<Self, OpenError> {
         if msg.remaining() < OVERHEAD {
             return Err(OpenError::Truncated);
@@ -366,15 +284,12 @@ impl Header {
     }
 }
 
-/// Where the body of an integrity-only message lies, **unverified**: for an observer that
-/// records or displays what was sent (a recorder, a viewer) without the key to verify it,
-/// and never acts on it.
+/// **Unverified**: for an observer that records or displays what was sent, and never acts on it.
 pub fn unverified_body(msg: &[u8]) -> Option<core::ops::Range<usize>> {
     let header = Header::parse(msg).ok()?;
     (!header.encrypted).then(|| HEADER_LEN..msg.len() - TAG_LEN)
 }
 
-/// The nonce of (kind, seq): `kind` ‖ 3 zero bytes ‖ `seq` (u64 LE).
 pub fn nonce(kind: Kind, seq: u64) -> [u8; 12] {
     let mut out = [0u8; 12];
     out[0] = kind.as_u8();
@@ -382,9 +297,8 @@ pub fn nonce(kind: Kind, seq: u64) -> [u8; 12] {
     out
 }
 
-/// An encrypted message's AAD up to this size is built on the stack; a larger one costs one
-/// heap allocation per seal or open. An integrity-only message's is never built: its tag is
-/// computed over the header, the key expression and the body where they lie.
+/// An encrypted message's AAD up to this size is built on the stack; a larger one costs one heap
+/// allocation. An integrity-only message's is never built.
 pub const INLINE_AAD: usize = 256;
 
 fn with_aad<R>(
@@ -434,62 +348,42 @@ fn same_tag(a: &[u8; TAG_LEN], b: &[u8; TAG_LEN]) -> bool {
     subtle::ConstantTimeEq::ct_eq(&a[..], &b[..]).into()
 }
 
-/// Why a message couldn't be sealed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SealError {
-    /// The key expression is over 65,535 bytes.
     #[error("the key expression is over 65535 bytes")]
     KeyExprTooLong,
-    /// The kind is not one this key carries.
     #[error("kind {0:?} is not carried by this key")]
     WrongKind(Kind),
-    /// Every `seq` of this (key, kind) is used: the key must be replaced.
     #[error("the seq counter of kind {0:?} is exhausted")]
     SeqExhausted(Kind),
-    /// The body is too long for the AEAD.
     #[error("the body is too long to seal")]
     TooLong,
 }
 
-/// Why a message was dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OpenError {
-    /// Shorter than a header and a tag.
     #[error("truncated")]
     Truncated,
-    /// A version other than 1.
     #[error("unknown version {0}")]
     Version(u8),
-    /// A flag bit other than bit 0 is set.
     #[error("unknown flags {0:#04x}")]
     Flags(u8),
-    /// The kind byte names no kind.
     #[error("unknown kind {0}")]
     UnknownKind(u8),
-    /// The encrypted flag doesn't match the kind's level (or, for a configured kind, the key's
-    /// security).
     #[error("kind {0:?} at the wrong protection")]
     Protection(Kind),
-    /// The kind is not one this key carries.
     #[error("kind {0:?} is not carried by this key")]
     WrongKind(Kind),
-    /// Sealed under another key.
     #[error("sealed under key {0}, not this one")]
     WrongKey(u32),
-    /// The key expression is over 65,535 bytes.
     #[error("the key expression is over 65535 bytes")]
     KeyExprTooLong,
-    /// Seen before, or older than the window.
     #[error(transparent)]
     Replayed(#[from] Replayed),
-    /// The tag doesn't verify: the wrong key or key expression, or a changed header, body or
-    /// tag.
     #[error("authentication failed")]
     Auth,
 }
 
-/// The sending side of one key: a dense `seq` counter per kind, from 1.
-///
 /// Callers sharing one across tasks hold one lock per (key, kind) across sealing and enqueuing.
 pub struct SealSender {
     aead: Aead,
@@ -509,13 +403,10 @@ impl core::fmt::Debug for SealSender {
 }
 
 impl SealSender {
-    /// The sender under `key` (id `key_id`) for `kinds`, at `security` for the configured
-    /// kinds, sealing with ChaCha20-Poly1305.
     pub fn new(key_id: u32, key: Key, kinds: KindSet, security: Security) -> Self {
         Self::with_envelope(key_id, key, kinds, security, Envelope::ChaCha20Poly1305)
     }
 
-    /// [`new`](Self::new), sealing with `envelope`, the algorithm of the suite that made `key`.
     pub fn with_envelope(
         key_id: u32,
         key: Key,
@@ -533,26 +424,17 @@ impl SealSender {
         }
     }
 
-    /// The key's id.
     pub fn key_id(&self) -> u32 {
         self.key_id
     }
 
-    /// Seal `body` as the next message of `kind` on `keyexpr`, encrypted as the kind and the
-    /// key's security say.
-    ///
-    /// # Errors
-    /// [`SealError`]; the counter is unchanged then.
+    /// After an error the counter is unchanged.
     pub fn seal(&mut self, kind: Kind, keyexpr: &str, body: &[u8]) -> Result<Vec<u8>, SealError> {
         let mut out = Vec::with_capacity(OVERHEAD + body.len());
         self.seal_to(kind, keyexpr, body, &mut out)?;
         Ok(out)
     }
 
-    /// [`seal`](Self::seal), appending to `out` (which a caller can reuse).
-    ///
-    /// # Errors
-    /// [`SealError`]; the counter is unchanged then.
     pub fn seal_to(
         &mut self,
         kind: Kind,
@@ -561,22 +443,17 @@ impl SealSender {
         out: &mut Vec<u8>,
     ) -> Result<(), SealError> {
         let sealing = self.peek(kind)?;
-        let next = sealing.seq.wrapping_add(1);
+        let next = sealing.header.seq.wrapping_add(1);
         sealing.finish_to(keyexpr, body, out)?;
         self.next[kind.index()] = next;
         Ok(())
     }
 
-    /// Takes the next `seq` of `kind` and hands the sealing to the caller, to finish without
-    /// the lock it holds this sender under (a large body then never holds up the key's other
-    /// users).
-    ///
-    /// # Errors
-    /// [`SealError`] for a kind this key doesn't carry or an exhausted
-    /// counter.
+    /// Takes the next `seq`; the caller finishes the sealing without the lock it holds this sender
+    /// under.
     pub fn begin(&mut self, kind: Kind) -> Result<Sealing, SealError> {
         let sealing = self.peek(kind)?;
-        self.next[kind.index()] = sealing.seq.wrapping_add(1);
+        self.next[kind.index()] = sealing.header.seq.wrapping_add(1);
         Ok(sealing)
     }
 
@@ -598,7 +475,6 @@ impl SealSender {
             aead: self.aead.clone(),
             key: self.key.clone(),
             header,
-            seq,
         })
     }
 
@@ -608,12 +484,10 @@ impl SealSender {
     }
 }
 
-/// One message being sealed, its `seq` taken ([`SealSender::begin`]).
 pub struct Sealing {
     aead: Aead,
     key: Zeroizing<[u8; 32]>,
     header: Header,
-    seq: u64,
 }
 
 impl core::fmt::Debug for Sealing {
@@ -625,26 +499,21 @@ impl core::fmt::Debug for Sealing {
 }
 
 impl Sealing {
-    /// The header the message will carry.
     pub(crate) fn header(&self) -> &Header {
         &self.header
     }
 
-    /// The same sealing again. Only for sealing the same body twice: one nonce over two
-    /// different bodies would break the encryption.
+    /// Only for sealing the same body twice: one nonce over two different bodies would break the
+    /// encryption.
     pub(crate) fn duplicate(&self) -> Self {
         Self {
             aead: self.aead.clone(),
             key: self.key.clone(),
             header: self.header,
-            seq: self.seq,
         }
     }
 
-    /// Seals `body` on `keyexpr`, appending to `out` (unchanged on error).
-    ///
-    /// # Errors
-    /// [`SealError`].
+    /// `out` is unchanged on error.
     pub fn finish_to(self, keyexpr: &str, body: &[u8], out: &mut Vec<u8>) -> Result<(), SealError> {
         let start = out.len();
         out.extend_from_slice(&self.header.to_bytes());
@@ -669,12 +538,8 @@ impl Sealing {
         }
     }
 
-    /// Seals the body `encode` writes on `keyexpr` and returns the message in the buffers it
-    /// lies in: an integrity-only body is tagged where it is, so a buffer `encode` shares is
-    /// never copied; an encrypted one is joined into one buffer first.
-    ///
-    /// # Errors
-    /// [`SealError`].
+    /// Copies no buffer of an integrity-only body; an encrypted one is joined into one buffer
+    /// first.
     pub fn finish_segments(
         self,
         keyexpr: &str,
@@ -703,7 +568,7 @@ impl Sealing {
     }
 
     fn encrypt(&self, keyexpr: &str, body: &mut [u8]) -> Result<[u8; TAG_LEN], SealError> {
-        let nonce = nonce(self.header.kind, self.seq);
+        let nonce = nonce(self.header.kind, self.header.seq);
         match with_aad(&self.header.to_bytes(), keyexpr, |aad| {
             self.aead.encrypt(&nonce, aad, body)
         }) {
@@ -714,8 +579,6 @@ impl Sealing {
     }
 }
 
-/// One message being opened ([`SealReceiver::begin`]): its header passed the key's checks
-/// and its replay window.
 pub struct Opening {
     aead: Aead,
     key: Zeroizing<[u8; 32]>,
@@ -731,16 +594,11 @@ impl core::fmt::Debug for Opening {
 }
 
 impl Opening {
-    /// The header.
     pub fn header(&self) -> &Header {
         &self.header
     }
 
-    /// Verifies (and decrypts) `msg`, received on `keyexpr`, in place, without the lock its
-    /// receiver is held under; then [`SealReceiver::commit`] its `seq`.
-    ///
-    /// # Errors
-    /// [`OpenError`]. `msg` may hold garbage after a failed decryption.
+    /// `msg` may hold garbage after a failed decryption. `commit` its `seq` next.
     pub fn finish<'m>(&self, keyexpr: &str, msg: &'m mut [u8]) -> Result<Opened<'m>, OpenError> {
         if Header::parse(msg)? != self.header {
             return Err(OpenError::Auth);
@@ -758,16 +616,8 @@ impl Opening {
         Ok(Opened { header, body })
     }
 
-    /// [`finish`](Self::finish) for a message held in several buffers. An integrity-only
-    /// body is verified where it lies and returned as those buffers; an encrypted one is
-    /// joined into one buffer and decrypted there.
-    ///
-    /// The integrity-only body is read once to verify it and again by whoever decodes it, so
-    /// `msg` must be memory no other process can write: bytes from memory another process
-    /// shares are copied first and the copy is what is verified.
-    ///
-    /// # Errors
-    /// [`OpenError`].
+    /// An integrity-only body is read once to verify it and again by whoever decodes it, so `msg`
+    /// must be memory no other process can write.
     pub fn finish_segments<'m>(
         &self,
         keyexpr: &str,
@@ -827,33 +677,25 @@ impl Opening {
     }
 }
 
-/// The verified body of a message opened from several buffers
-/// ([`Opening::finish_segments`]).
 #[derive(Debug)]
 pub enum Body<'m> {
-    /// An integrity-only body: the message's own bytes.
+    /// The message's own bytes, verified.
     Clear(SegmentBuf<'m>),
-    /// A decrypted body.
     Decrypted(Bytes),
 }
 
-/// An opened message: its header and its body (decrypted in place).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Opened<'m> {
-    /// The header.
     pub header: Header,
-    /// The body.
     pub body: &'m [u8],
 }
 
 impl Opened<'_> {
-    /// Whether the body was encrypted.
     pub fn encrypted(&self) -> bool {
         self.header.encrypted
     }
 }
 
-/// The receiving side of one key: a replay window per kind.
 pub struct SealReceiver {
     aead: Aead,
     key: Zeroizing<[u8; 32]>,
@@ -872,13 +714,10 @@ impl core::fmt::Debug for SealReceiver {
 }
 
 impl SealReceiver {
-    /// A receiver of `key` (id `key_id`) for `kinds`, expecting `security` for the configured
-    /// kinds, opening with ChaCha20-Poly1305.
     pub fn new(key_id: u32, key: Key, kinds: KindSet, security: Security) -> Self {
         Self::with_envelope(key_id, key, kinds, security, Envelope::ChaCha20Poly1305)
     }
 
-    /// [`new`](Self::new), opening with `envelope`, the algorithm of the suite that made `key`.
     pub fn with_envelope(
         key_id: u32,
         key: Key,
@@ -896,17 +735,11 @@ impl SealReceiver {
         }
     }
 
-    /// The key's id.
     pub fn key_id(&self) -> u32 {
         self.key_id
     }
 
-    /// Open `msg`, received on `keyexpr`, in place: check the header and its protection, the
-    /// replay window and the tag, decrypt, then record the `seq`.
-    ///
-    /// # Errors
-    /// [`OpenError`]; the window is unchanged then. `msg` may hold
-    /// garbage after a failed decryption.
+    /// `msg` may hold garbage after a failed decryption.
     pub fn open<'m>(&mut self, keyexpr: &str, msg: &'m mut [u8]) -> Result<Opened<'m>, OpenError> {
         let opening = self.begin(msg)?;
         let opened = opening.finish(keyexpr, msg)?;
@@ -914,30 +747,17 @@ impl SealReceiver {
         Ok(opened)
     }
 
-    /// Checks `msg`'s header (its key, kind and protection) and replay window, and hands the
-    /// verification to the caller, to finish without the lock it holds this receiver under.
-    ///
-    /// # Errors
-    /// [`OpenError`].
     pub fn begin(&self, msg: &[u8]) -> Result<Opening, OpenError> {
         self.begin_parsed(Header::parse(msg)?)
     }
 
-    /// [`begin`](Self::begin) on a header already parsed from the message.
-    ///
-    /// # Errors
-    /// [`OpenError`].
     pub fn begin_parsed(&self, header: Header) -> Result<Opening, OpenError> {
         let opening = self.check(header)?;
         self.windows[header.kind.index()].check(header.seq)?;
         Ok(opening)
     }
 
-    /// [`Self::begin`] for a caller that keeps its own replay window for this flow (one per
-    /// subscription): the header checks only.
-    ///
-    /// # Errors
-    /// [`OpenError`].
+    /// For a caller that keeps its own replay window, one per subscription.
     pub fn begin_unwindowed(&self, msg: &[u8]) -> Result<Opening, OpenError> {
         self.check(Header::parse(msg)?)
     }
@@ -959,11 +779,7 @@ impl SealReceiver {
         })
     }
 
-    /// Records the `seq` of a message an [`Opening`] verified: a second copy that verified
-    /// meanwhile is refused here.
-    ///
-    /// # Errors
-    /// [`OpenError::Replayed`].
+    /// A second copy that verified meanwhile is refused here.
     pub fn commit(&mut self, header: &Header) -> Result<(), OpenError> {
         Ok(self.windows[header.kind.index()].insert(header.seq)?)
     }

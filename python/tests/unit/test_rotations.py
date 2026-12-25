@@ -20,7 +20,6 @@ ENCODINGS: tuple[RotationForm, ...] = (
 
 
 def _rotations(count: int, seed: int = 7) -> np.ndarray:
-    """Random rotations as axis-angle, plus angles at, just below and just past pi."""
     rng = np.random.default_rng(seed)
     axes = rng.normal(size=(count, 3))
     axes /= np.linalg.norm(axes, axis=1, keepdims=True)

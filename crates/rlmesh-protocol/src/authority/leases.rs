@@ -1,11 +1,8 @@
-//! The lease table: tokens, all-or-none grants with preemption and command groups, releases
-//! and the ring of lease endings.
-
 use alloc::collections::BTreeSet;
 
 use super::{Authority, AuthorityEvent, ENDED, Grant};
 use crate::prelude::*;
-use crate::wire::authority::held_refusal;
+use crate::wire::authority::{estop_refusal, held_refusal};
 use crate::wire::version::LEASE_HANDBACK;
 use crate::wire::{
     ChannelId, CtlError, CtlStatus, Epoch, Lease, LeaseEnd, LeaseToken, Mode, ParticipantId,
@@ -28,8 +25,7 @@ impl Authority {
         LeaseToken(self.last_token)
     }
 
-    /// Reserves the next lease token, for a verb whose keys go out before it is applied
-    /// ([`Self::apply_minting`]).
+    /// For a verb whose keys go out before it is applied.
     pub fn reserve_token(&mut self) -> LeaseToken {
         self.last_token += 1;
         LeaseToken(self.last_token)
@@ -57,10 +53,12 @@ impl Authority {
         match self.mode {
             Mode::Armed | Mode::Active => {}
             Mode::Estop => {
-                return Err(CtlError::new(
-                    CtlStatus::EstopLatched,
-                    "session is in ESTOP",
-                ));
+                let why = if self.estop_latched {
+                    estop_refusal(&self.mode_reason, self.now_ns)
+                } else {
+                    "the session is in ESTOP, its e-stop cleared: disarm and arm it first".into()
+                };
+                return Err(CtlError::new(CtlStatus::EstopLatched, why));
             }
             Mode::Disarmed | Mode::Safe => {
                 return Err(CtlError::new(
@@ -261,6 +259,7 @@ impl Authority {
                 key_id: 0,
             };
             let part = self.part_name(*channel);
+            self.commanded.insert(*channel);
             events.push(match self.leases.insert(*channel, lease.clone()) {
                 Some(previous) => {
                     self.taken.insert(
@@ -280,10 +279,17 @@ impl Authority {
                         by_part: part,
                     }
                 }
-                None => AuthorityEvent::LeaseGranted {
-                    lease: lease.clone(),
-                    part,
-                },
+                None => {
+                    let ran_out = self.taken.get(channel).map(|t| t.token);
+                    match ran_out.filter(|t| self.ran_out(*channel, *t) == Some(from)) {
+                        Some(token) => self.retoken_taken(*channel, token, lease.token),
+                        None => _ = self.taken.remove(channel),
+                    }
+                    AuthorityEvent::LeaseGranted {
+                        lease: lease.clone(),
+                        part,
+                    }
+                }
             });
             granted.push(lease);
         }
@@ -458,9 +464,23 @@ impl Authority {
     }
 
     fn forget_taken(&mut self) {
-        let leases = &self.leases;
-        self.taken
-            .retain(|channel, t| leases.get(channel).is_some_and(|l| l.token == t.token));
+        let mut taken = core::mem::take(&mut self.taken);
+        taken.retain(|channel, t| match self.leases.get(channel) {
+            Some(lease) => lease.token == t.token,
+            None => self.ran_out(*channel, t.token).is_some(),
+        });
+        self.taken = taken;
+    }
+
+    /// Who held `channel` last, when it was under `token` and that lease only ran out.
+    fn ran_out(&self, channel: ChannelId, token: LeaseToken) -> Option<&ParticipantId> {
+        let last = self
+            .ended
+            .iter()
+            .rev()
+            .find(|e| e.lease.channel == channel)?;
+        (last.lease.token == token && last.reason.code == ReasonCode::HeartbeatLapse)
+            .then_some(&last.lease.holder)
     }
 
     pub(super) fn retoken_taken(&mut self, channel: ChannelId, from: LeaseToken, to: LeaseToken) {
@@ -482,8 +502,13 @@ impl Authority {
         by: Option<&Lease>,
         to: Option<ParticipantId>,
     ) {
-        if self.ended.len() == ENDED {
-            self.ended.pop_front();
+        // Its receiver may not have read a hand-back yet: the newest of each part stays.
+        self.ended
+            .retain(|e| to.is_none() || e.to != to || e.lease.channel != lease.channel);
+        if self.ended.len() >= ENDED
+            && let Some(oldest) = (0..self.ended.len()).find(|i| !self.awaited(*i))
+        {
+            self.ended.remove(oldest);
         }
         self.ended.push_back(LeaseEnd {
             lease: lease.clone(),
@@ -491,6 +516,16 @@ impl Authority {
             by: by.cloned(),
             to,
         });
+    }
+
+    /// Whether someone may still act wrongly without the ending at `i`: one handed a part back
+    /// would stay stopped, and one a part was taken from would ask for it again by itself.
+    fn awaited(&self, i: usize) -> bool {
+        let end = &self.ended[i];
+        let same = |l: &Lease| l.channel == end.lease.channel && l.holder == end.lease.holder;
+        let since = self.ended.range(i + 1..).any(|e| same(&e.lease));
+        let taken = end.reason.code == ReasonCode::Preempted;
+        end.to.is_some() || taken && !since && !self.leases.values().any(same)
     }
 
     pub(super) fn end(&mut self, lease: Lease, reason: Reason, events: &mut Vec<AuthorityEvent>) {

@@ -1,10 +1,3 @@
-//! Derive the internal [`EnvFeatures`] from sparse [`EnvTags`] layered over a gymnasium
-//! space.
-//!
-//! The same rules run at authoring time (when an env publishes tags) and at resolve time
-//! (from the untrusted handshake contract). Every failure names which side disagreed: the
-//! tag or the space.
-
 use crate::advisory::Advisory;
 use crate::path::NodePath;
 use crate::space_view::{SpaceView, SpaceViewKind};
@@ -12,12 +5,13 @@ use crate::spec::{
     Action, Actuator, EnvFeature, EnvFeatures, EnvImage, EnvState, EnvTags, EnvText, ImageLayout,
     ObsLeaf, ObsNode, SplitLayout, UnknownFeature,
 };
+use rlmesh_spaces::DType;
+use rlmesh_spaces::scalar::nearest_scalar;
 
 fn quoted(value: &str) -> String {
     format!("{value:?}")
 }
 
-/// A validation failure while joining tags against a space.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum JoinError {
     #[error("observation key {key:?} does not resolve to a leaf of the observation space")]
@@ -61,16 +55,10 @@ pub enum JoinError {
         labels: usize,
         width: u32,
     },
-    /// The role names a kind prefix this core does not define.
     #[error("{key:?}: {reason}")]
     InvalidRole { key: String, reason: String },
-    /// A whole-leaf tag's labels break the codec rule a `Field` is held to:
-    /// at least one, none repeated.
     #[error("{key:?}: {reason}")]
     InvalidLabels { key: String, reason: String },
-    /// An observation tag under the `action/` kind: a command is an actuator's
-    /// to carry, and a model reads its own previous command with
-    /// `source="action"` (`Previous`), never from an env observation.
     #[error(
         "observation {key:?} declares role {role:?}, an action kind; a command is carried by an \
          actuator, and a model reads its previous action with source=\"action\" (Previous), not \
@@ -129,8 +117,7 @@ pub enum JoinError {
 }
 
 fn check_role_dim_law(role: &str, actual: u32, key: &str) -> Result<()> {
-    if let Some(def) = crate::roles::registry::role_def(role)
-        && let crate::roles::registry::DimLaw::Fixed(expected) = def.dim
+    if let Some(expected) = crate::roles::registry::fixed_dim(role)
         && actual != expected
     {
         return Err(JoinError::RoleDimMismatch {
@@ -162,8 +149,8 @@ fn check_observation_role(role: &str, key: &str) -> Result<()> {
 
 type Result<T> = std::result::Result<T, JoinError>;
 
-/// [`join`], refusing an image tag that contradicts its space, which [`join`] only notes so that an
-/// env already published with one still runs.
+/// [`join`] only notes an image tag that contradicts its space, so that an env already published
+/// with one still runs.
 pub fn join_for_author(
     tags: &EnvTags,
     obs_space: &SpaceView,
@@ -185,7 +172,6 @@ pub fn join_for_author(
     Ok(features)
 }
 
-/// Join the env observation tree and action layout against their spaces.
 pub fn join(
     tags: &EnvTags,
     obs_space: &SpaceView,
@@ -332,8 +318,7 @@ fn join_feature(
 ) -> Result<Vec<EnvFeature>> {
     let path = source.to_string();
     match leaf_tag {
-        // Unknown leaves are intercepted in `join_node` (recorded, not joined);
-        // this arm is unreachable but keeps the match total without a panic.
+        // `join_node` has taken these.
         ObsLeaf::Unknown { .. } => Ok(Vec::new()),
         ObsLeaf::Image(image) => {
             if leaf.kind != SpaceViewKind::Box || leaf.shape.len() != 3 {
@@ -395,7 +380,8 @@ fn join_feature(
                     });
                 }
             }
-            let range = reconcile_range(uniform_finite_range(leaf), state.range, &path)?;
+            let space_range = uniform_finite_range(leaf);
+            let range = reconcile_range(space_range, state.range, &leaf.dtype, &path)?;
             Ok(vec![EnvFeature::State(EnvState {
                 source: source.clone(),
                 role: state.role.clone(),
@@ -408,6 +394,7 @@ fn join_feature(
                 provenance: state.provenance.clone(),
                 labels: state.labels.clone(),
                 polarity: state.polarity,
+                unit: state.unit,
             })])
         }
         ObsLeaf::Split(layout) => join_split(source, layout, leaf),
@@ -456,8 +443,7 @@ fn join_split(
         });
     }
     let mut features = Vec::new();
-    // Keyed by `(role, part, provenance)`: one role may repeat across parts or
-    // provenances, never within one key.
+    // One role may repeat across parts or provenances, never within one key.
     let mut seen: Vec<(&str, Option<&str>, Option<&str>)> = Vec::new();
     let mut offset: u32 = 0;
     for field in &layout.fields {
@@ -488,7 +474,7 @@ fn join_split(
             }
             seen.push(key);
             let space_range = slice_uniform_finite_range(leaf, offset, field.dim);
-            let range = reconcile_range(space_range, field.range, &path)?;
+            let range = reconcile_range(space_range, field.range, &leaf.dtype, &path)?;
             features.push(EnvFeature::State(EnvState {
                 source: source.clone(),
                 role: role.clone(),
@@ -501,6 +487,7 @@ fn join_split(
                 provenance: field.provenance.clone(),
                 labels: field.labels.clone(),
                 polarity: field.polarity,
+                unit: field.unit,
             }));
         }
         offset += field.dim;
@@ -511,11 +498,13 @@ fn join_split(
 fn reconcile_range(
     space: Option<(f64, f64)>,
     tag: Option<(f64, f64)>,
+    dtype: &str,
     key: &str,
 ) -> Result<Option<(f64, f64)>> {
     match (space, tag) {
         (Some(space), Some(tag)) => {
-            if ranges_agree(space, tag) {
+            let within = space.0 <= tag.0 && tag.1 <= space.1;
+            if ranges_agree(space, tag) || within && spans_integer_dtype(space, dtype) {
                 Ok(Some(tag))
             } else {
                 Err(JoinError::RangeDisagreement {
@@ -528,6 +517,16 @@ fn reconcile_range(
         (Some(space), None) => Ok(Some(space)),
         (None, tag) => Ok(tag),
     }
+}
+
+/// Such a space bounds nothing: an integer `Box` declared without bounds arrives as one.
+fn spans_integer_dtype(space: (f64, f64), dtype: &str) -> bool {
+    DType::from_name(dtype)
+        .filter(|dtype| dtype.is_integer())
+        .is_some_and(|dtype| {
+            let end = |infinite| nearest_scalar(infinite, dtype).to_f64(dtype);
+            space == (end(f64::NEG_INFINITY), end(f64::INFINITY))
+        })
 }
 
 fn slice_uniform_finite_range(leaf: &SpaceView, offset: u32, dim: u32) -> Option<(f64, f64)> {
@@ -601,8 +600,11 @@ fn resolve_action(action: &Action, action_space: &SpaceView) -> Result<Action> {
         }
         check_role_dim_law(role, component.dim, role)?;
         check_role_identity(role, role)?;
-        let space_range = slice_uniform_finite_range(action_space, offset, component.dim);
-        let range = reconcile_range(space_range, component.range, role)?;
+        // A robot's limits are not a scale: its tag alone says what a range maps onto.
+        let space_range = (!component.drops_nonfinite)
+            .then(|| slice_uniform_finite_range(action_space, offset, component.dim))
+            .flatten();
+        let range = reconcile_range(space_range, component.range, &action_space.dtype, role)?;
         components.push(Actuator {
             range,
             ..component.clone()

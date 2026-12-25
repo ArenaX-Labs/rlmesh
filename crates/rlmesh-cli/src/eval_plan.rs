@@ -1,10 +1,4 @@
-//! Evaluation plans: an evaluation request (the file `rlmesh eval submit`
-//! sends) compiled into the workloads one machine runs.
-//!
-//! Models are paired with tasks, and each task's episodes are split over its `workers`: one per
-//! episode by default, capped at 300 per run. The base seed defaults to 0; each workload carries
-//! its seed key, slot offset and trial base. Environment bindings combine the scenario's make
-//! kwargs, the model's pairing refined by the scenario, and the episode cap.
+//! Compiles an evaluation request into the workloads one machine runs;
 //! `conformance/eval_plans.v1.json` pins the results.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,8 +9,6 @@ use serde_json::{Map, Value};
 use rlmesh::binding::{TRIAL_INDEX_OPTION, episode_seed};
 use rlmesh::{Error, Result};
 
-/// The env var `rlmesh serve` binds to `make(**kwargs)`; a request pins an
-/// env's or a model's make kwargs through it.
 pub const MAKE_KWARGS_VAR: &str = "RLMESH_MAKE_KWARGS";
 
 const DEFAULT_SEED: i64 = 0;
@@ -101,72 +93,50 @@ const TASK_PLATFORM_ONLY: &[(&str, &str)] = &[
     ),
 ];
 
-/// One `models[]` entry.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRef {
-    /// The model: an image, or a catalog name (`prebuilt/<model>/<env>`).
     pub model: String,
-    /// A checkpoint the model's package label declares; absent, its default.
     #[serde(default)]
     pub checkpoint: Option<String>,
-    /// Only `RLMESH_MAKE_KWARGS` (the model's make kwargs).
     #[serde(default)]
     pub env_vars: BTreeMap<String, String>,
 }
 
-/// One `tasks[]` entry.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRef {
-    /// The task, or for an env with scenarios the scenario it runs
-    /// (`<group>/<scenario>`).
     pub task_id: String,
-    /// The env: an image, or a catalog name (`prebuilt/<env>`).
     pub env: String,
-    /// Episodes the task runs.
     pub episodes: i64,
-    /// The request models it runs on (`model` or `model@checkpoint`); all
-    /// when empty.
+    /// `model` or `model@checkpoint`; all when empty.
     #[serde(default)]
     pub models: Vec<String>,
-    /// The seed base; 0 when neither it nor `seeds` is given.
     #[serde(default)]
     pub seed: Option<i64>,
-    /// One explicit seed per episode.
     #[serde(default)]
     pub seeds: Vec<i64>,
-    /// Only `RLMESH_MAKE_KWARGS` (the env's make kwargs).
     #[serde(default)]
     pub env_vars: BTreeMap<String, String>,
-    /// Labels; `environmentId` names the task's seed key.
     #[serde(default)]
     pub metadata: BTreeMap<String, String>,
-    /// Env workers its episodes split over.
     #[serde(default)]
     pub workers: Option<i64>,
 }
 
-/// An evaluation request a local run can honour.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvalRequest {
-    /// The models.
     pub models: Vec<ModelRef>,
-    /// The tasks, run on every model their filter keeps.
     pub tasks: Vec<TaskRef>,
-    /// Steps between a model's replans.
     #[serde(default)]
     pub replan_every: Option<u32>,
-    /// Simulated inference delay, in steps (at most `replanEvery`).
     #[serde(default)]
     pub inference_delay: Option<u32>,
 }
 
 impl EvalRequest {
-    /// The request in `document`, validated for local execution. Every
-    /// field a local run cannot honour is refused by name, all at once,
-    /// rather than ignored.
+    /// Every field a local run cannot honour is refused by name, all at once.
     pub fn parse(document: &Value) -> Result<Self> {
         let mut refused = Vec::new();
         refuse_fields(document, "", REQUEST_FIELDS, PLATFORM_ONLY, &mut refused);
@@ -315,102 +285,74 @@ fn refuse_env_vars(object: &Value, at: &str, side: &str, refused: &mut Vec<Strin
     }
 }
 
-/// What a plan reads about one image.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ImageEntry {
-    /// The image reference to run.
     pub image: String,
-    /// Its `dev.rlmesh.package` label, parsed; `null` when it has none.
     #[serde(default)]
     pub package: Value,
-    /// An env's describe envelope; `null` for a model.
     #[serde(default)]
     pub describe: Value,
 }
 
-/// The images a request names, keyed by the request's own `model` and `env`
-/// strings.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Images {
-    /// Per `models[].model`.
     pub models: BTreeMap<String, ImageEntry>,
-    /// Per `tasks[].env`.
     pub envs: BTreeMap<String, ImageEntry>,
 }
 
-/// One model server: a model ref at one checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanModel {
-    /// The result label: the request's model, `@checkpoint` when the request
-    /// runs it at several.
     pub label: String,
-    /// The request's model.
     pub model: String,
-    /// The checkpoint it runs, when its package declares any.
     pub checkpoint: Option<String>,
-    /// The image.
     pub image: String,
-    /// Its make kwargs: the package's, the request's over them, the
-    /// checkpoint's params over both.
     pub params: Map<String, Value>,
-    /// Its package declares `resourceClass: gpu`.
     pub gpu: bool,
+    /// `None` leaves it to the model's own cadence, else the env's chunk.
+    pub replan: Option<Replan>,
 }
 
-/// One shard of a task split over workers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replan {
+    /// In steps.
+    pub every: u32,
+    pub from: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shard {
     /// 0-based.
     pub index: u64,
-    /// The task's workers.
     pub count: u64,
 }
 
-/// One workload: one route, one env container, one result bundle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workload {
-    /// Stable within the request; names the workload's bundle.
     pub id: String,
     /// Index into [`Plan::models`].
     pub model: usize,
-    /// The request's `taskId`.
     pub task: String,
-    /// The shard, when the task splits over workers.
     pub shard: Option<Shard>,
-    /// The request's env.
     pub env: String,
-    /// The env image.
     pub env_image: String,
-    /// The env's make kwargs.
     pub env_params: Map<String, Value>,
-    /// The env's package declares `resourceClass: gpu`.
     pub env_gpu: bool,
-    /// The scenario (`<group>/<scenario>`), on an env that has scenarios.
     pub scenario: Option<String>,
-    /// The scenario's group, the workload's `config["suite"]`.
     pub suite: Option<String>,
-    /// Episodes the workload runs.
     pub episodes: u64,
-    /// The seed base, absent when `seeds` is given.
     pub seed: Option<i64>,
-    /// Explicit seeds, one per episode.
     pub seeds: Vec<i64>,
-    /// What the seeds key on: the env and its scenario, never the model.
+    /// The env and its scenario, never the model.
     pub seed_key: String,
-    /// The global slot of the workload's first episode within its seed key.
     pub seed_slot_offset: u64,
-    /// The trial ordinal of its first episode, for an env that takes one
-    /// (`resetOptions` names `trial_index`).
+    /// For an env whose `resetOptions` name `trial_index`.
     pub trial_index_base: Option<u64>,
-    /// The episode step cap the model's pairing (or the task) binds.
     pub max_episode_steps: Option<u64>,
 }
 
 impl Workload {
-    /// Each episode's reset seed: the explicit seeds, else derived from the
-    /// base, the seed key and the episode's slot.
     pub fn episode_seeds(&self) -> Vec<i64> {
         if !self.seeds.is_empty() {
             return self.seeds.clone();
@@ -422,19 +364,13 @@ impl Workload {
     }
 }
 
-/// A compiled request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
-    /// One per model ref, in request order.
     pub models: Vec<PlanModel>,
     /// Models × tasks × shards, in that order.
     pub workloads: Vec<Workload>,
-    /// The request's `replanEvery`.
-    pub execution_horizon: Option<u32>,
-    /// The request's `inferenceDelay`.
     pub inference_delay: Option<u32>,
-    /// What the plan could not carry over, for the caller to print.
     pub warnings: Vec<String>,
 }
 
@@ -447,14 +383,12 @@ struct TaskShard<'a> {
     metadata: BTreeMap<String, String>,
 }
 
-/// Compile `request` against the images it names.
 pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
     let shards = expand_workers(&request.tasks);
     let split = checkpoint_split(&request.models);
     let mut plan = Plan {
         models: Vec::new(),
         workloads: Vec::new(),
-        execution_horizon: request.replan_every,
         inference_delay: request.inference_delay,
         warnings: Vec::new(),
     };
@@ -483,6 +417,22 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
                 ));
             }
         }
+        let replan = match request.replan_every {
+            Some(every) if every > 0 => Some(Replan {
+                every,
+                from: "as given".into(),
+            }),
+            _ => {
+                let (replan, cut) = labelled_replan(entry, checkpoint.as_deref());
+                plan.warnings
+                    .extend(cut.map(|cut| format!("{}: {cut}", model_ref.model)));
+                replan
+            }
+        };
+        if let (Some(replan), Some(chunk)) = (&replan, native_chunk(entry)) {
+            let delay = request.inference_delay.unwrap_or(0);
+            refuse_short_chunk(&model_ref.model, replan.every, delay, chunk)?;
+        }
         let model_index = plan.models.len();
         plan.models.push(PlanModel {
             label: label.clone(),
@@ -491,6 +441,7 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
             image: entry.image.clone(),
             params: model_params(model_ref, package, &checkpoints, checkpoint.as_deref())?,
             gpu: package["resourceClass"] == "gpu",
+            replan,
         });
         for shard in &shards {
             let task = shard.task;
@@ -578,6 +529,96 @@ pub fn compile(request: &EvalRequest, images: &Images) -> Result<Plan> {
         }
     }
     Ok(plan)
+}
+
+/// The checkpoint's interval in the package label, else the model's; 1 or less is unset. One past
+/// the model's chunk is cut to it. The platform ignores a label it can't decode, so its interval
+/// is ignored here too. Either comes with a warning.
+fn labelled_replan(
+    model: &ImageEntry,
+    checkpoint: Option<&str>,
+) -> (Option<Replan>, Option<String>) {
+    let capabilities = &model.package["capabilities"];
+    let (of_model, of_checkpoints) = (
+        &capabilities["actionHorizon"],
+        &capabilities["checkpointActionHorizon"],
+    );
+    if of_model.is_null() && of_checkpoints.is_null() {
+        return (None, None);
+    }
+    let ignored = |why: String| {
+        (
+            None,
+            Some(format!(
+                "its package label {why}, so no interval is read from it"
+            )),
+        )
+    };
+    if model.package["schemaVersion"] != 1 {
+        let version = &model.package["schemaVersion"];
+        return ignored(format!("has schemaVersion {version}, not 1"));
+    }
+    let whole =
+        |value: &Value| value.is_null() || value.as_i64().is_some_and(|n| i32::try_from(n).is_ok());
+    let readable = whole(of_model)
+        && (of_checkpoints.is_null()
+            || of_checkpoints
+                .as_object()
+                .is_some_and(|each| each.values().all(whole)));
+    if !readable {
+        return ignored("gives an interval that is not a whole number".into());
+    }
+    let own = checkpoint.map(|name| {
+        let from = format!("checkpoint {name} in its package label");
+        (&of_checkpoints[name], from)
+    });
+    let Some((every, from)) = own
+        .into_iter()
+        .chain([(of_model, "its package label".to_string())])
+        .find_map(|(value, from)| Some((positive_int32(value).filter(|n| *n > 1)?, from)))
+    else {
+        return (None, None);
+    };
+    let chunk = native_chunk(model).unwrap_or(every);
+    let cut = (every > chunk).then(|| {
+        format!(
+            "its package label replans every {every} steps, but one predict returns {chunk} \
+             actions, so it replans every {chunk}"
+        )
+    });
+    let every = every.min(chunk) as u32;
+    (Some(Replan { every, from }), cut)
+}
+
+fn native_chunk(model: &ImageEntry) -> Option<u64> {
+    positive_int32(&model.describe["native_chunk"])
+}
+
+/// A late chunk loses as many actions as the delay has steps, so one predict must return both.
+fn refuse_short_chunk(name: &str, every: u32, delay: u32, chunk: u64) -> Result<()> {
+    let (every, delay) = (u64::from(every), u64::from(delay));
+    if every + delay <= chunk {
+        return Ok(());
+    }
+    let (asked, fits) = match delay {
+        0 => (
+            String::new(),
+            format!("use a replanEvery of at most {chunk}"),
+        ),
+        _ => (
+            format!(" with inferenceDelay={delay}"),
+            match chunk >= 2 * delay {
+                true => format!("use a replanEvery from {delay} to {}", chunk - delay),
+                false => format!("use an inferenceDelay of at most {}", chunk / 2),
+            },
+        ),
+    };
+    Err(Error::invalid_argument(format!(
+        "model {name}: replanEvery={every}{asked} needs {} actions per predict, and its image's \
+         describe label says that one predict returns {chunk}; {fits}. If load() sets a longer \
+         native_chunk, state it on the class too and rebuild the image, so that the label has it",
+        every + delay
+    )))
 }
 
 fn expand_workers(tasks: &[TaskRef]) -> Vec<TaskShard<'_>> {
@@ -744,10 +785,7 @@ struct Scenario {
     params: Option<Map<String, Value>>,
 }
 
-/// The scenarios `env` offers by group, each as the `<group>/<scenario>` a
-/// `taskId` names, in the env's order: its package's `scenarioGroups`, else
-/// its describe catalog, where an id without a group is in `tasks`. Empty for
-/// an env without scenarios.
+/// In the env's order; an id without a group is in `tasks`.
 pub fn scenarios(env: &ImageEntry) -> Vec<(String, Vec<String>)> {
     scenario_groups(env)
         .into_iter()
@@ -1127,119 +1165,4 @@ fn text(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn same_json(a: &Value, b: &Value) -> bool {
-        match (a, b) {
-            (Value::Object(x), Value::Object(y)) => {
-                x.len() == y.len()
-                    && x.iter()
-                        .all(|(k, v)| y.get(k).is_some_and(|o| same_json(v, o)))
-            }
-            (Value::Array(x), Value::Array(y)) => {
-                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_json(a, b))
-            }
-            _ => same_param(a, b),
-        }
-    }
-
-    #[test]
-    fn eval_plans_match_the_cross_language_fixture() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../conformance/eval_plans.v1.json")).unwrap();
-        let images: Images = serde_json::from_value(fixture["images"].clone()).unwrap();
-        let cases = fixture["cases"].as_array().unwrap();
-        assert!(!cases.is_empty());
-        for case in cases {
-            let name = case["name"].as_str().unwrap();
-            let request = EvalRequest::parse(&case["request"]).unwrap();
-            let outcome = compile(&request, &images);
-            if let Some(error) = case["error"].as_str() {
-                let message = outcome.err().map(|e| e.to_string()).unwrap_or_default();
-                assert!(
-                    message.contains(error),
-                    "{name}: {message:?} lacks {error:?}"
-                );
-                continue;
-            }
-            let plan = outcome.unwrap_or_else(|err| panic!("{name}: {err}"));
-            let got: Vec<Value> = plan
-                .workloads
-                .iter()
-                .map(|w| {
-                    serde_json::json!({
-                        "model": plan.models[w.model].model,
-                        "task": w.task,
-                        "shard": w.shard.map(|s| s.index),
-                        "episodes": w.episodes,
-                        "seed": w.seed,
-                        "seedKey": w.seed_key,
-                        "seedSlotOffset": w.seed_slot_offset,
-                        "trialIndexBase": w.trial_index_base,
-                        "maxEpisodeSteps": w.max_episode_steps,
-                        "envParams": w.env_params,
-                        "episodeSeeds": w.episode_seeds(),
-                    })
-                })
-                .collect();
-            let want = case["workloads"].as_array().unwrap();
-            assert_eq!(got.len(), want.len(), "{name}: workload count");
-            for (got, want) in got.iter().zip(want) {
-                assert!(same_json(got, want), "{name}:\n got {got}\nwant {want}");
-            }
-        }
-    }
-
-    #[test]
-    fn legacy_shard_metadata_without_an_offset_keys_on_the_shard_index() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../conformance/eval_plans.v1.json")).unwrap();
-        let images: Images = serde_json::from_value(fixture["images"].clone()).unwrap();
-        let request = EvalRequest::parse(&serde_json::json!({
-            "models": [{"model": "prebuilt/noop/base"}],
-            "tasks": [{
-                "taskId": "libero_spatial/0",
-                "env": "prebuilt/libero",
-                "episodes": 1,
-                "metadata": {"episodeShardIndex": "1", "episodeShardCount": "2"},
-            }],
-        }))
-        .unwrap();
-        let plan = compile(&request, &images).unwrap();
-        let workload = &plan.workloads[0];
-        assert!(workload.seed_key.ends_with("#1"), "{}", workload.seed_key);
-        assert_eq!(workload.seed_slot_offset, 0);
-        assert_eq!(workload.trial_index_base, None);
-    }
-
-    #[test]
-    fn fields_a_local_run_cannot_honour_are_refused_by_name() {
-        let base = serde_json::json!({
-            "models": [{"model": "m"}],
-            "tasks": [{"taskId": "t", "env": "e", "episodes": 2}],
-        });
-        for (edit, named) in [
-            ("/managed", "managed:"),
-            ("/maxBatchSize", "maxBatchSize:"),
-            ("/projectId", "projectId:"),
-            ("/name", "name: not an evaluation request field"),
-            ("/models/0/variant", "models[0].variant:"),
-            ("/models/0/envVars", "models[0].envVars.HF_TOKEN:"),
-            ("/tasks/0/perturbation", "tasks[0].perturbation:"),
-            ("/tasks/0/pairing", "tasks[0].pairing: transfer"),
-        ] {
-            let mut request = base.clone();
-            let (parent, key) = edit.rsplit_once('/').unwrap();
-            let value = match key {
-                "envVars" => serde_json::json!({"HF_TOKEN": "x"}),
-                "pairing" => "transfer".into(),
-                _ => serde_json::json!({"clusterId": "c"}),
-            };
-            request.pointer_mut(parent).unwrap()[key] = value;
-            let error = EvalRequest::parse(&request).unwrap_err().to_string();
-            assert!(error.contains(named), "{edit}: {error}");
-        }
-        assert!(EvalRequest::parse(&base).is_ok());
-    }
-}
+mod tests;

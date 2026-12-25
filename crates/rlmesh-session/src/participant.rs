@@ -1,24 +1,3 @@
-//! A participant: presence, heartbeats, the authority view and `ctl` verbs.
-//!
-//! [`Participant::attach`] announces presence, waits for the host, subscribes to authority
-//! updates, runs the handshake with its [`Credential`], attaches through `ctl` and starts
-//! heartbeating. Every verb and heartbeat it sends is sealed under its `k_up`, every reply and
-//! echo it takes is opened under its `k_down`, and every `host/state` is verified against the
-//! host's signing key: anything else is dropped. Verbs carry rising request ids, so a retry is
-//! answered once.
-//!
-//! **Keys.** The host delivers the participant's other keys on `p/{id}/keys`, and a grant's reply
-//! carries the holder's; the participant installs and acknowledges each delivery, and a message
-//! under a key it doesn't hold makes it ask for every key of its generation. Chunk publishers
-//! seal under the lease's `k_cmd`, sample publishers under the stream's `k_stream`, and
-//! subscribers, edges and history queries open under them ([`Sealer`]).
-//!
-//! From then on it keeps the newest authority snapshot and hands out endpoints addressed by robot
-//! and path: sample publishers and subscribers, chunk publishers, history queries and the hooks an edge runtime needs ([`AuthorityView`],
-//! [`EdgeReport`], [`Participant::report_safe`], the local e-stop latch). An embodiment's
-//! publishers follow the publication plans (`Demand`) the host publishes for their streams, so
-//! controllers bound to a stream can be granted leases.
-
 mod attach;
 mod config;
 mod edge;
@@ -73,21 +52,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 struct Shared {
     transport: Transport,
-    /// A robot that asked for its device view (`view.device`): the host
-    /// answers its verbs with the view, not the state.
     takes_view: bool,
-    /// This process's link to the host (its keys, request ids and the
-    /// host's broadcast floor), set once the handshake completes. One lock:
-    /// a seq is allocated and its message sealed under it.
+    /// One lock: a seq is allocated and its message sealed under it.
     link: SharedLink,
-    /// The key task's queue.
     key_work: mpsc::UnboundedSender<KeyWork>,
-    /// Bumped on every key delivery, for waiters on a key.
     keys_changed: watch::Sender<u64>,
-    /// The heartbeat publisher, once attached.
     heartbeat: std::sync::OnceLock<zenoh::pubsub::Publisher<'static>>,
-    /// Where the host's echoes go while this participant relays another
-    /// clock's heartbeats (`Participant::relay_heartbeats`, gateway only).
     relay: Mutex<Option<mpsc::UnboundedSender<HeartbeatEcho>>>,
     keys: SessionKeys,
     id: ParticipantId,
@@ -95,68 +65,48 @@ struct Shared {
     history_timeout: Duration,
     clock: Arc<dyn Clock>,
     view: watch::Sender<Option<AuthoritySnapshot>>,
-    /// The view's epoch, for publishers stamping samples off the async path.
     epoch: Arc<AtomicU64>,
-    /// This participant's clock when it last took a newer snapshot.
     view_local_ns: Arc<AtomicI64>,
-    /// Clears asked for, and the host's answers.
     clears: Mutex<u64>,
     cleared: watch::Sender<Cleared>,
-    /// When the host was last heard: a state or an echo that verified.
     heard_ns: AtomicI64,
     heartbeats_enabled: AtomicBool,
     health: AtomicU8,
     host_present: watch::Sender<bool>,
-    /// This participant's clock when the host's liveliness went away
-    /// (`i64::MIN` while it is present).
+    /// `i64::MIN` while the host is present.
     host_lost_ns: AtomicI64,
-    /// The last completed exchange, sent with the next heartbeat.
     completed: Mutex<Option<TimingSample>>,
-    /// The newest seq received per subscribed channel.
     seen: Mutex<BTreeMap<ChannelId, Arc<AtomicU64>>>,
     edge: Arc<EdgeReport>,
-    /// This robot process's stops, sent in order by the reporter task.
+    /// One queue, so a `Clear` never overtakes the `Estop` before it.
     reports: mpsc::UnboundedSender<Report>,
-    /// The local e-stop latch every edge of this process reads each tick.
     estop: Arc<LocalLatch>,
-    /// This controller's binding revisions.
     binding_revision: AtomicU32,
-    /// This embodiment's publishers by stream, for installing demands.
     outlets: Mutex<BTreeMap<ChannelId, Vec<Weak<Outlet>>>>,
-    /// Wakes the demand installer: a publisher was declared.
     demand_wake: Notify,
-    /// A bound controller's run counters, for its reports.
     run: Arc<Mutex<Option<RunSource>>>,
 }
 
-/// An attached participant. Dropping it stops heartbeats and withdraws its
-/// liveliness token, which the host treats as the participant leaving; prefer
-/// [`Participant::detach`] or [`Participant::close`].
+/// The host takes a drop for a lost participant: prefer `detach` or `close`.
 pub struct Participant {
     shared: Arc<Shared>,
     cancel: CancellationToken,
     tasks: Vec<JoinHandle<()>>,
-    // Dropped in order: the watch on the host goes before this token, whose
-    // loss can stop the session (and with it the host's token).
+    // Dropped in order: the watch on the host before this token, whose loss can stop the session.
     _host: zenoh::pubsub::Subscriber<()>,
-    /// A robot process's e-stop signal subscription.
     _estops: Option<zenoh::pubsub::Subscriber<()>>,
-    /// Its presence; [`Participant::withdraw`] takes it back.
     liveliness: std::sync::Mutex<Option<zenoh::liveliness::LivelinessToken>>,
     _state: zenoh::pubsub::Subscriber<()>,
     _echo: zenoh::pubsub::Subscriber<()>,
     _keys: zenoh::pubsub::Subscriber<()>,
-    /// The host's health, subscribed on the first [`Participant::health`].
     health_watch: tokio::sync::OnceCell<endpoints::HealthWatch>,
 }
 
 impl Participant {
-    /// This participant's id.
     pub fn id(&self) -> &ParticipantId {
         &self.shared.id
     }
 
-    /// The generation the host issued this process at its handshake.
     pub fn generation(&self) -> Option<u32> {
         self.shared
             .link
@@ -169,27 +119,22 @@ impl Participant {
         Some((link.accept().host_instance, link.accept().generation))
     }
 
-    /// The session's keys.
     pub fn keys(&self) -> &SessionKeys {
         &self.shared.keys
     }
 
-    /// The transport this participant rides.
     pub fn transport(&self) -> &Transport {
         &self.shared.transport
     }
 
-    /// The newest authority snapshot seen (from updates or `ctl` replies).
     pub fn authority(&self) -> Option<AuthoritySnapshot> {
         self.shared.view.borrow().clone()
     }
 
-    /// Every new snapshot.
     pub fn watch(&self) -> watch::Receiver<Option<AuthoritySnapshot>> {
         self.shared.view.subscribe()
     }
 
-    /// The live view, for code off the async path.
     pub fn authority_view(&self) -> AuthorityView {
         AuthorityView {
             rx: self.shared.view.subscribe(),
@@ -198,14 +143,11 @@ impl Participant {
         }
     }
 
-    /// Whether the host's liveliness token is visible.
     pub fn host_present(&self) -> watch::Receiver<bool> {
         self.shared.host_present.subscribe()
     }
 
-    /// `HOST_LOST` (at this participant's clock) once the host's liveliness
-    /// went away after attaching; `None` while it is visible. The edge keeps
-    /// running on its own clock meanwhile.
+    /// `None` while the host is present. The edge runs on either way.
     pub fn host_lost(&self) -> Option<Reason> {
         let at_ns = self.shared.host_lost_ns.load(Ordering::Relaxed);
         (at_ns != i64::MIN).then(|| Reason {
@@ -214,15 +156,11 @@ impl Participant {
         })
     }
 
-    /// This participant's clock when it last heard its host: an authority state (a host sends
-    /// one every [`HostConfig::republish`](crate::HostConfig::republish) though nothing changed)
-    /// or the echo of a heartbeat, that verified as this host instance's. A host that restarted
-    /// is never heard again.
+    /// A host that restarted is never heard again: what it sends no longer verifies.
     pub fn host_heard_ns(&self) -> i64 {
         self.shared.heard_ns.load(Ordering::Relaxed)
     }
 
-    /// Waits until the authority view satisfies `predicate`.
     pub async fn wait_for(
         &self,
         what: &str,
@@ -240,16 +178,11 @@ impl Participant {
         found.clone().ok_or(SessionError::Closed)
     }
 
-    /// Queries the host for its current snapshot, verified. A reply that
-    /// a newer publication overtook leaves the newer view.
+    /// A reply that a newer publication overtook leaves the newer view.
     pub async fn fetch_authority(&self) -> Result<AuthoritySnapshot, SessionError> {
         self.shared.fetch_state().await
     }
 
-    /// A verifier of the host's broadcasts (`host/state`, `host/health`), for
-    /// a subscriber of this process's own (a recorder, the gateway's relay):
-    /// the host's key and instance from this participant's handshake, and
-    /// the floor of its own state updates.
     pub fn host_verifier(&self) -> Option<SignedReceiver> {
         self.shared
             .link
@@ -257,8 +190,6 @@ impl Participant {
             .map(|link| lock(link).host_verifier())
     }
 
-    /// The host's estimate of this participant's clock offset, from the
-    /// current view.
     pub fn clock_estimate(&self) -> Option<OffsetEstimate> {
         self.shared.view.borrow().as_ref().and_then(|view| {
             view.clock(&self.shared.id)
@@ -266,37 +197,31 @@ impl Participant {
         })
     }
 
-    /// A part of `robot`, from the current view.
     pub fn part(&self, robot: &ParticipantId, path: &str) -> Result<PartSpec, SessionError> {
         self.authority()
             .and_then(|view| view.part_at(robot, path).cloned())
             .ok_or_else(|| SessionError::UnknownPart(format!("{robot}:{path}")))
     }
 
-    /// One of this embodiment's own parts.
     pub fn own_part(&self, path: &str) -> Result<PartSpec, SessionError> {
         self.part(&self.shared.id, path)
     }
 
-    /// A part by its stream id, from the current view.
     pub fn part_by_id(&self, channel: ChannelId) -> Result<PartSpec, SessionError> {
         self.authority()
             .and_then(|view| view.part(channel).cloned())
             .ok_or_else(|| SessionError::UnknownPart(channel.to_string()))
     }
 
-    /// This participant's clock.
     pub fn clock(&self) -> &Arc<dyn Clock> {
         &self.shared.clock
     }
 
-    /// This participant's clock converted to session time, through its
-    /// clock mapping (unconverted until the host has one).
+    /// Unconverted until the host has a clock mapping.
     pub fn session_now_ns(&self) -> i64 {
         self.to_session_ns(self.shared.clock.now_ns())
     }
 
-    /// One of this participant's timestamps in session time.
     pub fn to_session_ns(&self, local_ns: i64) -> i64 {
         local_ns.saturating_add(self.offset_ns())
     }
@@ -320,7 +245,6 @@ impl Drop for Participant {
     }
 }
 
-/// Waits until the session host's liveliness token is visible.
 pub async fn wait_for_host(
     transport: &Transport,
     keys: &SessionKeys,
@@ -347,11 +271,7 @@ pub async fn wait_for_host(
         .map_err(|_| SessionError::Timeout(timeout, "the session host".into()))
 }
 
-/// Queries a session host for its authority snapshot, without attaching:
-/// how anyone gets state at once. **Unverified**: without a handshake there
-/// is no host key to check its signature against (authority state is
-/// public), so act only on what [`Participant::fetch_authority`]
-/// returns.
+/// Unverified: without a handshake there is no host key to check the signature against.
 pub async fn query_authority(
     transport: &Transport,
     keys: &SessionKeys,

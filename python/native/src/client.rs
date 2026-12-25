@@ -8,21 +8,21 @@ use pyo3::types::{PyAny, PyTuple};
 use pyo3_stub_gen::derive::{gen_methods_from_python, gen_stub_pyclass};
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::inventory::submit;
+use rlmesh::binding::PerProcess;
 use rlmesh::binding::env::{CoreConnect, EnvClientCore, VectorResetResult, VectorStepResult};
 use rlmesh_spaces::spaces::SpaceSpec;
 
 use crate::spaces::{
-    ValueBackend, batched_space_values_to_py_neutral, env_contract_to_py, make_space,
+    PyEnvContract, ValueBackend, action_misfit, batched_space_values_to_py_neutral, make_tensor,
     meta_map_to_pydict, py_any_to_batched_space_values_with_backend, py_any_to_meta_map,
-    py_any_to_space_value_with_backend, space_value_to_py_neutral, tensor_from_shape,
+    py_any_to_space_value_with_backend, space_value_to_py_neutral,
 };
 use crate::telemetry::{ProfileCollector, init_tracing, profiling_enabled};
-use crate::types::{space_value_size, to_py_err};
+use crate::types::{payload_bytes, to_py_err};
 
 const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// The signal poll for a blocked call, first due one interval from now: a plain `interval`
-/// ticks at once and that tick waits for the timer wheel, delaying every request.
+/// A plain `interval` ticks at once and waits for the timer wheel, which delays every request.
 pub(crate) fn signal_poll() -> tokio::time::Interval {
     tokio::time::interval_at(
         tokio::time::Instant::now() + SIGNAL_POLL_INTERVAL,
@@ -32,40 +32,43 @@ pub(crate) fn signal_poll() -> tokio::time::Interval {
 
 type Deferred = (std::thread::ThreadId, PyErr);
 
-static DEFERRED_INTERRUPT: std::sync::Mutex<Option<Deferred>> = std::sync::Mutex::new(None);
+fn deferred() -> rlmesh::binding::lock::MutexGuard<'static, Option<Deferred>> {
+    static DEFERRED: PerProcess<rlmesh::binding::lock::Mutex<Option<Deferred>>> = PerProcess::new();
+    let own = DEFERRED.get_or_init(|| rlmesh::binding::lock::Mutex::new(None));
+    own.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
-/// Hand `interrupt`, raised in a callback native code cannot fail, to this thread's next
-/// [`check_signals`]; the SIGINT handler runs in whatever Python code runs next.
+/// Python raises a SIGINT in whatever code of its own runs next, here a callback that cannot fail:
+/// this thread's next [`check_signals`] raises it instead.
 pub(crate) fn defer_interrupt(interrupt: PyErr) {
-    let interrupt = (std::thread::current().id(), interrupt);
-    let mut deferred = DEFERRED_INTERRUPT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    deferred.get_or_insert(interrupt);
+    // One that is not kept is dropped after the lock: that can run Python.
+    let mut interrupt = Some((std::thread::current().id(), interrupt));
+    let mut deferred = deferred();
+    if deferred.is_none() {
+        *deferred = interrupt.take();
+    }
 }
 
 fn take_deferred() -> PyResult<()> {
-    let deferred = DEFERRED_INTERRUPT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take_if(|(thread, _)| *thread == std::thread::current().id());
+    let deferred = deferred().take_if(|(thread, _)| *thread == std::thread::current().id());
     deferred.map_or(Ok(()), |(_, interrupt)| Err(interrupt))
 }
 
 pub(crate) fn interrupt_waits() -> bool {
-    let deferred = DEFERRED_INTERRUPT.lock();
-    deferred
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some()
+    deferred().is_some()
 }
 
-/// Poll for a pending Python signal, and for what another thread asked of the main one, from a
-/// thread blocked in native code, first raising a deferred interrupt (see [`defer_interrupt`]).
-/// Skipped once the interpreter has finalized.
+/// Also runs what another thread asked of the main one. Does nothing once the interpreter has
+/// finalized.
 #[allow(unsafe_code)]
 pub(crate) fn check_signals() -> PyResult<()> {
     take_deferred()?;
-    Python::try_attach(|py| {
+    // A robot's call waits on; signals are the main thread's anyway.
+    if crate::gate::would_stop() {
+        return Ok(());
+    }
+    crate::gate::try_attach(|py| {
         // SAFETY: attached. It does nothing in any thread but the main one.
         if unsafe { pyo3::ffi::Py_MakePendingCalls() } < 0 {
             return Err(PyErr::fetch(py));
@@ -84,7 +87,7 @@ fn single_caller_error(class: &str) -> PyErr {
 }
 
 fn shared_runtime() -> &'static tokio::runtime::Runtime {
-    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    static RUNTIME: PerProcess<tokio::runtime::Runtime> = PerProcess::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -137,8 +140,8 @@ impl ClientCore {
             "request_timeout_seconds",
         )
         .map_err(to_py_err)?;
-        let mut client = Python::attach(|py| {
-            py.detach(|| {
+        let mut client = crate::gate::attach(|py| {
+            crate::gate::detach(py, || {
                 runtime.block_on(EnvClientCore::connect_with(
                     address,
                     CoreConnect {
@@ -174,7 +177,7 @@ impl ClientCore {
 
     fn measure(&self, value: Option<&rlmesh_spaces::SpaceValue>) -> usize {
         if self.profiler.is_enabled() {
-            value.map_or(0, space_value_size)
+            value.map_or(0, payload_bytes)
         } else {
             0
         }
@@ -192,10 +195,6 @@ impl ClientCore {
             .map(|span| span.entered())
     }
 
-    fn env_contract_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        env_contract_to_py(py, self.client.env_contract())
-    }
-
     fn run_rpc<F, T>(&mut self, py: Python<'_>, make: F) -> PyResult<T>
     where
         F: for<'a> FnOnce(
@@ -208,7 +207,7 @@ impl ClientCore {
         let client = &mut self.client;
         let runtime = self.runtime;
 
-        let outcome = py.detach(|| {
+        let outcome = crate::gate::detach(py, || {
             runtime.block_on(async move {
                 let mut rpc = make(client);
 
@@ -243,7 +242,6 @@ impl ClientCore {
             Box::pin(client.reset(rlmesh::binding::env::VectorResetRequest {
                 seeds,
                 options,
-                timeout_ms: 0,
                 env_indices: Vec::new(),
             }))
         })
@@ -255,14 +253,11 @@ impl ClientCore {
         actions: Vec<rlmesh_spaces::SpaceValue>,
     ) -> PyResult<VectorStepResult> {
         self.run_rpc(py, move |client| {
-            Box::pin(client.step(rlmesh::binding::env::VectorStepRequest {
-                actions,
-                timeout_ms: 0,
-            }))
+            Box::pin(client.step(rlmesh::binding::env::VectorStepRequest { actions }))
         })
     }
 
-    /// A Ctrl-C raised once the step's method returns loses its answer: raised here instead.
+    /// A Ctrl-C raised after this method returns would lose the step's answer.
     fn interrupted_step(&mut self) -> PyResult<()> {
         check_signals().inspect_err(|_| self.client.lose_answer())
     }
@@ -333,31 +328,14 @@ macro_rules! client_class {
                 self.core.address.clone()
             }
 
-            /// This connection's container id (UUIDv7) — a stable correlation
-            /// identity, distinct from the human env name on the contract.
+            /// This connection's id (UUIDv7), not the env's name.
             fn env_id(&self) -> String {
                 self.core.client.env_id().to_string()
             }
 
-            /// Whether the endpoint is a v2-native robot driven through its
-            /// Gym view (not a served Gym env).
-            fn drives_view(&self) -> bool {
-                self.core.client.drives_view()
-            }
-
-            fn handshake(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+            fn handshake(&self) -> PyEnvContract {
                 let _span = self.core.span("handshake");
-                self.core.env_contract_py(py)
-            }
-
-            fn observation_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-                Ok(make_space(py, &self.core.observation_space)?
-                    .into_any()
-                    .unbind())
-            }
-
-            fn action_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-                Ok(make_space(py, &self.core.action_space)?.into_any().unbind())
+                self.core.client.env_contract().into()
             }
 
             #[pyo3(signature = (env_index=0))]
@@ -411,6 +389,7 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
                     &this.core.action_space,
                     ValueBackend::Native,
                 )
+                .map_err(|err| action_misfit(py, &this.core.action_space, err))
             })
             .collect::<PyResult<Vec<_>>>()?;
         this.core.plan_rpc(py, actions)
@@ -427,7 +406,9 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
         let _span = this.core.span("reset");
         let total_guard = this.core.profiler.start("client.reset.total");
 
-        let options = decode_options(py, options)?;
+        let options = options
+            .map(|options| py_any_to_meta_map(options.bind(py)))
+            .transpose()?;
         let options_bytes = options.as_ref().map(|value| value.len()).unwrap_or(0);
 
         let rpc_guard = this.core.profiler.start("client.reset.rpc");
@@ -461,7 +442,8 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
             actions.bind(py),
             &this.core.action_space,
             ValueBackend::Native,
-        )?;
+        )
+        .map_err(|err| action_misfit(py, &this.core.action_space, err))?;
         let action_bytes_len = this.core.measure(Some(&action));
 
         let rpc_guard = this.core.profiler.start("client.step.rpc");
@@ -497,10 +479,6 @@ client_class!(PyEnvClient, "env_client", "RemoteEnv", {
 });
 
 client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
-    fn num_envs(&self) -> usize {
-        self.core.num_envs
-    }
-
     #[pyo3(signature = (seeds=None, options=None))]
     fn reset(
         slf: &Bound<'_, Self>,
@@ -510,7 +488,9 @@ client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
     ) -> PyResult<Py<PyAny>> {
         let mut this = Self::lock(slf)?;
         let _span = this.core.span("reset");
-        let options = decode_options(py, options)?;
+        let options = options
+            .map(|options| py_any_to_meta_map(options.bind(py)))
+            .transpose()?;
 
         let result = this
             .core
@@ -537,7 +517,8 @@ client_class!(PyVectorEnvClient, "vector_env_client", "RemoteVectorEnv", {
             &this.core.action_space,
             this.core.num_envs,
             ValueBackend::Native,
-        )?;
+        )
+        .map_err(|err| action_misfit(py, &this.core.action_space, err))?;
 
         let result = this.core.step_rpc(py, batched_actions)?;
 
@@ -575,9 +556,6 @@ class PyEnvClient:
     def address(self) -> str: ...
     def env_id(self) -> str: ...
     def handshake(self) -> EnvContract: ...
-    def observation_space(self) -> Space: ...
-    def action_space(self) -> Space: ...
-    def drives_view(self) -> bool: ...
     def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
     def plan(self, actions: list[object]) -> None: ...
     def step(self, actions: Value) -> tuple[Value, float, bool, bool, StepInfo]: ...
@@ -596,10 +574,6 @@ class PyVectorEnvClient:
     def address(self) -> str: ...
     def env_id(self) -> str: ...
     def handshake(self) -> EnvContract: ...
-    def observation_space(self) -> Space: ...
-    def action_space(self) -> Space: ...
-    def drives_view(self) -> bool: ...
-    def num_envs(self) -> int: ...
     def reset(self, seeds: list[int] | None = None, options: dict[str, object] | None = None) -> tuple[Value, ResetInfo]: ...
     def step(self, actions: object) -> tuple[Value, Value, Value, Value, StepInfo]: ...
     def render(self, env_index: int = 0) -> Value | None: ...
@@ -608,31 +582,12 @@ class PyVectorEnvClient:
     }
 }
 
-/// Python's `normalize_connect_address` over the facade's one
-/// implementation (every language shares its rules and texts); the caller
-/// has checked `port`'s type and range and `transport`'s spelling.
+/// The participant address ``address`` stands for.
 #[cfg_attr(feature = "stub-gen", pyo3_stub_gen::derive::gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (address=None))]
 pub fn normalize_connect_address(address: Option<&str>) -> PyResult<String> {
     rlmesh::binding::env::normalize_connect_address(address).map_err(to_py_err)
-}
-
-fn decode_options(
-    py: Python<'_>,
-    options: Option<Py<PyAny>>,
-) -> PyResult<Option<rlmesh_spaces::MetaMap>> {
-    match options {
-        Some(options) => {
-            let options_ref = options.bind(py);
-            if options_ref.is_none() {
-                Ok(None)
-            } else {
-                Ok(Some(py_any_to_meta_map(options_ref)?))
-            }
-        }
-        None => Ok(None),
-    }
 }
 
 fn info_to_pydict<'py>(
@@ -645,11 +600,10 @@ fn info_to_pydict<'py>(
     }
 }
 
-/// A wire PNG frame as a uint8 tensor; an undecodable frame is
-/// `ProtocolException` (RMT-P3).
+/// Raises `ProtocolException` for a frame that does not decode.
 pub(crate) fn decode_render_frame<'py>(py: Python<'py>, png: &[u8]) -> PyResult<Bound<'py, PyAny>> {
     let (shape, raw) = rlmesh::binding::env::decode_render_frame(png).map_err(to_py_err)?;
-    tensor_from_shape(py, raw, shape, "uint8")
+    make_tensor(py, &raw, shape, "uint8")
 }
 
 fn vector_f64_to_py<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Py<PyAny>> {
@@ -657,7 +611,7 @@ fn vector_f64_to_py<'py>(py: Python<'py>, values: &[f64]) -> PyResult<Py<PyAny>>
     for value in values {
         bytes.extend(value.to_le_bytes());
     }
-    Ok(tensor_from_shape(py, bytes, vec![values.len()], "float64")?.unbind())
+    Ok(make_tensor(py, &bytes, vec![values.len()], "float64")?.unbind())
 }
 
 fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny>> {
@@ -665,5 +619,5 @@ fn vector_bool_to_py<'py>(py: Python<'py>, values: &[bool]) -> PyResult<Py<PyAny
         .iter()
         .map(|value| u8::from(*value))
         .collect::<Vec<_>>();
-    Ok(tensor_from_shape(py, bytes, vec![values.len()], "bool")?.unbind())
+    Ok(make_tensor(py, &bytes, vec![values.len()], "bool")?.unbind())
 }

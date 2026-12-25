@@ -137,11 +137,12 @@ async fn main() {
     }
 }
 
+/// What a reader got of one part's state. A board numbers the samples it sends.
 #[derive(Default)]
 struct Seen {
+    first: u64,
     newest: u64,
-    at_tick: u64,
-    found: u64,
+    got: u64,
 }
 
 async fn drive_forever(controller: &Participant, owner: &ParticipantId) -> ! {
@@ -155,25 +156,12 @@ async fn drive_forever(controller: &Participant, owner: &ParticipantId) -> ! {
     tokio::spawn({
         let seen = seen.clone();
         async move {
-            let mut tick = tokio::time::interval(Duration::from_secs_f64(1.0 / read_hz));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut report = Instant::now() + Duration::from_secs(5);
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
                 tick.tick().await;
-                let mut seen = seen.lock().expect("seen");
-                for part in seen.values_mut() {
-                    if part.newest != part.at_tick {
-                        part.at_tick = part.newest;
-                        part.found += 1;
-                    }
-                }
-                if Instant::now() < report {
-                    continue;
-                }
-                report += Duration::from_secs(5);
-                for (name, part) in seen.iter_mut() {
-                    println!("state {name} {:.1}/s", part.found as f64 / 5.0);
-                    part.found = 0;
+                for (name, part) in seen.lock().expect("seen").iter() {
+                    let sent = part.newest - part.first + 1;
+                    println!("got {name} {} of {sent} up to {}", part.got, part.newest);
                 }
                 std::io::stdout().flush().expect("stdout");
             }
@@ -203,7 +191,14 @@ async fn drive_forever(controller: &Participant, owner: &ParticipantId) -> ! {
             let options = SubscribeOptions {
                 on_sample: Some(Arc::new(move |received| {
                     let mut seen = seen.lock().expect("seen");
-                    seen.entry(name.clone()).or_default().newest = received.sample.seq;
+                    let part = seen.entry(name.clone()).or_default();
+                    let seq = received.sample.seq;
+                    if part.got == 0 || seq < part.newest {
+                        // The board joined again, and counts from the start.
+                        (part.first, part.got) = (seq, 0);
+                    }
+                    part.newest = seq;
+                    part.got += 1;
                 })),
                 ..SubscribeOptions::default()
             };

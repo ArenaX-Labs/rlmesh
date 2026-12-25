@@ -23,8 +23,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const GRACE: Duration = Duration::from_millis(300);
 const CHILD: &str = "RLMESH_EDGE_TEST_CHILD";
 const WARMUP: Duration = Duration::from_millis(100);
-// Budgets for a test whose holders must stay live: wider than a loaded machine stalls
-// heartbeats and chunk delivery, or a live holder's lease lapses or its queue runs dry.
+// Wider than a loaded machine stalls heartbeats and chunks, or a live holder would lapse.
 const LIVE_GRACE: Duration = Duration::from_secs(2);
 const LIVE_AHEAD: Duration = Duration::from_secs(1);
 

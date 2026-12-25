@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import threading
 import time
@@ -9,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pytest
-from live_support import free_base, wait_until
+from live_support import wait_until
 
 if TYPE_CHECKING:
     from rlmesh import EnvServer, ServeOptions
@@ -45,16 +46,6 @@ class TinySpecEnv(TinyEnv):
     def __init__(self) -> None:
         super().__init__()
         self.spec = SimpleNamespace(id="TinySpecEnv-v0")
-
-
-class SlowStepEnv(TinyEnv):
-    def __init__(self, step_delay: float) -> None:
-        super().__init__()
-        self._step_delay = step_delay
-
-    def step(self, action: object):
-        time.sleep(self._step_delay)
-        return super().step(action)
 
 
 class FailingStepEnv(TinyEnv):
@@ -108,8 +99,6 @@ class RenderingEnv(TinyEnv):
         self._channels = channels
 
     def render(self) -> NumpyArray:
-        import numpy as np
-
         if self._channels == 1:
             return np.arange(4 * 3, dtype=np.uint8).reshape(4, 3)
         return np.arange(4 * 3 * self._channels, dtype=np.uint8).reshape(
@@ -160,8 +149,6 @@ class TinyOneVectorEnv:
         return [0], {"seed": seed, "options": options}
 
     def step(self, actions: object):
-        import numpy as np
-
         action_array = np.asarray(actions)
         self.last_actions_shape = action_array.shape
         return (
@@ -203,13 +190,9 @@ class TinyBoxVectorEnv:
         seed: int | list[int] | None = None,
         options: dict[str, object] | None = None,
     ):
-        import numpy as np
-
         return np.zeros((2, 4), dtype=np.float32), {"seed": seed, "options": options}
 
     def step(self, actions: object):
-        import numpy as np
-
         action_array = np.asarray(actions)
         self.last_actions_shape = action_array.shape
         return (
@@ -283,14 +266,6 @@ def env_server(env: object, options: ServeOptions | None = None) -> EnvServer:
     return rlmesh.EnvServer(cast("ServedEnv", env), ":0/env", options=options)
 
 
-def test_env_server_auto_detects_vector_env_shape() -> None:
-    server = env_server(TinyVectorEnv())
-    try:
-        assert server.env_contract.num_envs == 2
-    finally:
-        server.shutdown()
-
-
 def test_remote_close_detaches_without_stopping_endpoint() -> None:
     import rlmesh
 
@@ -345,6 +320,15 @@ def test_env_server_shutdown_is_idempotent_and_closes_env() -> None:
     server.shutdown()
     server.shutdown()
 
+    assert env.close_calls == 1
+
+
+def test_a_with_block_stops_its_env_server() -> None:
+    env = TinyEnv()
+    with env_server(env) as server:
+        server.start()
+
+    assert server.wait(0) is True
     assert env.close_calls == 1
 
 
@@ -423,7 +407,6 @@ def test_env_server_wait_timeout_returns_false_while_running() -> None:
 def test_remote_render_preserves_source_channel_count(
     channels: int, expected_shape: tuple[int, ...]
 ) -> None:
-    import numpy as np
     import rlmesh
 
     env = RenderingEnv(channels)
@@ -468,7 +451,7 @@ def test_client_logs_a_shadowed_runtime_info_key_to_stderr(
 def test_client_constructor_default_timeout_applies() -> None:
     from rlmesh._rlmesh import PyEnvClient
 
-    env = SlowStepEnv(step_delay=3.0)
+    env = BlockingStepEnv()
     server = env_server(env)
     server.start()
     try:
@@ -480,6 +463,7 @@ def test_client_constructor_default_timeout_applies() -> None:
             ):
                 client.step(0)
         finally:
+            env.release.set()
             client.close()
     finally:
         server.shutdown()
@@ -502,7 +486,10 @@ def test_recoverable_env_error_keeps_the_session() -> None:
             remote.step(0)
         assert recoverable.value.is_recoverable is True
         assert recoverable.value.code == "INTERNAL"
-        assert str(recoverable.value) == "[INTERNAL] step failed: solver hiccup"
+        assert re.fullmatch(
+            r"\[INTERNAL\] step failed: solver hiccup \(test_lifecycle\.py:\d+ in step\)",
+            str(recoverable.value),
+        )
         remote.step(0)
 
         env.fail_with = RuntimeError("solver diverged")
@@ -694,6 +681,434 @@ def test_a_forked_child_neither_uses_nor_ends_its_parents_connection() -> None:
         assert "spawn or forkserver" in refusal, refusal
 
 
+_FORKS_AFTER = """
+import os, signal, sys, rlmesh
+from rlmesh import spaces
+
+class Env:
+    observation_space = action_space = spaces.Discrete(2)
+    def reset(self, *, seed=None, options=None):
+        return 0, {}
+    def step(self, action):
+        return 1, 1.0, True, False, {}
+    def close(self):
+        pass
+
+def run():
+    assert rlmesh.Model(lambda _: 0).run(Env(), episodes=2).num_episodes == 2
+
+def bind():
+    with rlmesh.Model(lambda _: 0).bind(Env()) as binding:
+        binding.reset()
+        assert binding.step()[1] == 1.0
+
+def connect():
+    remote = rlmesh.RemoteEnv(sys.argv[3])
+    remote.reset()
+    remote.close()
+
+before, after = globals()[sys.argv[1]], globals()[sys.argv[2]]
+before()
+child = os.fork()
+if child == 0:
+    signal.alarm(20)  # one that waits for ever ends the child by this signal
+    after()
+    grandchild = os.fork()
+    if grandchild == 0:
+        run()
+        os._exit(0)
+    os._exit(os.waitpid(grandchild, 0)[1])
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+before()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("run", "run"),
+        ("run", "bind"),
+        ("run", "connect"),
+        ("bind", "run"),
+        ("connect", "run"),
+        ("connect", "bind"),
+    ],
+)
+def test_a_forked_child_runs_models_whatever_its_parent_ran(
+    before: str, after: str
+) -> None:
+    import subprocess
+    import sys
+
+    server = env_server(TinyEnv())
+    server.start()
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-c", _FORKS_AFTER, before, after, server.address],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+    assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
+
+
+_FORKS_WITH_ITS_MODEL = """
+import os, signal, sys, threading, time
+import gymnasium as gym, numpy as np, rlmesh, rlmesh.numpy
+
+class Env(gym.Env):
+    observation_space = gym.spaces.Box(-1, 1, (1,), np.float32)
+    action_space = gym.spaces.Discrete(2)
+    def reset(self, **_):
+        return np.zeros(1, np.float32), {}
+    def step(self, action):
+        return np.zeros(1, np.float32), 1.0, True, False, {}
+
+in_predict, go = threading.Event(), threading.Event()
+
+class Waits(rlmesh.numpy.Model):
+    def predict(self, observation):
+        if os.getpid() == parent:
+            in_predict.set()
+            go.wait(30)
+        return 0
+
+class Overlaps(rlmesh.numpy.Model):
+    concurrency = 2
+    def predict(self, observation):
+        return np.int64(0)
+
+class Asynchronous(rlmesh.numpy.Model):
+    async def predict(self, observation):
+        return np.int64(0)
+
+class Prepares(rlmesh.numpy.Model):
+    def preprocess(self, observation, *_):
+        if os.getpid() == parent:
+            in_predict.set()
+            go.wait(30)
+        return observation
+    def predict(self, observation, *_):
+        return 0
+
+def run(model):
+    lanes = gym.vector.SyncVectorEnv([Env, Env])
+    assert model.run(lanes, episodes=2).num_episodes == 2
+
+def run_one(model):
+    assert model.run(Env(), episodes=1).num_episodes == 1
+
+def bind(model):
+    with model.bind(Env()) as binding:
+        binding.reset()
+        assert binding.step()[1] == 1.0
+
+def close(model):
+    model.close()
+
+parent = os.getpid()
+kind, use = globals()[sys.argv[1]], globals()[sys.argv[2]]
+model = kind()
+if kind in (Waits, Prepares):
+    busy = threading.Thread(target=lambda: model.run(Env(), episodes=1))
+    busy.start()
+    assert in_predict.wait(20)
+else:
+    run(model)
+child = os.fork()
+if child == 0:
+    signal.alarm(20)  # one that waits for ever ends the child by this signal
+    use(model)
+    sys.exit(0)
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+go.set()
+if kind in (Waits, Prepares):
+    busy.join()
+model.run(Env(), episodes=1)
+print("parent goes on", flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("use", ["run", "bind", "close"])
+@pytest.mark.parametrize("model", ["Overlaps", "Asynchronous", "Waits", "Prepares"])
+def test_a_forked_child_uses_its_parents_model(model: str, use: str) -> None:
+    import subprocess
+    import sys
+
+    if use == "run" and model in {"Waits", "Prepares"}:
+        use = "run_one"
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_WITH_ITS_MODEL, model, use],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout.splitlines() == ["child ended with 0", "parent goes on"], ran
+
+
+_FORKS_IN_A_FIRST_RUN = """
+import importlib.abc, importlib.util, os, signal, sys, threading, time, rlmesh
+from rlmesh import spaces
+
+class Env:
+    observation_space = action_space = spaces.Discrete(2)
+    def reset(self, *, seed=None, options=None):
+        return 0, {}
+    def step(self, action):
+        return 1, 1.0, True, False, {}
+    def close(self):
+        pass
+
+started = threading.Event()
+
+class Slowly(importlib.abc.MetaPathFinder):
+    # The first import of ours that a model needs takes its time.
+    def find_spec(self, name, path, target=None):
+        if not name.startswith("rlmesh.") or started.is_set():
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        run_it = spec.loader.exec_module
+        def slowly(module):
+            started.set()
+            time.sleep(0.5)
+            run_it(module)
+        spec.loader.exec_module = slowly
+        return spec
+
+def run():
+    assert rlmesh.Model(lambda _: 0).run(Env(), episodes=2).num_episodes == 2
+
+sys.meta_path.insert(0, Slowly())
+first = threading.Thread(target=run)
+first.start()
+assert started.wait(20)
+child = os.fork()
+if child == 0:
+    signal.alarm(20)  # one that waits for ever ends the child by this signal
+    run()
+    os._exit(0)
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+first.join()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+def test_a_fork_during_the_first_run_waits_for_its_imports() -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_IN_A_FIRST_RUN],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
+
+
+_FORKS_WITH_A_LOCK = """
+import importlib, importlib.machinery, logging, os, signal, sys, threading, rlmesh
+from rlmesh import _exit
+
+_exit._IMPORTS_S = 0.3
+held = logging._lock if sys.argv[1] == "logging's lock" else threading.Lock()
+began = threading.Event()
+
+class Wants:
+    def find_spec(self, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, self) if name == "rlmesh.wants" else None
+    def create_module(self, spec):
+        return None
+    def exec_module(self, module):
+        began.set()
+        with held:
+            pass
+
+sys.meta_path.insert(0, Wants())
+signal.alarm(20)  # ends a fork that waits for ever
+with held:
+    wants = threading.Thread(target=importlib.import_module, args=("rlmesh.wants",))
+    wants.start()
+    assert began.wait(20)
+    child = os.fork()
+    if child == 0:
+        os._exit(0)
+wants.join()
+print("child ended with", os.waitpid(child, 0)[1], flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("lock", ["the program's lock", "logging's lock"])
+def test_a_fork_ends_though_an_import_wants_a_lock_of_the_forking_thread(
+    lock: str,
+) -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_WITH_A_LOCK, lock],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert (ran.returncode, ran.stdout) == (0, "child ended with 0\n"), ran
+
+
+_FORKS_AND_IS_TOLD_TO_END = """
+import importlib, importlib.machinery, os, signal, sys, threading, rlmesh
+from rlmesh import _exit
+
+began, ends, told = threading.Event(), threading.Event(), []
+
+class Slow:
+    def find_spec(self, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, self) if name == "rlmesh.slow" else None
+    def create_module(self, spec):
+        return None
+    def exec_module(self, module):
+        began.set()
+        ends.wait(20)
+
+def is_ours(name, is_ours=_exit._is_ours):
+    if told:
+        ends.set()
+    else:
+        told.append(True)
+        signal.raise_signal(getattr(signal, sys.argv[1]))
+    return is_ours(name)
+
+sys.meta_path.insert(0, Slow())
+for name in ("SIGUSR1", "SIGTERM"):
+    signal.signal(getattr(signal, name), lambda *_: sys.exit(7))
+os.register_at_fork(after_in_parent=lambda: [name for name in "a later hook"])
+# A robot's loop in another thread sends this one too.
+os.register_at_fork(after_in_parent=lambda: signal.raise_signal(signal.SIGURG))
+threading.Thread(target=importlib.import_module, args=("rlmesh.slow",)).start()
+assert began.wait(20)
+_exit._is_ours = is_ours
+signal.alarm(20)  # ends a fork that waits for ever
+try:
+    child = os.fork()
+    if child == 0:
+        signal.alarm(20)
+        importlib.import_module("rlmesh.slow")
+        os._exit(0)
+    for _ in range(1000):
+        threading.Event().wait(0.02)
+    print("not told", flush=True)
+except BaseException as error:
+    print(repr(error), flush=True)
+print("child ended with", os.wait()[1], flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize(
+    ("signum", "raised"),
+    [
+        ("SIGINT", "KeyboardInterrupt()"),
+        ("SIGUSR1", "SystemExit(7)"),
+        ("SIGTERM", "SystemExit(7)"),
+    ],
+)
+def test_a_signal_while_a_fork_waits_for_an_import_is_raised_after_the_fork(
+    signum: str, raised: str
+) -> None:
+    import subprocess
+    import sys
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _FORKS_AND_IS_TOLD_TO_END, signum],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout == f"{raised}\nchild ended with 0\n", ran
+    assert "Exception ignored" not in ran.stderr
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGURG"), reason="needs SIGURG (POSIX)")
+def test_an_exit_kept_in_a_hook_outlives_the_programs_own_handler() -> None:
+    from rlmesh import _exit
+
+    def own(*_: object) -> None:
+        pass
+
+    def hook() -> None:
+        _exit.raise_after_hook(SystemExit(7))
+        signal.signal(signal.SIGURG, own)
+
+    before = signal.getsignal(signal.SIGURG)
+    try:
+        with pytest.raises(SystemExit):
+            hook()
+            for _ in range(1000):
+                threading.Event().wait(0.01)
+        assert signal.getsignal(signal.SIGURG) is own
+    finally:
+        signal.signal(signal.SIGURG, before)
+
+
+def test_of_two_signals_in_one_fork_the_exit_is_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rlmesh import _exit
+
+    exits, told = SystemExit(7), list[BaseException]()
+    monkeypatch.setattr(_exit, "_raised", [KeyboardInterrupt(), exits])
+    monkeypatch.setattr(_exit, "raise_after_hook", told.append)
+    _exit._after_fork()
+    _exit._after_fork()
+    assert told == [exits]
+
+
+_FORKS_AFTER_A_RUN_ELSEWHERE = """
+import os, signal, sys, rlmesh
+
+def run():
+    rlmesh.Model(lambda _: 0).run(sys.argv[1], episodes=1, max_episode_steps=1)
+
+run()
+child = os.fork()
+if child == 0:
+    signal.alarm(20)
+    try:
+        run()
+    except RuntimeError as refused:
+        print(refused, flush=True)
+    os._exit(0)
+assert os.waitpid(child, 0)[1] == 0
+run()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+def test_a_forked_child_is_told_why_it_cannot_run_against_a_served_env() -> None:
+    import subprocess
+    import sys
+
+    server = env_server(TinyEnv())
+    server.start()
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-c", _FORKS_AFTER_A_RUN_ELSEWHERE, server.address],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+    assert ran.returncode == 0, ran
+    assert "cannot connect from a process forked" in ran.stdout, ran
+    assert "spawn or forkserver" in ran.stdout, ran
+
+
 _FORKS_WHILE_SERVING = """
 import os, signal, sys, rlmesh
 from rlmesh import spaces
@@ -790,18 +1205,25 @@ def test_an_interrupt_ends_a_run_that_waits_for_a_server_that_never_answers(
 
 
 _FORKS_WITH_A_MODEL = """
-import os, signal, sys, threading, time, rlmesh.numpy
+import os, signal, sys, threading, rlmesh.numpy
+from live_support import wait_until
 
 class One(rlmesh.numpy.Model):
     def predict(self, observation):
         return 0
 
-env, base, held = sys.argv[1:]
+env, held = sys.argv[1:]
 model = One()
 if held == "serving":
-    serve = threading.Thread(target=model.serve, args=(base,), kwargs={"name": "one"})
+    ports = []
+    rlmesh._rlmesh.set_ready_hook(lambda ready: ports.append(ready["port"]))
+    serve = threading.Thread(
+        target=model.serve, args=("127.0.0.1:0",), kwargs={"name": "one"}
+    )
     serve.start()
-    rlmesh.numpy.Model(f"{base}/one").run(env, episodes=1)
+    wait_until("the model to serve", lambda: ports)
+    address = f"127.0.0.1:{ports[0]}/one"
+    rlmesh.numpy.Model(address).run(env, episodes=1)
 else:
     binding = model.bind(env)
     binding.reset()
@@ -813,7 +1235,7 @@ if child == 0:
     sys.exit(0)
 print("child ended with", os.waitpid(child, 0)[1], flush=True)
 if held == "serving":
-    rlmesh.numpy.Model(f"{base}/one").run(env, episodes=1)
+    rlmesh.numpy.Model(address).run(env, episodes=1)
     model.close()
     serve.join()
 else:
@@ -840,9 +1262,9 @@ def test_a_forked_child_exits_while_its_parent_serves_or_binds_a_model(
                 "-c",
                 _FORKS_WITH_A_MODEL,
                 server.address,
-                free_base(),
                 held,
             ],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
             capture_output=True,
             text=True,
             timeout=60,
@@ -898,8 +1320,7 @@ def test_background_server_survives_unrelated_sigint() -> None:
             remote = rlmesh.RemoteEnv(server.address)
             remote.close()
 
-            # Not os.kill: a thread that starts right then may take a signal for the whole
-            # process, and Python wakes no main thread for it.
+            # Not os.kill: a starting thread may take the signal, and Python then wakes no main thread.
             signal_module.raise_signal(signal_module.SIGINT)
             assert handled.wait(10), "the SIGINT never reached its handler"
 
@@ -1123,7 +1544,6 @@ def test_legacy_gym_single_done_without_time_limit_is_terminated() -> None:
 
 
 def test_legacy_gym_vector_reset_and_step_shapes_are_normalized() -> None:
-    import numpy as np
     import rlmesh
     from rlmesh import numpy as rlmesh_numpy
 
@@ -1161,118 +1581,6 @@ def test_legacy_gym_vector_reset_and_step_shapes_are_normalized() -> None:
             remote.close()
     finally:
         server.shutdown()
-
-
-def test_model_lifecycle_callbacks_are_zero_argument() -> None:
-    import rlmesh
-
-    env = TinyEnv()
-    server = env_server(env)
-    server.start()
-    calls: list[str] = []
-
-    def on_episode_end() -> None:
-        calls.append("episode_end")
-
-    def on_close() -> None:
-        calls.append("close")
-
-    try:
-        model = rlmesh.Model(
-            lambda _observation: 0,
-            on_episode_end=on_episode_end,
-            on_close=on_close,
-        )
-        model.run(server.address, episodes=1)
-        assert calls == ["episode_end"]
-        model.close()
-    finally:
-        server.shutdown()
-
-    assert calls == ["episode_end", "close"]
-
-
-def test_a_binding_fires_episode_end_between_episodes() -> None:
-    import rlmesh
-
-    env = TinyEnv()
-    server = env_server(env)
-    server.start()
-    ends: list[int] = []
-
-    try:
-        model = rlmesh.Model(
-            lambda _observation: 0, on_episode_end=lambda: ends.append(1)
-        )
-        with model.bind(server.address) as binding:
-            for _ in range(2):
-                binding.reset()
-                while not binding.done:
-                    binding.step()
-        assert sum(ends) == 2
-    finally:
-        server.shutdown()
-
-
-def test_server_client_lifecycle_process_exits_promptly() -> None:
-    import subprocess
-    import sys
-    import textwrap
-
-    script = textwrap.dedent(
-        """
-        import rlmesh
-        from rlmesh import EnvServer
-
-        class TinyEnv:
-            def __init__(self):
-                from rlmesh import spaces
-                self.observation_space = spaces.Discrete(2)
-                self.action_space = spaces.Discrete(2)
-            def reset(self, *, seed=None, options=None):
-                return 0, {}
-            def step(self, action):
-                return 1, 1.0, True, False, {}
-            def close(self):
-                pass
-
-        server = EnvServer(
-            TinyEnv(),
-            ":0/env",
-        )
-        server.start()
-        remote = rlmesh.RemoteEnv(server.address)
-        remote.reset(seed=1)
-        remote.step(remote.action_space.sample())
-
-        try:
-            rlmesh.Model(lambda _o: 0).run(
-                remote, episodes=1, close_env=True
-            )
-        except Exception:
-            pass
-        finally:
-            server.shutdown()
-
-        print("CLEAN-EXIT")
-        """
-    )
-
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise AssertionError(
-            "server/client lifecycle process hung and did not exit within 30s"
-        ) from exc
-
-    assert result.returncode == 0, result.stderr
-    assert "CLEAN-EXIT" in result.stdout
 
 
 _STALLED_DRIVER = """
@@ -1324,7 +1632,6 @@ print("DROVE", flush=True)
 def test_a_driver_keeps_its_env_through_a_process_stall(
     own_server: bool, stall_seconds: float
 ) -> None:
-    import signal
     import subprocess
     import sys
 

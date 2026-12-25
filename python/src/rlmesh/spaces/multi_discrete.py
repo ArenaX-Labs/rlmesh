@@ -15,11 +15,11 @@ from ._literals import IntDTypeLike
 
 @final
 class MultiDiscrete(Space[Value]):
-    """Vector of discrete dimensions.
+    """Several integers, each with its own count.
 
     Args:
-        nvec: Per-dimension counts, or an existing native ``SpaceSpec``.
-        dtype: Integer dtype name.
+        nvec: The counts, or a native spec.
+        dtype: Integer dtype.
     """
 
     __slots__ = ("nvec",)

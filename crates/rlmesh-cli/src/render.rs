@@ -17,7 +17,6 @@ impl Style {
         }
     }
 
-    /// A style that paints whatever the terminal, for tests that pin it.
     #[cfg(test)]
     pub(crate) fn colored() -> Self {
         Self {

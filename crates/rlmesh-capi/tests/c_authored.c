@@ -31,7 +31,6 @@ static void check_json(RLMeshBytes json, const char* expected) {
   }
   rlmesh_bytes_free(json);
 }
-/* The description must be the declaration `json` is. */
 static void check_tags(const RLMeshEnvTagsDesc* desc, const char* json) {
   RLMeshEnvTags *tags = NULL, *parsed = NULL;
   RLMeshBytes got = {0}, want = {0};
@@ -76,7 +75,7 @@ static const RLMeshEnvTagsDesc TAGS = {
                                      .encoding = RLMESH_ROTATION_AXIS_ANGLE,
                                      .frame = RLMESH_FRAME_TOOL, .range = RLMESH_RANGE(-3, 3),
                                      .part = "arm", .provenance = RLMESH_PROVENANCE_ESTIMATED,
-                                     .polarity = RLMESH_POLARITY_OPEN,
+                                     .polarity = RLMESH_POLARITY_OPEN, .unit = 0.5,
                                      .labels = (const char*[]){"x", "y", "z"}, .labels_len = 3)},
              {NULL, RLMESH_TEXT_TAG(.role = RLMESH_ADAPTERS_INSTRUCTION)})},
         {"flat",
@@ -86,7 +85,7 @@ static const RLMeshEnvTagsDesc TAGS = {
                                        .encoding = RLMESH_ROTATION_QUAT_WXYZ,
                                        .frame = RLMESH_FRAME_WORLD, .range = RLMESH_RANGE(0, 1),
                                        .part = "base", .provenance = RLMESH_PROVENANCE_PRIVILEGED,
-                                       .polarity = RLMESH_POLARITY_CLOSE,
+                                       .polarity = RLMESH_POLARITY_CLOSE, .unit = 0.25,
                                        .labels = (const char*[]){"a", "b", "c", "d"},
                                        .labels_len = 4)))}),
     .action = RLMESH_ACTUATORS(
@@ -133,7 +132,7 @@ static const RLMeshModelSpecDesc SPEC = {
                                                                         {0, 0, 0, 1}},
                                        .scale = RLMESH_NUMBER(2), .offset = RLMESH_NUMBER(0)),
                      RLMESH_STATE_PART(.role = RLMESH_ADAPTERS_GRIPPER_POS, .index = &(uint32_t){0},
-                                       .polarity = RLMESH_POLARITY_OPEN),
+                                       .polarity = RLMESH_POLARITY_OPEN, .unit = 0.125),
                      RLMESH_STATE_PART(.role = RLMESH_ADAPTERS_JOINT_POS, .dim = 2,
                                        .axis_scale = (double[]){1, 2}, .axis_scale_len = 2,
                                        .axis_offset = (double[]){0, 1}, .axis_offset_len = 2,
@@ -153,8 +152,9 @@ static const RLMeshModelSpecDesc SPEC = {
                                                                    .from_base = "m:f",
                                                                    .to_base = "m:t"})),
     .allow = {RLMESH_ALLOW_DROP_ACTION, RLMESH_ALLOW_SELECT_STATE, RLMESH_ALLOW_REBIND_CAMERA,
-              RLMESH_ALLOW_FLIP_GRIPPER, RLMESH_ALLOW_CONVERT_UNITS},
+              RLMESH_ALLOW_FLIP_GRIPPER, RLMESH_ALLOW_CONVERT_UNITS, RLMESH_ALLOW_CHANGE_RATE},
     .execution = 10,
+    .tick_hz = 20,
 };
 /* Constant i + 1 must write word i. */
 #define CHECK_WORDS(words, field)                                             \
@@ -289,7 +289,6 @@ static void arrays(void) {
 }
 
 static void values_print(void) {
-  /* The array of owned values serves both the constructor and the cleanup. */
   RLMeshValue *items[2] = {NULL}, *observation = NULL;
   const RLMeshStr keys[] = {rlmesh_str("pos"), rlmesh_str("goal")};
   CHECK(rlmesh_value_float(0.5, &items[0]) == RLMESH_OK);

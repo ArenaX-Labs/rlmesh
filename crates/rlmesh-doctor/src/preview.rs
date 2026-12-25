@@ -1,6 +1,3 @@
-//! The short random-action clip an environment probe captures from its scene camera,
-//! encoded in process as AV1.
-
 use std::path::Path;
 
 use image::RgbImage;
@@ -18,7 +15,6 @@ pub(super) const PREVIEW_MIN_FRAMES: usize = 10;
 pub(super) const PREVIEW_FPS: u32 = 20;
 const PREVIEW_MAX_WIDTH: u32 = 640;
 const PREVIEW_QUALITY: u8 = 60;
-/// The clip and its still, beside the report.
 pub const PREVIEW_VIDEO: &str = "probe-preview.mp4";
 pub const PREVIEW_IMAGE: &str = "probe-preview.png";
 const MAIN_CAMERA_ROLE: &str = rlmesh_adapters::roles::core::IMAGE_PRIMARY;
@@ -146,7 +142,7 @@ impl PreviewCapture {
         if self.done() {
             return;
         }
-        let Some((mut image, _)) = frame_at(observation, space, &self.camera.path) else {
+        let Some(mut image) = frame_at(observation, space, &self.camera.path) else {
             return;
         };
         if self.camera.upside_down {
@@ -210,7 +206,7 @@ impl PreviewCapture {
     }
 }
 
-fn frame_at(value: &SpaceValue, space: &SpaceSpec, path: &[String]) -> Option<(RgbImage, u32)> {
+fn frame_at(value: &SpaceValue, space: &SpaceSpec, path: &[String]) -> Option<RgbImage> {
     let (mut value, mut space) = (value, space);
     for key in path {
         match (space.spec.as_ref()?, value) {
@@ -252,7 +248,7 @@ fn frame_at(value: &SpaceValue, space: &SpaceSpec, path: &[String]) -> Option<(R
     } else {
         bytes.into_owned()
     };
-    Some((rgb_from_hwc(&hwc, width, height, channels)?, channels))
+    rgb_from_hwc(&hwc, width, height, channels)
 }
 
 #[cfg(test)]

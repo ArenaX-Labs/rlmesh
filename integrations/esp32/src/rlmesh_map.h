@@ -1,5 +1,3 @@
-// A robot's parts, described as values (RLMesh.h).
-
 #ifndef RLMESH_MAP_H_
 #define RLMESH_MAP_H_
 
@@ -127,7 +125,7 @@ class MapWriter {
     text("command", kModes[static_cast<int>(command)]);
     text("safe", safe.value_or(holds ? Safe::Hold : Safe::Stop) == Safe::Hold ? "hold" : "stop");
   }
-  // Keeps the first reason, after the part's path.
+  // Keeps the first reason.
   void fail(const char* why) {
     if (!ok()) return;
     error_ = path_;
@@ -147,7 +145,6 @@ class MapWriter {
   int parts_ = 0;
 };
 
-// Whether a part keeps its last value while nothing drives it.
 inline bool holds(const Gripper&) { return true; }
 template <size_t N>
 bool holds(const Joints<N>& part) {
@@ -158,7 +155,6 @@ bool holds(const Custom<T>& part) {
   return part.safe == Safe::Hold;
 }
 
-// What a part is due before its first command: `start`, within its limits.
 template <typename P>
 typename P::Value first(const P& part) {
   return part.start;

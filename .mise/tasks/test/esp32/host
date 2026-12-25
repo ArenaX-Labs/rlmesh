@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run the ESP32 library's transport (integrations/esp32/transport/rlmesh_zenoh.c, over zenoh-pico) and the device robot on Linux against a real session host (rlmesh-device's examples/test_host, ungated: zenoh-pico can't present an embedded host's usrpwd link gate): the board's loop with Linux's clock and randomness, its links reset, stalled and gone under it, its heap across re-attaches and under load, zenoh-pico's ESP32 port's tasks, and the rate its state reaches a reader"
+#MISE description="Run the ESP32 library's transport (integrations/esp32/transport/rlmesh_zenoh.c, over zenoh-pico) and the device robot on Linux against a real session host (rlmesh-device's examples/test_host, ungated: zenoh-pico can't present an embedded host's usrpwd link gate): the board's loop with Linux's clock and randomness, its links reset, stalled and gone under it, its heap across re-attaches and under load, zenoh-pico's ESP32 port's tasks, and its state reaching a reader"
 #MISE dir="{{ config_root }}"
 set -euo pipefail
 
@@ -86,12 +86,14 @@ for sketch in PanTilt:1228 Wheels:0; do
   "$out/sketch_test"
 done
 echo "==> the board's loop"
+wrap=-Wl,--wrap=rlmesh_device_datagram_lane,--wrap=rlmesh_device_robot_datagram
 for test in host_robot soak_robot; do
+  [ $test = host_robot ] && flags_of=() || flags_of=("$wrap")
   cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DZENOH_LINUX -DZENOH_C_STANDARD=11 \
     -I"$zp_build/include" -I"$zp_build/src/include" -Iintegrations/esp32/src \
     -Iintegrations/esp32/transport "integrations/esp32/test/$test.c" \
     integrations/esp32/transport/rlmesh_zenoh.c "$target_dir/debug/librlmesh_device.a" \
-    "$zp_build/lib/libzenohpico.a" -lpthread -ldl -lm -o "$out/$test"
+    "$zp_build/lib/libzenohpico.a" -lpthread -ldl -lm "${flags_of[@]}" -o "$out/$test"
 done
 port="$zp_build/esp32-port"
 if [ ! -f "$port/libzenohpico.a" ]; then
@@ -130,7 +132,7 @@ for core in -1 0; do
     -I"$zp_build/src/include" -Iintegrations/esp32/src -Iintegrations/esp32/transport \
     -include sys/socket.h integrations/esp32/test/soak_robot.c \
     integrations/esp32/transport/rlmesh_zenoh.c "$port/system-core$core.o" \
-    "$target_dir/debug/librlmesh_device.a" "$port/libzenohpico.a" -lpthread -ldl -lm \
+    "$target_dir/debug/librlmesh_device.a" "$port/libzenohpico.a" -lpthread -ldl -lm "$wrap" \
     -o "$out/soak_robot_esp32_core$core"
 done
 
@@ -195,13 +197,22 @@ stop_host
 echo "==> state read at 30 Hz from a board publishing at 50 Hz and taking 30 chunks a second"
 export SOAK_HZ=30
 start_host tcp soak
-"$out/soak_robot" "$address" 20 steady
+"$out/soak_robot" "$address" 20 steady | tee "$out/sent.log"
 stop_host
 unset SOAK_HZ
-rates="$(grep '^state ' "$log" | tail -4)"
-echo "$rates"
-if ! awk '{ split($3, r, "/"); if (r[1] + 0 < 29) bad = 1 } END { exit bad || NR == 0 }' \
-  <<<"$rates"; then
-  echo 'state reached its reader below 29 samples a second' >&2
+# Of the samples between the reader's first and its newest it got 29 in 30, and its newest is one
+# of the board's last hundred.
+if ! awk '
+  FNR == NR { if ($1 == "sent") sent[$2] = $8; next }
+  $1 == "got" { line[$2] = $0; got[$2] = $3; of[$2] = $5; newest[$2] = $8 }
+  END {
+    for (part in sent) {
+      parts++
+      print line[part]
+      if (got[part] == 0 || got[part] * 30 < of[part] * 29 || newest[part] + 100 < sent[part]) bad = 1
+    }
+    exit bad || parts != 2
+  }' "$out/sent.log" "$log"; then
+  echo 'state the board sent did not reach its reader' >&2
   exit 1
 fi

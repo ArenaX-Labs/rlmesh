@@ -21,15 +21,12 @@ PYTHON_NOTICE_FILES = ("THIRD_PARTY_NOTICES.md",)
 
 @dataclass(frozen=True)
 class Artifact:
-    """A crate or Python package the release publishes."""
-
     ecosystem: str
     name: str
     version: str
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run release artifact license validation."""
     repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -93,7 +90,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def publishable_artifacts(repo_root: Path) -> list[Artifact]:
-    """The crates Cargo publishes and the Python package, each at its version."""
     inventory = registry.load(repo_root)
     name, version = inventory.python_package()
     return [Artifact("pypi", name, version)] + [
@@ -107,7 +103,6 @@ def validate_crate_archive(
     artifact: Artifact,
     license_bytes: dict[str, bytes],
 ) -> list[str]:
-    """Return validation errors for a Cargo .crate archive."""
     if not archive.exists():
         return [f"{archive}: missing crate archive"]
 
@@ -149,7 +144,6 @@ def validate_python_wheels(
     package_root: Path,
     license_bytes: dict[str, bytes],
 ) -> list[str]:
-    """Return validation errors for Python wheel license payloads."""
     wheels = sorted(wheel_dir.glob(f"{artifact.name}-{artifact.version}-*.whl"))
     if not wheels:
         return [f"{wheel_dir}: no wheels found for {artifact.name} {artifact.version}"]
@@ -175,7 +169,6 @@ def validate_python_wheels(
 
 
 def validate_wheel_archive(wheel: Path, expected_files: dict[str, bytes]) -> list[str]:
-    """Return validation errors for one wheel archive."""
     errors: list[str] = []
     try:
         with zipfile.ZipFile(wheel) as archive:
@@ -214,7 +207,7 @@ def validate_wheel_archive(wheel: Path, expected_files: dict[str, bytes]) -> lis
 
 
 def zip_member_is_regular_file(info: zipfile.ZipInfo) -> bool:
-    """Return true when a zip member is a regular file or has no POSIX mode."""
+    """A member without a POSIX mode counts."""
     mode = (info.external_attr >> 16) & 0o170000
     return mode == 0 or stat.S_IFMT(mode) == stat.S_IFREG
 

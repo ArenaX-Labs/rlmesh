@@ -1,42 +1,31 @@
-//! The runtime session spec, its limits, and the report a finished run returns.
-
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::editions::DriverDefaults;
 use rlmesh_spaces::{AutoresetMode, EnvContract, MetaValue, SpaceSpec};
 use serde::{Deserialize, Serialize};
 
-static EMPTY_SPACE_SPEC: LazyLock<SpaceSpec> = LazyLock::new(SpaceSpec::default);
-
-/// Contract metadata key under which an env lists the reserved reset-option keys it wants delivered (a list of strings).
-/// The runtime sends a reserved `ResetRequest.options` key only to an env that named it here.
-/// Mirrored in Python as `rlmesh.ENV_RESET_OPTIONS_KEY`.
+/// Metadata key under which an env lists the reserved reset options it wants (strings). A run sends
+/// it no other.
 pub const ENV_RESET_OPTIONS_KEY: &str = "rlmesh.env.v1.reset_options";
 
-/// Key under which an env declares, in its contract metadata, that it has no
-/// episode horizon of its own (`true`): it never truncates, so a run against it
-/// must cap every episode with `max_episode_steps`.
+/// Metadata key under which an env declares that it never truncates (`true`): a run against it must
+/// set `max_episode_steps`.
 pub const ENV_REQUIRES_EPISODE_CAP_KEY: &str = "rlmesh.env.v1.requires_episode_cap";
 
-/// Contract metadata key under which an env names the two `make` params that set its camera resolution, as `[height, width]`.
-/// A driver that knows the model's `Image(render=...)` binds them before the env is made; the
-/// runtime never reads it.
+/// Metadata key under which an env names the two `make` params of its camera resolution, `[height,
+/// width]`. A driver that knows the model's `Image(render=...)` binds them; the runtime never reads
+/// it.
 pub const ENV_RENDER_PARAMS_KEY: &str = "rlmesh.env.v1.render_params";
 
-/// Contract metadata key under which an env declares its step rate: how many times it steps per
-/// second of the world it simulates, a positive number. A run turns a time-valued clock setting
-/// (`replan_every="100ms"`) into ticks at this rate. A display rate such as Gymnasium's
-/// `render_fps` is not it. Mirrored in Python as `rlmesh.ENV_TICK_HZ_KEY`.
+/// Metadata key under which an env declares its step rate: steps per second of the world it
+/// simulates, a positive number. It is no display rate such as Gymnasium's `render_fps`.
 pub const ENV_TICK_HZ_KEY: &str = "rlmesh.env.v1.tick_hz";
 
-/// Contract metadata key under which an env declares its chunk: how many upcoming actions it
-/// wants handed over at once (a positive integer; absent is 1). A run hands an env that declares
-/// more than 1 each chunk of actions through its `plan` before stepping them one tick at a time,
-/// and replans on a multiple of it. Mirrored in Python as `rlmesh.ENV_CHUNK_KEY`.
+/// Metadata key under which an env declares its chunk: how many upcoming actions it wants handed
+/// over at once (a positive integer; absent is 1). A run hands them to its `plan` and replans on a
+/// multiple of it.
 pub const ENV_CHUNK_KEY: &str = "rlmesh.env.v1.chunk";
 
-/// Whether `contract` declared [`ENV_REQUIRES_EPISODE_CAP_KEY`] as `true`.
 pub fn requires_episode_cap(contract: &EnvContract) -> bool {
     contract
         .metadata
@@ -45,16 +34,11 @@ pub fn requires_episode_cap(contract: &EnvContract) -> bool {
         .is_some_and(|declared| matches!(declared.lowered(), MetaValue::Bool(true)))
 }
 
-/// The reserved reset option carrying the ordinal of the episode a reset
-/// starts. Declared by an env under [`ENV_RESET_OPTIONS_KEY`]; read in Python
-/// as `rlmesh.trial_index(options)`. The key a session sends comes from
-/// [`DriverDefaults::trial_index_option_key`].
+/// The key a session sends comes from [`DriverDefaults::trial_index_option_key`].
 pub const TRIAL_INDEX_OPTION: &str = "trial_index";
 
-/// Whether `contract` named `key` in its metadata under
-/// [`ENV_RESET_OPTIONS_KEY`], as either a list of strings or a bare string.
-/// Gates every reserved `ResetRequest.options` key, so an env that forwards
-/// `options` blindly into a third-party `reset` never receives one.
+/// Gates every reserved key, so an env that forwards `options` blindly into a third-party `reset`
+/// never receives one.
 pub fn declares_reset_option(contract: &EnvContract, key: &str) -> bool {
     let Some(declared) = contract
         .metadata
@@ -72,9 +56,8 @@ pub fn declares_reset_option(contract: &EnvContract, key: &str) -> bool {
     }
 }
 
-/// The `ResetRequest.options` map delivering `trials` under `option_key`, the trial-index key the session's edition governs.
-/// `None` when there are no trials or the env never declared the key. A single lane sends the bare
-/// integer; a multi-lane reset sends the list, in the same lane order as `seeds` and `episode_ids`.
+/// A single lane sends the bare integer; a multi-lane reset sends the list, in the lane order of
+/// `seeds` and `episode_ids`.
 pub fn reset_options_for(
     contract: &EnvContract,
     option_key: &str,
@@ -90,63 +73,39 @@ pub fn reset_options_for(
     Some([(option_key.to_string(), value)].into())
 }
 
-/// Everything one route needs to run: its identity, the negotiated env
-/// contract, and the per-op limits. [`validate`](Self::validate) gates a spec
-/// before the driver runs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeSessionSpec {
-    /// Correlation label for telemetry and logs; routing uses `env_id`.
+    /// A label for telemetry and logs; routing uses `env_id`.
     pub session_id: String,
-    /// The connected env container, UUIDv7 (minted by the runtime on attach). The route's routing
-    /// key.
     pub env_id: String,
     pub env_component_id: String,
     pub model_component_id: String,
-    /// What this session assumes for the env when the run does not say otherwise: what the env
-    /// published, else [`DriverDefaults::unpublished`].
     pub driver_defaults: DriverDefaults,
     pub env_contract: EnvContract,
     pub num_envs: usize,
     pub base_seed: Option<i64>,
-    /// What a `base_seed` derivation keys on besides the base and the episode's slot (see [`episode_seed`](super::episode_seed)): the environment, never the model.
-    /// Two models over one environment so draw the same episodes; an environment id is a suitable
-    /// key.
+    /// The environment, never the model, so two models over one environment draw the same episodes.
     pub seed_key: String,
-    /// Explicit per-episode reset seeds, consumed in episode-start order (a vector reset claims one per lane). Overrides `base_seed` derivation.
-    /// Episodes beyond the list reset unseeded. Requires driver-owned resets (autoreset
-    /// `DISABLED`).
+    /// In episode-start order, a vector reset claiming one per lane. Overrides `base_seed`;
+    /// episodes beyond the list reset unseeded. Requires driver-owned resets.
     pub episode_seeds: Vec<i64>,
     pub max_episodes: Option<u64>,
-    /// First trial ordinal this route's episodes walk; `None` and `Some(0)` both start at 0.
-    ///
-    /// Under driver-owned resets the driver mints one ordinal per episode start (`base`,
-    /// `base + 1`, ...), reports it on episode events and summaries, and delivers it under the
-    /// trial-index reset option to an env that declared it ([`ENV_RESET_OPTIONS_KEY`]). A sharded run
-    /// gives each shard its own base. Under `NEXT_STEP` autoreset no ordinal is minted, and
-    /// [`validate`](Self::validate) rejects a non-zero base.
+    /// `None` and `Some(0)` both start at 0. A sharded run gives each shard its own base.
     pub trial_index_base: Option<u64>,
-    /// Truncate any episode after this many steps (runtime-enforced; the lane
-    /// is reset and the episode reported `truncated`). Requires driver-owned
-    /// resets (autoreset `DISABLED`).
+    /// Requires driver-owned resets.
     pub max_episode_steps: Option<i64>,
-    /// Truncate any episode after this wall-clock duration (seconds), same
-    /// semantics and autoreset requirement as `max_episode_steps`.
+    /// Requires driver-owned resets.
     pub max_episode_seconds: Option<f64>,
     pub close_env_on_end: bool,
-    /// Close the model (`ModelHandler::on_close`) when the run ends, within
-    /// the close timeout: for a model this run alone owns (a served model
-    /// joined for it then leaves its host rather than being counted lost).
+    /// For a model this run alone owns.
     pub close_model_on_end: bool,
     pub limits: RuntimeLimits,
-    /// The env advertised the `subset_step` handshake capability: every lane can be reset and stepped on its own.
     /// The driver then runs one episode loop per lane, and seeds and trial indices come from a
-    /// route-global slot counter so the scored set is fixed by the budget alone.
+    /// route-global slot counter, so the scored set is fixed by the budget alone.
     pub subset_step: bool,
 }
 
 impl RuntimeSessionSpec {
-    /// The first trial ordinal this route walks: `trial_index_base`, or 0 when
-    /// the session left it unset.
     pub fn trial_index_base(&self) -> u64 {
         self.trial_index_base.unwrap_or(0)
     }
@@ -197,28 +156,13 @@ impl RuntimeSessionSpec {
             .driver_resets(self.env_contract.autoreset_mode);
         if !driver_owns_resets {
             if !self.episode_seeds.is_empty() {
-                return Err(
-                    "episode_seeds requires an env with autoreset disabled: under NEXT_STEP \
-                     autoreset the env seeds its own episode rolls, so explicit per-episode \
-                     seeds cannot apply"
-                        .to_string(),
-                );
+                return Err(self.resets_itself("seeds"));
             }
             if self.trial_index_base() != 0 {
-                return Err(
-                    "trial_index_base requires an env with autoreset disabled: under \
-                     NEXT_STEP autoreset the env restarts its own lanes, so the runtime \
-                     has no reset on which to deliver a trial ordinal"
-                        .to_string(),
-                );
+                return Err(self.resets_itself("trial_index_base"));
             }
             if self.max_episode_steps.is_some() || self.max_episode_seconds.is_some() {
-                return Err(
-                    "max_episode_steps / max_episode_seconds require an env with autoreset \
-                     disabled: under NEXT_STEP autoreset the env owns lane resets, so the \
-                     runtime cannot truncate an episode"
-                        .to_string(),
-                );
+                return Err(self.resets_itself("max_episode_steps / max_episode_seconds"));
             }
         }
         if self.env_contract.autoreset_mode == AutoresetMode::SameStep {
@@ -234,121 +178,91 @@ impl RuntimeSessionSpec {
             return Err(format!(
                 "the env steps its {} lanes in one call and publishes `driver_resets: true`, so one \
                  lane's end would reset every lane: publish `driver_resets: false` for an env that \
-                 resets its own lanes under NEXT_STEP autoreset, or serve lanes",
-                self.num_envs
+                 resets its own lanes under NEXT_STEP autoreset, or {}",
+                self.num_envs,
+                self.serve_copies()
             ));
         }
         if whole_vector && !next_step {
-            return Err(
-                "vectorized runtime sessions (num_envs > 1) require NEXT_STEP autoreset unless \
-                 the env steps lanes individually (the `subset_step` capability); DISABLED \
-                 autoreset needs per-lane reset, which a stock gymnasium vector env cannot do. \
-                 Use NEXT_STEP autoreset, serve lanes, or run with num_envs == 1."
-                    .to_string(),
-            );
+            return Err(format!(
+                "vectorized runtime sessions (num_envs > 1) require NEXT_STEP autoreset, since a \
+                 vector env cannot reset one copy alone. For seeds or a cap on each episode, {}",
+                self.serve_copies()
+            ));
         }
         Ok(())
     }
 
-    pub fn env_context(&self) -> crate::run::runtime::hooks::RuntimeEnvContext {
-        crate::run::runtime::hooks::RuntimeEnvContext {
-            env_id: self.env_id.clone(),
-            env_component_id: self.env_component_id.clone(),
-            model_component_id: self.model_component_id.clone(),
-            lane: None,
-        }
+    fn resets_itself(&self, setting: &str) -> String {
+        let instead = if self.num_envs > 1 {
+            self.serve_copies()
+        } else {
+            "disable its autoreset".to_string()
+        };
+        let cheaper = match setting {
+            "seeds" => "give episodes instead of seeds, or ",
+            _ => "",
+        };
+        format!(
+            "{setting} cannot apply to an env that resets itself (NEXT_STEP autoreset): \
+             {cheaper}{instead}"
+        )
     }
 
-    /// Returns the observation space, or `None` if the spec has not been
-    /// populated/validated (`env_contract.observation_space` is unset). Never panics.
+    fn serve_copies(&self) -> String {
+        let copies = self.num_envs;
+        format!(
+            "serve {copies} separate copies of the env and run on their address: \
+             server = EnvServer([make_env() for _ in range({copies})], \":0\"); server.start(); \
+             model.run(server.address, ...)"
+        )
+    }
+
     pub fn observation_space(&self) -> Option<&SpaceSpec> {
         self.env_contract.observation_space.as_ref()
     }
 
-    /// Returns the action space, or `None` if the spec has not been
-    /// populated/validated (`env_contract.action_space` is unset).
     pub fn action_space(&self) -> Option<&SpaceSpec> {
         self.env_contract.action_space.as_ref()
     }
-
-    pub(crate) fn observation_space_validated(&self) -> &SpaceSpec {
-        debug_assert!(
-            self.observation_space().is_some(),
-            "observation_space accessed before validate()"
-        );
-        self.observation_space()
-            .unwrap_or_else(|| &EMPTY_SPACE_SPEC)
-    }
-
-    pub(crate) fn action_space_validated(&self) -> &SpaceSpec {
-        debug_assert!(
-            self.action_space().is_some(),
-            "action_space accessed before validate()"
-        );
-        self.action_space().unwrap_or_else(|| &EMPTY_SPACE_SPEC)
-    }
 }
 
-/// One completed episode's summary, recorded in completion order across all lanes.
-/// The pull counterpart of the `episode_completed` hook event, for a caller without hooks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EpisodeSummary {
-    /// 1-based slot ordinal within the session, in completion order.
+    /// 1-based, in completion order.
     pub episode_index: i64,
-    /// The vector lane the episode ran on (0 for a single env).
     pub env_index: i32,
-    /// The explicit seed this episode was reset with (`episode_seeds` /
-    /// `base_seed` derivation), `None` for an unseeded or autoreset-rolled one.
+    /// `None` for an unseeded or autoreset-rolled one.
     pub seed: Option<i64>,
-    /// The trial ordinal this episode walked (`trial_index_base` + its episode-start position).
-    /// Minted for every driver-owned reset whether or not the env declared the option; `None`
-    /// only under `NEXT_STEP` autoreset.
+    /// `None` only under `NEXT_STEP` autoreset.
     pub trial_index: Option<u64>,
     pub step_count: i64,
     pub cumulative_reward: f64,
     pub terminated: bool,
     pub truncated: bool,
     pub duration_ms: i64,
-    /// Env-reported task outcome from the final step's info (Gymnasium's
-    /// `is_success` / `success`, or `task_success`); `None` when the env emits
-    /// no such signal.
     pub success: Option<bool>,
-    /// Per-step means over the episode of the predict and env-step wall time,
-    /// in milliseconds (the same accounting as the `step_completed` hook
-    /// event); `None` for an episode that completed before its first step.
+    /// Per-step means; `None` for an episode that completed before its first step.
     pub predict_ms: Option<f64>,
     pub step_ms: Option<f64>,
 }
 
-/// What a finished or aborted session returns: totals plus the durable
-/// telemetry aggregate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeReport {
     pub session_id: String,
     pub env_id: String,
     pub total_steps: i64,
     pub total_episodes: i64,
-    /// Every completed episode, in completion order.
+    /// In completion order.
     pub episodes: Vec<EpisodeSummary>,
-    /// Session-total telemetry aggregate (per-op latency/percentiles/bytes) —
-    /// the durable pull counterpart to the live `RuntimeHooks::on_telemetry` push.
     pub telemetry: crate::run::runtime::telemetry::Snapshot,
-    /// What the model's adapter resolve tolerated or applied for this route
-    /// (a zero-filled camera, an allowed projection), as its driver learned
-    /// them; empty when the model reported none.
     pub advisories: Vec<rlmesh_adapters::v1::Advisory>,
-    /// The clock the run followed, resolved against its env and model, with the transport the
-    /// run took: set for a driver given its clock by
-    /// [`RuntimeDriver::with_clock`](super::RuntimeDriver::with_clock), `None` for one handed
-    /// only a schedule.
+    /// `None` for a driver handed only a schedule.
     pub clock: Option<crate::clock::ClockSummary>,
-    /// How the env took the route's ticks, as [`ClockSummary::transport`](crate::clock::ClockSummary::transport)
-    /// reports it; `None` when the route never reached its first reset.
+    /// `None` when the route never reached its first reset.
     pub transport: Option<crate::clock::EnvTransport>,
 }
 
-/// Per-op timeouts and the telemetry window for one session. Serialized with
-/// explicit millisecond field names (`*Ms`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeLimits {

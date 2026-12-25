@@ -64,7 +64,6 @@ fn frame(byte: u8) -> Answer {
     })
 }
 
-/// A server and the transport around it: queries numbered, replies routed back by query.
 struct Rig {
     server: ChannelServer,
     rng: TestRng,
@@ -72,7 +71,6 @@ struct Rig {
     now: u64,
 }
 
-/// What one query got back.
 #[derive(Debug, Default)]
 struct Answered {
     messages: Vec<Vec<u8>>,
@@ -105,7 +103,6 @@ impl Rig {
         self.dial_with(seed, seed, config)
     }
 
-    /// Dials with static key `seed` and the initiator's randomness from `draw`.
     fn dial_with(
         &mut self,
         draw: u8,
@@ -123,7 +120,6 @@ impl Rig {
         (handshake.finish(&answer.reply, self.now), msg1)
     }
 
-    /// A client with static key `seed` joined and welcomed.
     fn join(&mut self, seed: u8, name: &str) -> ChannelClient {
         self.join_as(seed, self.client_config(name))
     }
@@ -152,10 +148,16 @@ impl Rig {
         QueryId(self.next_query)
     }
 
-    /// Delivers `msg` as a new query: the server's events, and what that query got.
+    fn receive(&mut self, query: QueryId, inbound: Inbound) -> Vec<ServerEvent> {
+        let mut events = Vec::new();
+        self.server.receive(query, inbound, self.now, &mut events);
+        events
+    }
+
     fn send(&mut self, msg: &[u8]) -> (Vec<ServerEvent>, Answered) {
         let query = self.query();
-        let events = self.server.receive(query, msg.to_vec(), self.now);
+        let inbound = self.server.inbound(Box::new(msg.to_vec())).open();
+        let events = self.receive(query, inbound);
         let got = answered(&events, query);
         (events, got)
     }

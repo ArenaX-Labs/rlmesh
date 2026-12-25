@@ -1,15 +1,6 @@
-"""BYO env container entrypoint: serve a Gymnasium env on an RLMesh session.
+"""Serves your Gymnasium env in a container, at ``RLMESH_ADDRESS`` as ``RLMESH_NAME``.
 
-You write a Dockerfile (see the sibling ``Dockerfile``) and this entrypoint, and
-RLMesh runs the image. The container hosts a session on ``RLMESH_ADDRESS``
-(default ``0.0.0.0:7447``) and serves the env in it as ``RLMESH_NAME``
-(default ``env``); a client dials the address its launcher made with
-``rlmesh.RemoteEnv(address)``, and the RLMesh Managed platform runs the same
-image.
-
-The lazy path: set the Dockerfile ENTRYPOINT to
-``python -m rlmesh.serve --env my_pkg:MyEnv`` -- it runs the MyEnv factory below
-(``prepare`` then ``make``, tagging with ``tags``) with no hand-written loop.
+The ENTRYPOINT ``python -m rlmesh.serve --env my_pkg:MyEnv`` does the same without ``main``.
 """
 
 from __future__ import annotations
@@ -22,11 +13,11 @@ from rlmesh import EnvFactory
 
 class MyEnv(EnvFactory):
     def prepare(self) -> None:
-        # Optional one-time setup before make() (download assets, start a sim, ...).
+        # Optional: runs once before make(), to download assets or start a sim.
         pass
 
     def make(self, **kwargs: object) -> gym.Env:
-        # Replace with your environment construction (wrappers, render backend, ...).
+        # Your env goes here.
         return gym.make("CartPole-v1")
 
 

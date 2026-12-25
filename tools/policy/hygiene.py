@@ -1,8 +1,7 @@
-"""check:policy's rules over test code and no-IO code, counted by reading files.
+"""check:policy's rules over test code and no-IO code.
 
-Every rule is a function of a file's path and text, so its tests feed it
-strings. Nothing here builds, runs or imports the code it reads, and every
-rule is a heuristic over masked Rust source or the Python syntax tree.
+Nothing here builds or runs the code it reads: every rule is a heuristic over masked Rust source or
+the Python syntax tree.
 """
 
 from __future__ import annotations
@@ -93,8 +92,6 @@ NO_IO_FIX = "take the time as `now_ns`, return an `Output` for the IO half to pe
 
 @dataclass(frozen=True, order=True)
 class Hit:
-    """One violation, or one counted line, at a file and line."""
-
     path: str
     line: int
     what: str
@@ -105,7 +102,7 @@ class Hit:
 
 @lru_cache(maxsize=2)
 def rust_mask(text: str) -> str:
-    """text with comments and string and char literals blanked, offsets and lines kept."""
+    """Blanks comments and string and char literals; offsets and lines stay."""
     return RUST_LITERAL.sub(_blank_literal, text)
 
 
@@ -119,10 +116,7 @@ def line_of(text: str, offset: int) -> int:
 
 
 def closing(masked: str, at: int) -> int | None:
-    """Offset of the bracket that closes the first `{`, `(` or `[` at or after at.
-
-    None when a `;` comes first (`mod tests;`) or nothing closes it.
-    """
+    """None when a `;` comes first (`mod tests;`) or nothing closes it."""
     match = OPENING.search(masked, at)
     if match is None or match.group(0) == ";":
         return None
@@ -137,7 +131,7 @@ def closing(masked: str, at: int) -> int | None:
 
 @dataclass(frozen=True)
 class TestModule:
-    """A `mod` gated on `cfg(test)`, its offsets and its inline length (None for `mod x;`)."""
+    """`inline_lines` is None for `mod x;`."""
 
     name: str
     line: int
@@ -178,7 +172,6 @@ def cfg_test_modules(masked: str) -> list[TestModule]:
 
 
 def rust_test_file(in_crate: PurePosixPath) -> bool:
-    """A Rust file, by its path inside its crate, that only test builds compile."""
     parts = in_crate.parts
     if parts[:1] == ("tests",):
         return True
@@ -194,11 +187,7 @@ def rust_test_file(in_crate: PurePosixPath) -> bool:
 
 
 def rust_layout(path: str, in_crate: PurePosixPath, text: str) -> list[Hit]:
-    """A `src` file's unit tests are one `cfg(test)` module named `tests`.
-
-    Inline it is under INLINE_TESTS_MAX lines, else a sibling `tests.rs` or
-    `tests/`; no `*_tests.rs` files. `testing` helper modules are allowed.
-    """
+    """Inline under INLINE_TESTS_MAX lines, else a sibling `tests.rs` or `tests/`."""
     if in_crate.parts[:1] != ("src",):
         return []
     if in_crate.name.endswith("_tests.rs"):
@@ -241,7 +230,6 @@ def rust_layout(path: str, in_crate: PurePosixPath, text: str) -> list[Hit]:
 
 
 def rust_ignore_reasons(path: str, text: str) -> list[Hit]:
-    """Each `#[ignore]` without a reason string."""
     if not IGNORE_TEXT.search(text):
         return []
     masked = rust_mask(text)
@@ -267,7 +255,7 @@ def rust_ignore_reasons(path: str, text: str) -> list[Hit]:
 
 
 def rust_test_spans(in_crate: PurePosixPath, masked: str) -> list[tuple[int, int]]:
-    """The offsets of a file's test code: all of it, or its `cfg(test)` modules."""
+    """All of it, or its `cfg(test)` modules."""
     if rust_test_file(in_crate):
         return [(0, len(masked))]
     return [(module.start, module.end) for module in cfg_test_modules(masked)]
@@ -293,11 +281,7 @@ def _ignored_fn_spans(masked: str) -> list[tuple[int, int]]:
 
 
 def rust_sleeps(path: str, in_crate: PurePosixPath, text: str) -> list[Hit]:
-    """Each `thread::sleep` or `time::sleep` call in a Rust file's test code.
-
-    A bare `sleep(` counts too in a file that imports `sleep` from `std::thread`
-    or `tokio::time`.
-    """
+    """A bare `sleep(` counts where the file imports it."""
     if "sleep" not in text or not _has_tests(in_crate, text):
         return []
     masked = rust_mask(text)
@@ -320,13 +304,7 @@ def rust_sleeps(path: str, in_crate: PurePosixPath, text: str) -> list[Hit]:
 
 
 def rust_elapsed_assertions(path: str, in_crate: PurePosixPath, text: str) -> list[Hit]:
-    """Each assertion on elapsed real time in test code, outside `#[ignore]`d tests.
-
-    An `assert!`, `assert_eq!` or `assert_ne!` counts when its arguments call
-    `.elapsed()`, `Instant::now()` or `.duration_since(`, or name a variable
-    bound by `let x = ….elapsed()`. It misses a duration passed through a helper
-    or a field, and counts a virtual clock's `elapsed()` too.
-    """
+    """Misses a duration passed through a helper or a field, and counts a virtual clock's too."""
     if not _has_tests(in_crate, text) or not RUST_TIMING_TEXT.search(text):
         return []
     masked = rust_mask(text)
@@ -355,13 +333,7 @@ def rust_elapsed_assertions(path: str, in_crate: PurePosixPath, text: str) -> li
 
 
 def rust_port_helpers(path: str, in_crate: PurePosixPath, text: str) -> list[Hit]:
-    """Each test function that binds port 0, returns the port and drops the socket.
-
-    It counts a function with a return type whose body binds `…:0` or `(…, 0)`
-    and reads `local_addr()`, where the bound socket is never used again: not
-    bound to a name, or a name used only for `.local_addr()`. A socket moved into
-    a thread, a server or the return value is kept and not counted.
-    """
+    """A socket moved into a thread, a server or the return value is kept, and not counted."""
     if "local_addr" not in text or "bind" not in text or not _has_tests(in_crate, text):
         return []
     masked = rust_mask(text)
@@ -404,18 +376,11 @@ def rust_port_helpers(path: str, in_crate: PurePosixPath, text: str) -> list[Hit
 
 
 def no_io_covers(entry: str, path: str) -> bool:
-    """A `[policy].no_io` entry covers path: the Rust file itself, or one under the directory."""
     entry = entry.rstrip("/")
     return path.endswith(".rs") and (path == entry or path.startswith(entry + "/"))
 
 
 def rust_io(path: str, text: str) -> list[Hit]:
-    """Each clock, thread, async or IO crate or module a Rust file uses.
-
-    It reads code, not comments or strings: `tokio`, `zenoh` and the other IO
-    crates, `std::thread`, `std::net`, `std::fs`, `std::process` and
-    `std::env`, `Instant`, `SystemTime` and `UNIX_EPOCH`, `async` and `.await`.
-    """
     masked = rust_mask(text)
     hits = set()
     for match in RUST_IO.finditer(masked):
@@ -433,7 +398,6 @@ def rust_io(path: str, text: str) -> list[Hit]:
 
 
 def python_test_file(path: PurePosixPath) -> bool:
-    """A Python file of test code: under a `tests` directory, or a pytest file by name."""
     return path.suffix == ".py" and (
         "tests" in path.parts[:-1]
         or path.name == "conftest.py"
@@ -450,7 +414,7 @@ def _python_nodes(text: str) -> tuple[ast.AST, ...]:
 
 
 def _walk(root: ast.AST) -> list[ast.AST]:
-    """root and every node under it, like `ast.walk` but a few times faster."""
+    """`ast.walk`, but a few times faster."""
     stack, nodes = [root], []
     while stack:
         node = stack.pop()
@@ -475,7 +439,6 @@ def _dotted(node: ast.AST) -> str:
 
 
 def python_sleeps(path: str, text: str) -> list[Hit]:
-    """Each `time.sleep` or `asyncio.sleep` call, or `sleep` imported from either."""
     if "sleep" not in text:
         return []
     nodes = _python_nodes(text)
@@ -511,11 +474,7 @@ def _has_reason(
 
 
 def python_skip_reasons(path: str, text: str) -> list[Hit]:
-    """Each `pytest.skip`, `pytest.mark.skip` or `skipif` without a reason.
-
-    `pytest.importorskip` is left out: pytest writes its reason, the module it
-    could not import.
-    """
+    """`pytest.importorskip` is left out: pytest writes its reason."""
     if not PY_SKIP_TEXT.search(text):
         return []
     nodes = _python_nodes(text)
@@ -557,13 +516,7 @@ def _calls_clock(node: ast.AST) -> bool:
 
 
 def python_elapsed_assertions(path: str, text: str) -> list[Hit]:
-    """Each `assert` on elapsed real time.
-
-    An assertion counts when it calls `time.monotonic`, `time.perf_counter`,
-    `time.time` or an `elapsed()` method, names a value containing `elapsed`, or
-    names a variable assigned `clock() - start`. It misses a duration measured
-    in a helper, or rounded, and kept under another name.
-    """
+    """Misses a duration measured in a helper, or rounded, and kept under another name."""
     if not PY_TIMING_TEXT.search(text):
         return []
     nodes = _python_nodes(text)
@@ -599,12 +552,6 @@ def python_elapsed_assertions(path: str, text: str) -> list[Hit]:
 
 
 def python_port_helpers(path: str, text: str) -> list[Hit]:
-    """Each function that binds port 0, returns the port and drops the socket.
-
-    It counts a function that calls `sock.bind((…, 0))`, uses `sock` for nothing
-    but `bind`, `getsockname`, `setsockopt` and `close`, and returns or yields a
-    value read from `getsockname()`.
-    """
     if "getsockname" not in text:
         return []
     hits = []
@@ -686,8 +633,6 @@ FILTER_TERM = re.compile(
 
 @dataclass(frozen=True)
 class RustTest:
-    """A test function: its target, its nextest name, its line, and whether a feature gates it."""
-
     kind: str
     binary: str
     name: str
@@ -702,10 +647,8 @@ class RustTest:
 
 
 def rust_target(package: str, in_crate: PurePosixPath) -> tuple[str, str, str] | None:
-    """(kind, binary, module path) of a crate's file: kind `lib`, `bin` or `test`.
-
-    None for a file under a `tests/` subdirectory other than its `main.rs`, which
-    any test binary may include.
+    """(kind, binary, module path); None under a `tests/` subdirectory, which any test binary may
+    include, but for its `main.rs`.
     """
     parts = list(in_crate.with_suffix("").parts)
     if parts[0] == "tests":
@@ -736,7 +679,6 @@ def _without_not(predicate: str) -> str:
 
 
 def _cfgs(masked: str, text: str, start: int, end: int) -> list[str]:
-    """The predicates of every `cfg(…)`, `cfg!(…)` and `cfg_attr(…)` between start and end."""
     predicates = []
     for match in CFG_CALL.finditer(masked, start, end):
         close = closing(masked, match.end() - 1)
@@ -749,7 +691,7 @@ def _names(feature: str) -> re.Pattern[str]:
 
 
 def _gates(predicates: Iterable[str], feature: re.Pattern[str]) -> bool:
-    """Some predicate needs the feature on: it names it outside a `not(…)`."""
+    """It names the feature outside a `not(…)`."""
     return any(feature.search(_without_not(p)) for p in predicates)
 
 
@@ -769,7 +711,7 @@ def _module_path(*parts: str) -> str:
 def rust_gated_modules(
     package: str, in_crate: PurePosixPath, text: str, feature: str
 ) -> set[tuple[str, str, str]]:
-    """(kind, binary, module path) of each module a file declares under a cfg on feature."""
+    """(kind, binary, module path) of each."""
     target = rust_target(package, in_crate)
     if target is None or feature not in text:
         return set()
@@ -791,8 +733,7 @@ def rust_gated_modules(
 def rust_tests(
     package: str, in_crate: PurePosixPath, text: str, feature: str
 ) -> list[RustTest]:
-    """Each test function in a crate's file, gated when its file, an enclosing module or
-    the function needs the feature on, or its body reads the feature in a cfg."""
+    """Gated by the file, an enclosing module, the function, or a cfg its body reads."""
     target = rust_target(package, in_crate)
     if target is None or "test" not in text:
         return []
@@ -840,11 +781,9 @@ def rust_tests(
 
 
 def nextest_filter(expression: str) -> Callable[[str, RustTest], bool]:
-    """A predicate over (package, test) for a nextest filter of `|`-joined terms.
+    """Reads `|`-joined `test`, `binary`, `binary_id` and `package` terms, and raises on others.
 
-    Each term is `test(…)`, `binary(…)`, `binary_id(…)` or `package(…)` with a
-    `/regex/`, `=exact` or `~contains` argument, or a bare one (contains for
-    `test`, else exact). Anything else raises ValueError.
+    As in nextest, a bare argument means contains for `test` and exact for the rest.
     """
     terms = []
     for raw in expression.split("|"):
@@ -904,8 +843,6 @@ def scan(
     files: Iterable[tuple[str, str]],
     no_io: Iterable[str] = (),
 ) -> dict[str, list[Hit]]:
-    """Every rule's hits over (path, text) pairs, given the workspace crates' directories
-    and the `[policy].no_io` paths."""
     dirs = sorted((d.rstrip("/") + "/" for d in crate_dirs), key=len, reverse=True)
     no_io = list(no_io)
     hits: dict[str, list[Hit]] = {rule: [] for rule in (*HARD, *RATCHETS)}

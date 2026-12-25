@@ -1,4 +1,4 @@
-"""Type-checker literals for space construction (editor IntelliSense only)."""
+"""Literals for editors and type checkers."""
 
 from __future__ import annotations
 

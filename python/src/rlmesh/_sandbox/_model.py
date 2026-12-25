@@ -1,13 +1,6 @@
-"""``SandboxModel``: a prebuilt model container running in its own container.
-
-The model-side sibling of ``SandboxEnv``. The source is a prebuilt
-``image://<tag>`` container; construction starts nothing. ``serve()`` (or use as
-a context manager) starts a long-lived container serving the policy;
-``run(env)`` and ``bind(env)`` drive it.
-"""
-
 from __future__ import annotations
 
+import os
 import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -15,6 +8,7 @@ from .._upgrade import removed
 from . import _docker
 from ._sources import looks_like_gym_id
 from .session import (
+    OF_ANOTHER_PROCESS,
     SANDBOX_REMOTE_CONNECT_TIMEOUT_SECONDS,
     SandboxRuntime,
     container_stopped,
@@ -40,12 +34,6 @@ _IMAGE_SCHEMES = ("image://", "docker://")
 
 
 def _resolve_model_source(source: object) -> str:
-    """Resolve a model source to a prebuilt image tag.
-
-    An explicit ``image://``/``docker://`` scheme is stripped; a bare string is
-    the image tag (an untagged repo ref like ``policy/run-test`` is valid), but a
-    gym env id (``CartPole-v1``, ``pkg:Env-v0``) is rejected.
-    """
     if not isinstance(source, str):
         raise TypeError(
             "SandboxModel requires a prebuilt image source string (e.g. "
@@ -65,7 +53,6 @@ def _resolve_model_source(source: object) -> str:
             "SandboxModel source must be an image tag (e.g. 'smolvla:latest') or "
             f"image://<tag> / docker://<tag>; got {source!r}"
         )
-    # A bare gym env id is never a model image; an explicit scheme is trusted.
     if not had_scheme and looks_like_gym_id(tag):
         raise ValueError(
             f"SandboxModel source {source!r} looks like a gym env id, not a model "
@@ -75,28 +62,17 @@ def _resolve_model_source(source: object) -> str:
 
 
 class SandboxModel:
-    """A model served from an isolated container.
+    """A model served from a Docker container of its own.
 
-    The source is a prebuilt rlmesh-serving image you built yourself (BYO), given
-    as a bare ``smolvla:latest`` or an explicit ``image://``/``docker://`` tag: the
-    image is run directly and its baked ``CMD`` drives it. ``**params`` are the
-    model's construction params -- forwarded into the container as the
-    ``load(**binding)`` binding (``RLMESH_MAKE_KWARGS``), validated against the
-    model's declared ``params`` before weights load.
+    The source is an image that serves a model with rlmesh 0.2 (``smolvla:latest``,
+    ``docker://...``), and ``**params`` are the arguments of the model's ``load``. ``runtime`` sets
+    ``docker run`` flags, such as ``gpus`` or ``volumes`` for a checkpoint.
 
-    A :class:`~rlmesh._sandbox.session.SandboxRuntime` (``runtime=``) sets ``docker
-    run`` flags -- ``gpus`` for CUDA compute, or ``devices=["nvidia.com/gpu=all"]``
-    (a CDI ref, full graphics+compute) and ``volumes=[...]`` for large local
-    checkpoints/assets. A model is always a prebuilt image, so there is no build
-    config (no ``SandboxBuild``). The image must be built with rlmesh 0.2; one
-    built with 0.1 is refused, naming it.
-
-    :meth:`run` and :meth:`bind` drive the served model as
-    ``rlmesh.Model(address)`` does, serving a local env in the session the
-    container hosts, which it reaches. :meth:`run` also takes a
-    :class:`~rlmesh.SandboxEnv`, whose session the container joins over their
-    shared Docker network.
+    :meth:`run` and :meth:`bind` drive it as ``rlmesh.Model(address)`` would, and start the container
+    first. :meth:`run` also takes a :class:`~rlmesh.SandboxEnv`.
     """
+
+    _process: int | None = None
 
     def __init__(
         self,
@@ -121,17 +97,15 @@ class SandboxModel:
         self._model: ModelBase[Any, Any] | None = None
         self._closed = False
         self._serving = threading.Lock()
+        self._process = os.getpid()
 
     def serve(self) -> SandboxModel:
-        """Start a long-lived container serving the policy, once it answers.
+        """Start the container and return once the model answers; a running one is kept.
 
-        The model's construction params ride in as ``RLMESH_MAKE_KWARGS``. A
-        container that does not answer is stopped before the error is raised.
-
-        Idempotent: a second call returns the already-running handle, and one
-        made while the first is starting waits for it. The model is reachable at
-        :attr:`address` until :meth:`shutdown`.
+        One that does not answer is stopped before the error is raised.
         """
+        if self._process not in (None, os.getpid()):
+            raise RuntimeError(OF_ANOTHER_PROCESS.format("SandboxModel"))
         with self._serving:
             return self._serve()
 
@@ -166,11 +140,7 @@ class SandboxModel:
         return self
 
     def run(self, env: LocalEnvTarget, **options: Any) -> RunResult:
-        """Run the served model against ``env``, as :meth:`rlmesh.Model.run` does.
-
-        Serves the container first; a local env is served in its session, and
-        a :class:`~rlmesh.SandboxEnv`'s session is joined from the container.
-        """
+        """Run the served model against ``env``, as :meth:`rlmesh.Model.run` does."""
         model = self._served()
         try:
             return model.run(env, **options)
@@ -181,11 +151,7 @@ class SandboxModel:
     def run_routes(
         self, envs: Sequence[LocalEnvTarget], **options: Any
     ) -> list[RunResult | Exception]:
-        """Drive the containerized model against every env in ``envs`` at once.
-
-        Experimental. Serves the container first; see
-        :meth:`Model.run_routes <rlmesh.Model.run_routes>`.
-        """
+        """Drive the served model as :meth:`Model.run_routes <rlmesh.Model.run_routes>` does (Experimental)."""
         model = self._served()
         try:
             results = model.run_routes(envs, **options)
@@ -198,12 +164,7 @@ class SandboxModel:
         return results
 
     def _explain(self, exc: Exception) -> None:
-        """Add the container's last log lines to a failure the model caused.
-
-        A model failure (its predict raised: a ``ModelException``) or any
-        failure once the container stopped carries what the container
-        logged, a traceback included, which is gone once it is removed.
-        """
+        """Add the container's last log lines to a failure of the model: they are gone once it is removed."""
         from .._rlmesh import ModelException
 
         container_id = self._container_id
@@ -213,14 +174,10 @@ class SandboxModel:
             with_container_logs(exc, container_id, "model")
 
     def bind(self, env: LocalEnvTarget, **options: Any) -> Binding[Any, Any]:
-        """Bind the served model to ``env``, as :meth:`rlmesh.Model.bind` does.
-
-        Serves the container first; a local env is served in its session.
-        """
+        """Bind the served model to ``env``, as :meth:`rlmesh.Model.bind` does."""
         return self._served().bind(env, **options)
 
     def _served(self) -> ModelBase[Any, Any]:
-        """The served model, reached at :attr:`address`."""
         self.serve()
         if self._model is None:
             from .._native import Model
@@ -229,7 +186,7 @@ class SandboxModel:
         return self._model
 
     def session(self, *args: object, **kwargs: object) -> NoReturn:
-        """Removed in 0.2: a model is bound to an env with ``bind(target)``."""
+        """Removed in 0.2: use ``bind(target)``."""
         _ = args, kwargs
         removed(
             "SandboxModel.session(env)",
@@ -254,7 +211,9 @@ class SandboxModel:
         return self._container_id
 
     def shutdown(self) -> None:
-        """Stop the served container, if any. Idempotent; safe to call repeatedly."""
+        """Stop the container, if one runs. A forked child leaves its parent's alone."""
+        if self._process not in (None, os.getpid()):
+            return
         if self._model is not None:
             self._model.close()
             self._model = None

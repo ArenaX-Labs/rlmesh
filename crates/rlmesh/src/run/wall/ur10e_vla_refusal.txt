@@ -1,0 +1,15 @@
+robot arm: the run takes none of its parts, because the model's spec and the robot are not shown to mean the same by these values, which decide where it moves:
+- action/delta_eef_pos on arm:arm/tcp: the spec does not state unit (1.0 on the robot, metres), frame ("robot_base" on the robot, at the robot's base: x forward, y left, z up), reference ("current" on the robot, added to the measured pose. That means that each action of a chunk is one step, added to the one before it: if the model measures a chunk from the pose it began at, have it take the differences first, or the robot goes many times too far)
+- action/delta_eef_rot on arm:arm/tcp: the spec does not state unit (1.0 on the robot, radians), frame ("robot_base" on the robot, at the robot's base: x forward, y left, z up), reference ("current" on the robot, added to the measured pose)
+- action/gripper on arm:gripper: the spec does not state polarity ("open" on the robot, 1 is open), range (0 closed to 1 open on the robot)
+- proprio/eef_pos on arm:arm/tcp: the spec does not state unit (1.0 on the robot, metres), frame ("robot_base" on the robot, at the robot's base: x forward, y left, z up)
+- proprio/eef_rot on arm:arm/tcp: the spec does not state unit (1.0 on the robot, radians), frame ("robot_base" on the robot, at the robot's base: x forward, y left, z up)
+- proprio/gripper on arm:gripper: the spec does not state polarity ("open" on the robot, 1 is open), range (0 closed to 1 open on the robot)
+With the robot's values filled in, the spec's lines read:
+    Actuator("action/delta_eef_pos", dim=3, unit=1.0, frame="robot_base", reference="current")
+    Actuator("action/delta_eef_rot", dim=3, encoding="axis_angle", unit=1.0, frame="robot_base", reference="current")
+    Actuator("action/gripper", dim=1, range=(0.0, 1.0), polarity="open")
+    State("proprio/eef_pos", dim=3, unit=1.0, frame="robot_base")
+    State("proprio/eef_rot", encoding="axis_angle", unit=1.0, frame="robot_base")
+    State("proprio/gripper", dim=1, range=(0.0, 1.0), polarity="open")
+These are the robot's values, not the model's. Check each one against how the model was trained before you paste it: a wrong one passes this check and moves the robot wrongly.

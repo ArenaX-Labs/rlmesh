@@ -9,7 +9,7 @@ from rlmesh_system.support.env import InstalledEnvironmentSpec
 
 try:
     import tomllib
-except ModuleNotFoundError as exc:  # pragma: no cover - runner is expected on 3.11+
+except ModuleNotFoundError as exc:
     raise SystemExit("rlmesh-system requires Python 3.11 or newer") from exc
 
 
@@ -30,7 +30,6 @@ class ScenarioSpec:
     trace: str | None
     artifact: str | None
     timeout_seconds: float | None
-    metadata: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -39,9 +38,7 @@ class EnvironmentSpec(InstalledEnvironmentSpec):
     scenarios: tuple[str, ...]
     warmups: int
     samples: int
-    processes: int
     timeout_seconds: float | None
-    rlmesh: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -130,9 +127,7 @@ def parse_environments(data: dict[str, object]) -> dict[str, EnvironmentSpec]:
             scenarios=tuple(str(item) for item in raw.get("scenarios", ())),
             warmups=int(raw.get("warmups", 1)),
             samples=int(raw.get("samples", 5)),
-            processes=int(raw.get("processes", 1)),
             timeout_seconds=optional_float(raw.get("timeout_seconds")),
-            rlmesh=dict(as_mapping(raw.get("rlmesh", {}))),
         )
     return environments
 
@@ -141,10 +136,6 @@ def parse_scenarios(data: dict[str, object]) -> dict[str, ScenarioSpec]:
     scenarios = {}
     for name, value in as_mapping(data.get("scenarios", {})).items():
         raw = as_mapping(value, context=f"scenario {name!r}")
-        metadata = {
-            str(key): str(value)
-            for key, value in as_mapping(raw.get("metadata", {})).items()
-        }
         scenarios[str(name)] = ScenarioSpec(
             name=str(name),
             kind=str(raw["kind"]),
@@ -159,7 +150,6 @@ def parse_scenarios(data: dict[str, object]) -> dict[str, ScenarioSpec]:
                 str(raw["artifact"]) if raw.get("artifact") is not None else None
             ),
             timeout_seconds=optional_float(raw.get("timeout_seconds")),
-            metadata=metadata,
         )
     return scenarios
 
@@ -213,10 +203,6 @@ def validate_spec(spec: SystemSpec) -> None:
             raise ValueError(f"environment {environment.name!r} has negative warmups")
         if environment.samples <= 0:
             raise ValueError(f"environment {environment.name!r} needs positive samples")
-        if environment.processes <= 0:
-            raise ValueError(
-                f"environment {environment.name!r} needs positive processes"
-            )
 
 
 def select_environments(
@@ -274,40 +260,10 @@ def profile_names_or_default(names: list[str]) -> list[str]:
 
 
 def validate_trace_env(scenario: ScenarioSpec) -> None:
-    env = scenario.env
-    selectors = [
-        key
-        for key in ("fixture", "gym", "entrypoint", "id")
-        if env.get(key) is not None
-    ]
-    if not selectors:
-        raise ValueError(
-            f"trace scenario {scenario.name!r} env needs fixture, gym, entrypoint, or id"
-        )
-
-    fixture_or_gym_keys = {"fixture", "gym"}
-    if len(fixture_or_gym_keys.intersection(selectors)) > 1:
+    if (scenario.env.get("fixture") is None) == (scenario.env.get("gym") is None):
         raise ValueError(
             f"trace scenario {scenario.name!r} env must choose one fixture or gym"
         )
-    if "fixture" in selectors and ({"entrypoint", "id"} & set(selectors)):
-        raise ValueError(
-            f"trace scenario {scenario.name!r} env fixture cannot be mixed with "
-            "entrypoint or id"
-        )
-    if "gym" in selectors and ({"entrypoint", "id"} & set(selectors)):
-        raise ValueError(
-            f"trace scenario {scenario.name!r} env gym cannot be mixed with "
-            "entrypoint or id"
-        )
-
-    mode = str(env.get("mode", "entrypoint"))
-    if "entrypoint" in selectors and mode != "entrypoint":
-        raise ValueError(
-            f"trace scenario {scenario.name!r} env entrypoint requires mode entrypoint"
-        )
-    if "id" in selectors and mode != "gym":
-        raise ValueError(f"trace scenario {scenario.name!r} env id requires mode gym")
 
 
 def merge_specs(target: dict[str, SpecT], source: dict[str, SpecT], file: Path) -> None:

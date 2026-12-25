@@ -9,9 +9,7 @@ use super::predict::episode_context_dict;
 use crate::spaces::space_value_to_py_neutral;
 
 impl PyPredict {
-    /// Serve several spec-less groups' lanes in ONE batched corner call: `predict_batch`
-    /// without a horizon, `predict_chunk_batch` with one. Each group keeps its own
-    /// outcome; a corner failure fails every group in the call.
+    /// A failed call fails every group in it; otherwise each group has its own outcome.
     pub(super) fn predict_spec_less_fused(
         &self,
         observations: Vec<ModelObservation>,
@@ -28,7 +26,7 @@ impl PyPredict {
                     .map_err(|err| RLMeshError::Internal(err.to_string()))
             })
             .collect();
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             let mut outcomes: Vec<Option<rlmesh::Result<PredictFrames>>> =
                 (0..observations.len()).map(|_| None).collect();
             let inputs = pyo3::types::PyList::empty(py);
@@ -54,11 +52,13 @@ impl PyPredict {
                     .preprocessed_arg(py, corner, inputs.into_any())
                     .and_then(|inputs| match horizon {
                         Some(h) => self
+                            .authored
                             .predict_chunk_batch_fn
                             .as_ref()
                             .expect("chunk bucket needs predict_chunk_batch")
                             .call1(py, (inputs, h, contexts)),
                         None => self
+                            .authored
                             .predict_batch_fn
                             .as_ref()
                             .expect("batch bucket needs predict_batch")
@@ -138,8 +138,7 @@ impl PyPredict {
         })
     }
 
-    /// Append one spec-less group's lanes and per-row contexts to a fused call's lists,
-    /// returning its lane count and action space. Nothing is appended on failure.
+    /// Appends nothing on failure.
     fn stage_fused_lanes<'a>(
         &self,
         py: Python<'_>,

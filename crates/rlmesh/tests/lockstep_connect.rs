@@ -4,6 +4,7 @@ mod common;
 
 use std::io::BufRead;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::CatalogEnv;
@@ -17,9 +18,7 @@ async fn connect_child() {
     if std::env::var_os(CHILD).is_none() {
         return;
     }
-    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/env", false)
-        .await
-        .unwrap();
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/env").await.unwrap();
     let address = rlmesh_session::address::Address::participant(&binding.address()).unwrap();
     let port = address.host.and_then(|host| host.port).unwrap();
     println!("PORT {port}");
@@ -31,59 +30,6 @@ async fn connect_child() {
         )
         .await
         .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn host_child() {
-    if std::env::var_os(CHILD).is_none() {
-        return;
-    }
-    let host = rlmesh_session::address::host_at(
-        "127.0.0.1:0".parse().unwrap(),
-        "lost",
-        Duration::from_secs(1),
-        false,
-    )
-    .await
-    .unwrap();
-    println!("INVITE {}", host.address.participant_invite("env"));
-    std::future::pending::<()>().await;
-}
-
-#[test]
-fn an_env_server_whose_session_host_is_lost_stops_with_a_connection_error() {
-    let mut child = Child(
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "host_child", "--nocapture"])
-            .env(CHILD, "1")
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut lines = std::io::BufReader::new(child.0.stdout.take().unwrap()).lines();
-    let invite = loop {
-        let line = lines.next().expect("the child hosts").unwrap();
-        if let Some(invite) = line.strip_prefix("INVITE ") {
-            break invite.to_string();
-        }
-    };
-    let options = rlmesh::EnvServerOptions {
-        address: Some(invite),
-        ..Default::default()
-    };
-    let server = rlmesh::EnvServer::new(common::toy::Toy::new(), options).unwrap();
-    server.start().unwrap();
-    let served = rlmesh::RemoteEnvOptions::default().address(server.address());
-    rlmesh::RemoteEnv::new(served).unwrap().close().unwrap();
-    drop(child);
-    let err = server.wait(Some(Duration::from_secs(60))).unwrap_err();
-    let text = err.to_string();
-    assert_eq!(err.class(), rlmesh::ErrorClass::ConnectionError, "{text}");
-    assert!(
-        text.starts_with("lost the session host at 127.0.0.1:")
-            && text.ends_with("; this server stopped because of it"),
-        "{text}"
-    );
 }
 
 struct Child(std::process::Child);
@@ -102,8 +48,7 @@ fn options(timeout: Duration) -> ConnectOptions {
     }
 }
 
-/// A loopback port nobody listens on, below the range the kernel hands to `:0` binds, so no
-/// other test is given it while this one checks that it stays unbound.
+/// Below the range the kernel hands to `:0` binds, so no other test is given it.
 fn unbound_port() -> u16 {
     let first = 20_000 + u16::try_from(std::process::id() % 10_000).unwrap_or(0);
     (first..30_000)
@@ -183,10 +128,20 @@ async fn a_connect_failure_says_whether_retrying_can_succeed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_it_publishes() {
-    let binding = rlmesh::lockstep::bind_env(":0/catalog", false)
+async fn a_driver_whose_env_never_answers_ends_as_a_timeout() {
+    let (_, key) = rlmesh_session::address::launch_identity().unwrap();
+    let address = format!("127.0.0.1:{}#{key}/env", unbound_port());
+    let options = options(Duration::from_millis(200));
+    let err = rlmesh::binding::model::LockstepEnv::connect(&address, options)
         .await
-        .unwrap();
+        .err()
+        .expect("nobody listens");
+    assert_eq!(err.class(), rlmesh::ErrorClass::TimeoutError, "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_it_publishes() {
+    let binding = rlmesh::lockstep::bind_env(":0/catalog").await.unwrap();
     let address = binding.address();
     let mut published = rlmesh::binding::runtime::DriverDefaults::unpublished();
     published.default_max_episode_steps = 7;
@@ -222,4 +177,46 @@ async fn an_env_declaring_an_edition_this_build_does_not_know_is_driven_by_what_
     drop(remote);
     cancel.cancel();
     served.await.unwrap().unwrap();
+}
+
+#[test]
+fn a_route_asks_again_for_an_env_that_is_not_ready() {
+    use rlmesh::binding::routes::{Route, run_routes};
+    use rlmesh_session::channel::{self, Call, ListenOptions, handler_fn};
+    use rlmesh_session::wire::{CtlError, CtlStatus, ServerKind, version};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let cancel = rlmesh::ext::CancelToken::new();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let not_ready = {
+        let (cancel, asked) = (cancel.clone(), Arc::clone(&asked));
+        handler_fn(move |_: Call| {
+            if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                cancel.cancel();
+            }
+            async { Err(CtlError::new(CtlStatus::NotReady, "not up yet")) }
+        })
+    };
+    let listening = ListenOptions {
+        supports: version::pair_server_features(ServerKind::Env),
+        ..ListenOptions::default()
+    };
+    let serving = runtime
+        .block_on(channel::listen(
+            "127.0.0.1:0/late",
+            ServerKind::Env,
+            not_ready,
+            listening,
+        ))
+        .unwrap();
+    let options = rlmesh::RunOptions {
+        episodes: Some(1),
+        cancel: Some(cancel),
+        ..Default::default()
+    };
+    let route = Route::new(serving.invite().unwrap(), options);
+    let results = run_routes(rlmesh::RANDOM_SAMPLE, vec![route]).unwrap();
+    assert!(results[0].is_err(), "{:?}", results[0]);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "{:?}", results[0]);
+    runtime.block_on(serving.close());
 }

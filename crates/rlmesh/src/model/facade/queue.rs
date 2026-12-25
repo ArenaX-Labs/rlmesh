@@ -1,5 +1,4 @@
-//! The model's queue and lifecycle: the [`Shared`] internals every handle
-//! holds, the FIFO of jobs its library thread runs, and close.
+#![allow(missing_docs)]
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,7 +89,6 @@ pub(crate) struct Shared {
     running: Arc<AtomicBool>,
 }
 
-/// Holds a model's run slot; released on drop.
 pub struct RunSlot(Arc<AtomicBool>);
 
 impl RunSlot {
@@ -135,7 +133,7 @@ impl Shared {
             policy,
             corners: decl.corners,
             context: decl.context,
-            store: EpisodeStore::from_env(),
+            store: EpisodeStore::from_env()?,
             on_episode_end,
             on_close,
             closed: false,

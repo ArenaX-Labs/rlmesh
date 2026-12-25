@@ -1,13 +1,8 @@
-//! Paired reset seeds: one episode's seed from what must stay fixed for a
-//! paired comparison, and nothing else.
-//!
-//! The inputs are the base seed, the seed key (the environment, never the model or a
-//! per-launch id) and the episode's global slot within that key. Two models over the same base
-//! and environment draw the same episodes, and re-sharding draws the same set.
-//! `conformance/episode_seeds.v1.json` pins it across languages.
+//! Two models over one base seed and seed key (the environment, never the model or a per-launch id)
+//! draw the same episodes, however they are sharded. `conformance/episode_seeds.v1.json` pins it
+//! across languages.
 
-/// FNV-1a over (base seed, seed key, slot), masked to `[0, 2**32)` so every
-/// seed fits Gymnasium's and NumPy's seed range.
+/// FNV-1a, masked to `[0, 2**32)` so every seed fits Gymnasium's and NumPy's seed range.
 pub fn episode_seed(base_seed: i64, seed_key: &str, slot: u64) -> i64 {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;

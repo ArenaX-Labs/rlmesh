@@ -175,8 +175,6 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
     return this.info.holder;
   }
 
-  // Reading ---------------------------------------------------------------------------------------
-
   // `watch` and `show` are properties, so that they can be passed on as they are.
   readonly watch = (
     show: (value: any, sample: Sample) => void,
@@ -228,8 +226,6 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
     };
   }
 
-  // Commanding --------------------------------------------------------------------------------------
-
   take(): Promise<void> {
     if (!this.info.command) return Promise.reject(new RangeError(`${this.path} takes no commands`));
     if (this.yours) return Promise.resolve();
@@ -279,7 +275,6 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
     this.session.post("control", { op: "drive", id: this.lease!, path: this.path, values, hz });
   }
 
-  /** The numbers of a command, field after field. */
   private commandNumbers(value: unknown): Float64Array {
     const { mode = "", fields = [] } = this.info.command ?? {};
     if (value === null) {
@@ -304,9 +299,6 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
     return Float64Array.from(numbers);
   }
 
-  // What the session tells it -----------------------------------------------------------------------
-
-  /** A sample came in. */
   receive(raw: RawSample, played: boolean): void {
     const readers = played ? this.readers.played : this.readers.own;
     if (readers.size === 0) return raw.image?.close();
@@ -316,7 +308,6 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
     for (const reader of [...readers]) reader.push({ value, seq, capturedAt, ageMs, mode });
   }
 
-  /** What a sample means, by the kind of the part. */
   private valueOf({ text, data, image }: RawSample): unknown {
     if (text !== undefined) return text;
     const { kind, fields, bulk } = this.info;
@@ -344,12 +335,10 @@ export class SessionPart implements AnyPart<any>, CameraPart, CommandedPart<any>
     this.endLease();
   }
 
-  /** The gateway refused to send the part's stream. */
   refuseStream(error: Error): void {
     this.endReaders((reader) => reader.fail(error));
   }
 
-  /** The session is over, because of `error` or because the page closed it. */
   endWith(error: Error | undefined): void {
     this.over = { error };
     this.endReaders((reader) => endReader(reader, error));

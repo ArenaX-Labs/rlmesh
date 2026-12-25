@@ -1,21 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 #include <math.h>
 #include <pthread.h>
-#include <rlmesh.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-static atomic_int failures;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      atomic_fetch_add(&failures, 1);                                                           \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
 typedef struct State {
   atomic_int steps;
   RLMeshRemoteEnv* remote;
@@ -126,7 +119,7 @@ int main(void) {
   CHECK(rlmesh_remote_env_new(NULL, &remote) == RLMESH_ERR_INVALID_ARGUMENT && remote == NULL);
   CHECK(rlmesh_model_from_address(NULL, NULL, &served) == RLMESH_ERR_INVALID_ARGUMENT && !served);
   CHECK(rlmesh_model_from_address("127.0.0.1:1", NULL, &served) == RLMESH_ERR_INVALID_ARGUMENT &&
-        !served && strstr(rlmesh_last_error_message(), "participant address") != NULL);
+        !served && strstr(rlmesh_last_error_message(), "names no program there") != NULL);
   RLMeshRemoteEnvOptions eo = RLMESH_REMOTE_ENV_OPTIONS_INIT;
   eo.address = "tcp://127.0.0.1:1";
   eo.has_connect_timeout_seconds = true;
@@ -209,7 +202,7 @@ int main(void) {
   RLMeshModelVtable mv = RLMESH_MODEL_VTABLE_INIT;
   mv.predict = predict;
   mv.context_corners = RLMESH_CORNER_PREDICT;
-  mv.workflow_edition = rlmesh_current_workflow_edition();
+  mv.edition = rlmesh_current_workflow_edition();
   RLMeshModel* model = NULL;
   CHECK(rlmesh_model_new(&mv, NULL, NULL, &model) == RLMESH_OK);
   Serving work = {model, NULL, "127.0.0.1:0/policy", RLMESH_OK};
@@ -342,6 +335,6 @@ int main(void) {
   rlmesh_env_free(env2);
   rlmesh_env_free(env);
   rlmesh_space_free(space);
-  if (atomic_load(&failures) == 0) puts("C remote facade OK");
-  return atomic_load(&failures) ? 1 : 0;
+  if (failures == 0) puts("C remote facade OK");
+  return failures ? 1 : 0;
 }

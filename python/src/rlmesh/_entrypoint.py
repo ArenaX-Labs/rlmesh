@@ -6,7 +6,6 @@ from typing import Any, cast
 
 
 def parse_entrypoint(value: str, *, label: str = "entrypoint") -> tuple[str, str]:
-    """Parse ``module:callable`` entrypoint syntax."""
     module_name, sep, callable_path = value.partition(":")
     segments = callable_path.split(".")
     if (
@@ -20,13 +19,7 @@ def parse_entrypoint(value: str, *, label: str = "entrypoint") -> tuple[str, str
 
 
 def resolve_entrypoint(value: str, *, label: str = "entrypoint") -> Callable[..., Any]:
-    """Resolve a ``module:callable`` entrypoint to a serveable object.
-
-    The target is normally a callable (a class or a bare predict / make-env
-    function); a non-callable object exposing ``make`` -- an
-    :class:`~rlmesh.EnvFactory` *instance* -- is also accepted, matching
-    ``serve_env``'s factory-instance support.
-    """
+    """Also takes an object with ``make``, such as an :class:`~rlmesh.EnvFactory` instance."""
     module_name, callable_path = parse_entrypoint(value, label=label)
     module = importlib.import_module(module_name)
 

@@ -6,7 +6,6 @@ import gymnasium as gym
 import pytest
 import rlmesh
 import rlmesh.numpy
-import rlmesh.realtime
 from rlmesh._sandbox.session import SandboxInfo
 from rlmesh.launch import launch_identity
 
@@ -38,13 +37,10 @@ def test_reprs_leave_the_key_out() -> None:
         address = server.address
         key = address.partition("#")[2].partition("/")[0]
         assert key
-        session = address.rpartition("/")[0]
         info = SandboxInfo("gym:CartPole-v1", "gym:CartPole-v1", address, "c")
-        controller = rlmesh.realtime.Controller({"hz": 10}, session=session, name="p")
         shown = {
             "EnvServer": repr(server),
             "SandboxInfo": repr(info),
-            "Controller": repr(controller),
         }
         with rlmesh.RemoteEnv(address) as env:
             shown["RemoteEnv"] = repr(env)

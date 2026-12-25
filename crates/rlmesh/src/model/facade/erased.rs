@@ -1,36 +1,23 @@
-//! A policy behind one object-safe interface: its declarations
-//! ([`PolicyDecl`]) and [`DynPolicy`], which every [`Policy`] erases to.
+#![allow(missing_docs)]
 
 use crate::model::context::{BatchPredictContext, PredictContext};
 use crate::model::policy::{Corners, LoadKey, Policy, SpecArg};
 use crate::{Error, Kwargs, Metadata, Result, Value};
 
-/// A policy's declarations as the library reads them: the policy type's
-/// consts, or a binding's runtime declarations.
 #[derive(Clone, Debug)]
 pub struct PolicyDecl {
-    /// The corners the policy defines.
     pub corners: Corners,
-    /// The corners that receive a context.
     pub context: Corners,
-    /// The static native chunk length.
     pub native_chunk: Option<u32>,
-    /// The keywords `load` accepts (`None`: every key).
+    /// `None` accepts every key.
     pub load_keys: Option<Vec<(String, bool)>>,
-    /// The policy's spec.
     pub spec: Option<SpecArg>,
-    /// The policy's edition declaration.
-    pub workflow_edition: Option<String>,
-    /// Why the policy's two edition declarations disagree, when they do.
-    pub edition_conflict: Option<String>,
-    /// The describe qualname's type part.
+    pub edition: Option<String>,
     pub type_name: String,
 }
 
 impl PolicyDecl {
-    /// The declarations of policy type `P`.
     pub fn of<P: Policy>() -> PolicyDecl {
-        let declared = crate::editions::declared_edition(P::edition(), P::workflow_edition());
         PolicyDecl {
             corners: P::CORNERS,
             context: P::CONTEXT,
@@ -41,18 +28,12 @@ impl PolicyDecl {
                     .collect()
             }),
             spec: P::spec(),
-            workflow_edition: declared.as_ref().ok().cloned().flatten(),
-            edition_conflict: declared.err().map(|err| err.to_string()),
+            edition: P::edition(),
             type_name: std::any::type_name::<P>().to_string(),
         }
     }
 
-    /// Refuse a declaration construction refuses (TypeError class, or the
-    /// ValueError class for a native chunk below 1).
     pub fn validate(&self) -> Result<()> {
-        if let Some(conflict) = &self.edition_conflict {
-            return Err(Error::invalid_argument(conflict.clone()));
-        }
         let all = Corners::PREDICT
             .union(Corners::PREDICT_CHUNK)
             .union(Corners::PREDICT_BATCH)
@@ -131,62 +112,46 @@ pub(crate) fn check_native_chunk(native_chunk: Option<u32>, corners: Corners) ->
     Ok(())
 }
 
-/// A policy behind the library's erased seam: the [`Policy`] members with the context
-/// passed only to the corners that declared it.
 pub trait DynPolicy: Send {
-    /// [`Policy::load`].
     fn load(&mut self, config: &Kwargs) -> Result<()>;
-    /// [`Policy::allow_fusion`].
     fn allow_fusion(&self) -> bool;
-    /// [`Policy::native_chunk`].
     fn native_chunk(&self) -> Option<u32>;
-    /// [`Policy::execution_horizon`].
     fn execution_horizon(&self) -> Option<u32> {
         None
     }
-    /// [`Policy::preprocessor`].
     fn preprocessor(&self) -> Option<std::sync::Arc<dyn crate::model::Preprocess>> {
         None
     }
-    /// `predict`, with a context when the corner reads one.
     fn predict(
         &mut self,
         observation: Value,
         context: Option<&mut PredictContext<'_>>,
     ) -> Result<Value>;
-    /// `predict_batch`, with the row contexts when the corner reads them.
     fn predict_batch(
         &mut self,
         observations: Vec<Value>,
         context: Option<&mut BatchPredictContext<'_>>,
     ) -> Result<Vec<Value>>;
-    /// `predict_chunk`, with a context when the corner reads one.
     fn predict_chunk(
         &mut self,
         observation: Value,
         execution_horizon: u32,
         context: Option<&mut PredictContext<'_>>,
     ) -> Result<Value>;
-    /// `predict_chunk_batch`, with the row contexts when the corner reads them.
     fn predict_chunk_batch(
         &mut self,
         observations: Vec<Value>,
         execution_horizon: u32,
         context: Option<&mut BatchPredictContext<'_>>,
     ) -> Result<Vec<Value>>;
-    /// [`Policy::on_episode_end`].
     fn on_episode_end(&mut self, episode_id: &str) -> Result<()>;
-    /// Whether [`reset_options`](DynPolicy::reset_options) is written
-    /// ([`Policy::RESET_OPTIONS`]); read once, after `load`.
     fn has_reset_options(&self) -> bool {
         false
     }
-    /// [`Policy::reset_options`].
     fn reset_options(&mut self, episode: &Metadata) -> Result<Option<Metadata>> {
         let _ = episode;
         Ok(None)
     }
-    /// [`Policy::close`].
     fn close(&mut self) -> Result<()>;
 }
 

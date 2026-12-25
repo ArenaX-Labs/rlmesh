@@ -1,16 +1,3 @@
-//! Selectors: which parts an entry's `at` names.
-//!
-//! | Selector | Meaning |
-//! |---|---|
-//! | `robot:...` | Resolved in that robot, ignoring the scope. |
-//! | `/a/b` | Absolute: from the robot root, ignoring the scope. |
-//! | `a/b` | Relative: from the scope root (`under`, default the robot root). |
-//! | segment `*` | Exactly one segment, any value. |
-//! | segment `{name}` | Exactly one segment, captured; one name takes one value across entries. |
-//! | no `at` | Every part of the kind at any depth below the scope root. |
-//!
-//! A run-time `at=` override is a literal path from the robot root.
-
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -19,34 +6,25 @@ use core::fmt;
 use crate::wire::ParticipantId;
 use crate::wire::path::{MAX_DEPTH, MAX_SEGMENT_LEN, is_identifier};
 
-/// Run-time option names, which cannot be capture names.
+/// A capture can't take one of these names.
 pub const RUN_OPTIONS: [&str; 7] = ["robot", "under", "at", "names", "allow", "session", "clock"];
 
-/// One selector segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Segment {
-    /// This segment exactly.
     Literal(String),
-    /// Any one segment.
     Any,
-    /// Any one segment, captured under this name.
     Capture(String),
 }
 
-/// A parsed selector.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selector {
-    /// `robot:` qualification.
     pub robot: Option<ParticipantId>,
-    /// From the robot root rather than the scope root.
     pub absolute: bool,
-    /// Its segments.
     pub segments: Vec<Segment>,
     text: String,
 }
 
 impl Selector {
-    /// Parses an `at` selector.
     pub fn parse(text: &str) -> Result<Self, String> {
         let refuse = |why: &str| Err(format!("at {text:?}: {why}"));
         let (robot, rest) = match text.split_once(':') {
@@ -92,7 +70,6 @@ impl Selector {
         })
     }
 
-    /// A literal path from the robot root (a run-time override).
     pub fn literal(path: &crate::wire::PartPath) -> Self {
         Self {
             robot: None,
@@ -106,7 +83,6 @@ impl Selector {
         }
     }
 
-    /// The capture names, in order of first appearance.
     pub fn captures(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         for segment in &self.segments {
@@ -119,9 +95,6 @@ impl Selector {
         names
     }
 
-    /// Whether `path` matches under `scope` (segments of the scope root,
-    /// ignored for absolute selectors). On a match, the captured values in
-    /// [`Self::captures`] order.
     pub fn matches(&self, path: &str, scope: &[&str]) -> Option<Vec<(String, String)>> {
         let segments: Vec<&str> = path.split('/').collect();
         let rest = if self.absolute {
@@ -148,7 +121,6 @@ impl Selector {
     }
 }
 
-/// Whether `path` is below the scope root (any depth): the no-`at` search.
 pub fn below(path: &str, scope: &[&str]) -> bool {
     let segments: Vec<&str> = path.split('/').collect();
     segments.len() > scope.len() && segments.starts_with(scope)

@@ -1,10 +1,4 @@
-//! Units: SI and REP-103 by default, with the alternatives a source
-//! may declare per field.
-//!
-//! Every field of a core kind has one [`Quantity`], so every field has one
-//! unit. Angles and angular velocities convert automatically (rad ↔ deg, in
-//! floating point); the other alternatives convert only under `allow:
-//! units`; tactile and custom units compare by equality only.
+//! Angles convert without `allow: units`; tactile and custom units only compare.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -12,33 +6,20 @@ use crate::prelude::*;
 use core::f64::consts::PI;
 use core::fmt;
 
-/// What a field measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Quantity {
-    /// `rad` (SI), `deg`.
     Angle,
-    /// `rad/s` (SI), `deg/s`.
     AngularVelocity,
-    /// `m` (SI), `mm`.
     Length,
-    /// `m/s` (SI), `mm/s`.
     LinearVelocity,
-    /// `m/s^2` (SI), `g` (9.80665).
     Acceleration,
-    /// `N`.
     Force,
-    /// `N*m`.
     Torque,
-    /// `Pa` (SI), `kPa`.
     Pressure,
-    /// A gripper opening: `normalized` (0 closed … 1 open), or `m` when the
-    /// part declares `width_m`.
+    /// `normalized` (0 closed, 1 open), or `m` when the part declares `width_m`.
     Gripper,
-    /// Taxel values: `normalized`, `N` or `Pa`, by equality only.
     Tactile,
-    /// A custom kind's field: any unit string, by equality only.
     Custom,
-    /// No unit: images, rotations, unit vectors, text, flags.
     None,
 }
 
@@ -123,12 +104,9 @@ const LINEAR: [UnitDef; 14] = [
     },
 ];
 
-/// The gripper's units.
 pub const NORMALIZED: &str = "normalized";
 
 impl Quantity {
-    /// The SI (default) unit; empty for [`Quantity::None`] and custom
-    /// fields.
     pub fn si(self) -> &'static str {
         match self {
             Self::Gripper | Self::Tactile => NORMALIZED,
@@ -140,7 +118,6 @@ impl Quantity {
         }
     }
 
-    /// The units a source may declare for a field of this quantity.
     pub fn alternatives(self) -> Vec<&'static str> {
         match self {
             Self::Gripper => vec![NORMALIZED, "m"],
@@ -154,8 +131,6 @@ impl Quantity {
         }
     }
 
-    /// Whether `unit` is a unit of this quantity (any string for custom
-    /// fields, which compare by equality).
     pub fn accepts(self, unit: &str) -> bool {
         match self {
             Self::Custom => !unit.is_empty() && unit.len() <= 32,
@@ -164,8 +139,6 @@ impl Quantity {
         }
     }
 
-    /// Whether conversions between this quantity's units are automatic
-    /// (angles in floating point).
     pub fn converts_automatically(self) -> bool {
         matches!(self, Self::Angle | Self::AngularVelocity)
     }
@@ -190,27 +163,20 @@ impl fmt::Display for Quantity {
     }
 }
 
-/// How a value in one unit becomes a value in another.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UnitChange {
-    /// The same unit.
     Same,
-    /// `to = from × factor`, automatic (angles).
+    /// `to = from × factor`.
     Auto(f64),
-    /// `to = from × factor`, needs `allow: units`.
+    /// `to = from × factor`, but only with `allow: units`.
     Allowed(f64),
-    /// Gripper metres to normalised over `width_m = (low, high)`, or back;
-    /// needs `allow: units`.
+    /// Over the part's `width_m`, and only with `allow: units`.
     GripperWidth {
-        /// Metres to normalised (`true`) or normalised to metres.
         to_normalized: bool,
     },
-    /// No conversion exists (another quantity, or units compared by
-    /// equality).
     Incompatible,
 }
 
-/// The change from `from` to `to`, both units of `quantity`.
 pub fn change(quantity: Quantity, from: &str, to: &str) -> UnitChange {
     if from == to {
         return UnitChange::Same;
@@ -240,6 +206,22 @@ pub fn change(quantity: Quantity, from: &str, to: &str) -> UnitChange {
                 _ => UnitChange::Incompatible,
             }
         }
+    }
+}
+
+/// In the unit of a controller that names none: SI, or the field's own where nothing converts it.
+/// `None` when the change is no factor.
+pub fn to_si(quantity: Quantity, unit: &str, value: f64) -> Option<f64> {
+    if matches!(
+        quantity,
+        Quantity::Tactile | Quantity::Custom | Quantity::None
+    ) {
+        return Some(value);
+    }
+    match change(quantity, unit, quantity.si()) {
+        UnitChange::Same => Some(value),
+        UnitChange::Auto(factor) | UnitChange::Allowed(factor) => Some(value * factor),
+        UnitChange::GripperWidth { .. } | UnitChange::Incompatible => None,
     }
 }
 
@@ -290,6 +272,15 @@ mod tests {
                 to_normalized: false
             }
         );
+    }
+
+    #[test]
+    fn a_bound_in_degrees_is_radians_to_a_controller() {
+        let si = to_si(Quantity::Angle, "deg", 170.0).expect("a factor");
+        assert!((si - 170.0_f64.to_radians()).abs() < 1e-12);
+        assert_eq!(to_si(Quantity::Length, "mm", 5.0), Some(0.005));
+        assert_eq!(to_si(Quantity::Custom, "raw", 5.0), Some(5.0));
+        assert_eq!(to_si(Quantity::Gripper, "m", 0.08), None);
     }
 
     #[test]

@@ -1,18 +1,4 @@
-"""Live capture: a :class:`~rlmesh.RunHooks` that records into a workload.
-
-Used as ``run(hooks=...)`` / ``bind(hooks=...)``. It observes the eval and, per
-episode, records the outcome plus any media the env exposes -- per-step image frames
-read through the run's own reader and streamed straight into a native AV1 writer (one
-frame in memory at a time), and/or an env-produced video file whose path the env
-leaves in the step ``info`` (that path comes from the env, which may be remote, so it
-is copied only when it names a regular file inside the run directory). The env's
-``render()`` frame is captured when the run can reach it: always on a binding, and on
-``Model.run`` for a local env object (not an address target).
-Frames come from one env: a vector env is refused unless ``cameras=[]``.
-
-All capture is best-effort: a camera that fails to read or encode is warned once and
-dropped, and the episode's outcome is still recorded -- capture never aborts the run.
-"""
+"""The hooks that record a run. A failure in them warns and drops the camera; it never ends the run."""
 
 from __future__ import annotations
 
@@ -26,10 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .._models import RunContext, RunHooks
-from .._models._view import FrameSources
-from .constants import DEFAULT_CAMERA, RENDER_CAMERA
+from .._models._view import RENDER_SOURCE, FrameSources
+from .constants import DEFAULT_CAMERA, NO_EPISODES
 from .frames import as_frame, read_frame
-from .schema import EpisodeRecord, MediaRef
+from .schema import EpisodeRecord, MediaRef, free_index, insert
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -43,24 +29,16 @@ if TYPE_CHECKING:
 
 @dataclass
 class _Cam:
-    """A camera's in-flight AV1 writer plus where its file will land in the bundle."""
-
     writer: PyVideoWriter
     staged: str
     rel: str
 
 
 def _local_video_path(source: str) -> str | None:
-    """The env-supplied video path, if it is a real file inside the run directory.
+    """The env's video path, only if it is a file inside the run directory.
 
-    ``video_keys`` reads a path out of a (possibly remote, possibly untrusted) env's
-    step ``info``, and the recorder copies that file verbatim into the exported
-    bundle -- so an env could otherwise name any file the eval process can read.
-    The path is resolved against the run directory and accepted only if it stays
-    inside it and names a regular file: an absolute path elsewhere, a ``..``
-    escape, a symlink pointing out, and a directory or device are all refused.
-    A path the OS itself rejects (an embedded NUL) and a run directory that has
-    gone away are refused the same way, never raised out of the calling hook.
+    The env may be remote and names the path itself: without this check it could have any file this
+    process can read copied into the bundle, by an absolute path, ``..`` or a symlink.
     """
     if not source:
         return None
@@ -81,12 +59,7 @@ def _last_episode(root: str) -> int:
 
 
 def _warn(message: str) -> None:
-    """Emit a best-effort recorder warning that never propagates.
-
-    Capture must never abort the run (the module contract), so even under
-    warnings-as-errors (``python -W error``) a degradation notice must not raise
-    out of a hook and kill the eval.
-    """
+    """Never raises, also under ``python -W error``: a warning must not end the run."""
     try:
         warnings.warn(message, stacklevel=3)
     except Exception:
@@ -94,10 +67,7 @@ def _warn(message: str) -> None:
 
 
 class CaptureHooks(RunHooks):
-    """Accumulate episodes (and streamed media) into one :class:`WorkloadRecord`.
-
-    Internal to the recorder; construct one via :meth:`Recorder.capture`, not directly.
-    """
+    """Made by :meth:`Recorder.capture`."""
 
     def __init__(
         self,
@@ -120,34 +90,44 @@ class CaptureHooks(RunHooks):
         self._prefix = prefix
         self._cameras = tuple(cameras) if cameras is not None else ()
         self._binding = binding
+        self._binding_given = binding is not None
         self._video_keys = video_keys
         self._included = included_in_metrics
-        #: An explicit ``cameras`` list (even empty) is honored; ``None`` defers discovery to the first step.
-        self._resolved = cameras is not None
         self._explicit = cameras is not None
-        self._render: Callable[[], object] | None = None
-        self._render_resolved = False
-        self._render_camera: str | None = RENDER_CAMERA if cameras is not None else None
         self._writers: dict[str, _Cam] = {}
-        self._disabled: set[str] = set()
-        self._captured: set[str] = set()
+        self._forget_sources()
+        self._first_index = 0
         self._video_paths: dict[int, str] = {}
         self._render_warned = False
 
     def on_run_start(self, context: RunContext) -> None:
-        """Adopt the run's context, so ``capture(binding=...)`` is optional.
-
-        An explicitly passed context wins (a hand-driven loop can still wire
-        one in); otherwise the running loop's context is used for source
-        discovery and the ``render()`` frame.
-        """
-        if self._binding is None:
+        """Take the run's context, unless ``capture`` was given one."""
+        if getattr(getattr(context, "_core", None), "on_wall_clock", False):
+            raise ValueError(NO_EPISODES)
+        if not self._binding_given:
             self._binding = context
+            self._forget_sources()
+        episodes = self._workload.episodes
+        self._first_index = episodes[-1].index + 1 if episodes else 0
         if self._tree is not None:
             tap, root, _ = self._tree
             while tap.take_finished() is not None:  # left by a run that failed
                 pass
-            tap.set_episode_offset(_last_episode(root))
+            self._first_index = max(self._first_index, _last_episode(root))
+            tap.set_episode_offset(self._first_index)
+
+    def _index(self, episode: int) -> int:
+        return free_index(self._workload.episodes, self._first_index + episode)
+
+    def _forget_sources(self) -> None:
+        if not self._explicit:
+            self._cameras = ()
+        self._resolved = self._explicit
+        self._render: Callable[[], object] | None = None
+        self._render_resolved = False
+        self._render_camera: str | None = RENDER_SOURCE if self._explicit else None
+        self._disabled: set[str] = set()
+        self._captured: set[str] = set()
 
     def on_episode_start(self, *, episode: int, seed: int | None) -> None:
         """Reset the per-episode writers, env-video path and render warning."""
@@ -172,7 +152,6 @@ class CaptureHooks(RunHooks):
         return self._render
 
     def _discover(self) -> FrameSources:
-        """The run's frame sources, via the viewer's own discovery."""
         binding = self._binding
         if binding is None:
             return FrameSources(roles=(), render_label=None, render=None)
@@ -201,12 +180,7 @@ class CaptureHooks(RunHooks):
     def _read_source(
         self, event: StepEvent, camera: str
     ) -> tuple[Any, int, int, int] | None:
-        """Read one camera's frame for this step, or ``None``.
-
-        An explicit ``"render"`` camera prefers a declared image role of that
-        name (mirroring auto-discovery, where a role named ``render`` is never
-        shadowed) and only falls back to the env ``render()`` thunk.
-        """
+        """``"render"`` means a role of that name first, then the env's ``render()``."""
         if camera == self._render_camera:
             if self._explicit:
                 frame = read_frame(event, camera)
@@ -245,12 +219,12 @@ class CaptureHooks(RunHooks):
             try:
                 frame = self._read_source(event, camera)
                 if frame is not None:
-                    self._write(camera, frame)
+                    self._write(event.episode, camera, frame)
                 # A role frame is the observation before each step; the episode's
                 # last one comes back only on its final step. render() runs after it.
                 frame = None if final is None else self._read_final(final, camera)
                 if frame is not None:
-                    self._write(camera, frame)
+                    self._write(event.episode, camera, frame)
             except Exception as exc:
                 _warn(f"recorder: disabling camera {camera!r} after an error: {exc}")
                 self._disabled.add(camera)
@@ -271,13 +245,15 @@ class CaptureHooks(RunHooks):
             return None
         return read_frame(event, camera)
 
-    def _write(self, camera: str, frame: tuple[Any, int, int, int]) -> None:
+    def _write(
+        self, episode: int, camera: str, frame: tuple[Any, int, int, int]
+    ) -> None:
         data, height, width, channels = frame
         cam = self._writers.get(camera)
         if cam is None:
             writer, staged, rel = self._stager.open_video(
                 prefix=self._prefix,
-                episode_index=len(self._workload.episodes),
+                episode_index=self._index(episode),
                 camera=camera,
                 width=width,
                 height=height,
@@ -289,8 +265,10 @@ class CaptureHooks(RunHooks):
 
     def on_episode_end(self, result: EpisodeResult) -> None:
         """Finalize this episode's media and append its record to the workload."""
-        index = len(self._workload.episodes)
-        media = self._adopt_episode()
+        index = self._index(result.index)
+        media, seed = self._adopt_episode()
+        if result.seed is None:
+            result = dataclasses.replace(result, seed=seed)
         for camera, cam in self._writers.items():
             try:
                 meta = cam.writer.finish()
@@ -324,34 +302,32 @@ class CaptureHooks(RunHooks):
                     )
             except Exception as exc:
                 _warn(f"recorder: dropping env video: {exc}")
-        self._workload.episodes.append(
+        insert(
+            self._workload.episodes,
             EpisodeRecord.from_result(
                 result,
                 index=index,
                 included_in_metrics=self._included,
                 media=tuple(media),
-            )
+            ),
         )
         self._writers = {}
 
-    def _adopt_episode(self) -> list[MediaRef]:
-        """Bundle the tree's record of the episode that just ended.
-
-        Its files join the bundle and its videos the episode's media.
-        """
+    def _adopt_episode(self) -> tuple[list[MediaRef], int | None]:
+        """The videos and the seed of the episode that just ended."""
         if self._tree is None:
-            return []
+            return [], None
         tap, root, prefix = self._tree
         raw = tap.take_finished()
         if raw is None:
-            return []
+            return [], None
         record = json.loads(raw)
         episode_dir = f"episodes/ep{record['episodeIndex']:06d}"
         for path in [f["path"] for f in record["files"]] + [
             f"{episode_dir}/episode.json"
         ]:
             self._stager.adopt(os.path.join(root, path), f"{prefix}/{path}")
-        return [
+        media = [
             MediaRef(
                 camera=f"{r['camera']}.{r['stream']}",
                 kind="video",
@@ -364,6 +340,7 @@ class CaptureHooks(RunHooks):
             )
             for r in record["recordings"]
         ]
+        return media, record.get("seed")
 
     def on_run_end(self, result: RunResult) -> None:
         """Keep the run's telemetry; flag cameras that never yielded a frame."""

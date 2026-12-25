@@ -87,7 +87,7 @@ fn construction_errors_follow_rmt_12() {
     let err = dial("tcp://127.0.0.1:1").unwrap_err();
     assert_eq!(err.class(), ErrorClass::ValueError);
     assert!(
-        err.to_string().contains(crate::address::V1_REFUSAL),
+        err.to_string().contains("as addresses of RLMesh 0.1 had"),
         "{err}"
     );
 }
@@ -197,7 +197,8 @@ fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
         err.to_string(),
         format!(
             "operation timed out after 500ms waiting for the env server at 127.0.0.1:{base}; could \
-             not connect to an env at '127.0.0.1:{base}#…/env'; is the EnvServer running?"
+             not connect to an env at '127.0.0.1:{base}#…/env'; is the EnvServer running? \
+             Has its start() or serve() been called?"
         )
     );
     assert!(waited < Duration::from_secs(10), "{waited:?}");
@@ -205,7 +206,7 @@ fn a_server_that_never_answers_is_a_timeout_error_naming_the_env_server() {
 }
 
 #[test]
-fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
+fn a_robot_session_is_refused_at_once_as_no_env() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let mut host = runtime
         .block_on(rlmesh_session::address::host_at(
@@ -217,22 +218,13 @@ fn a_host_where_the_env_never_appears_is_a_timeout_error_naming_the_env() {
         .unwrap();
     let address = host.address.participant_invite("env");
     let shown = rlmesh_session::address::redact(&address);
-    let Err(err) = RemoteEnv::new(
-        RemoteEnvOptions::default()
-            .address(address)
-            .connect_timeout(Duration::from_secs(1)),
-    ) else {
-        panic!("joined an env that never appeared");
+    let Err(err) = RemoteEnv::new(RemoteEnvOptions::default().address(address)) else {
+        panic!("drove a robot session as an env");
     };
     let text = err.to_string();
-    assert_eq!(err.class(), ErrorClass::TimeoutError, "{text}");
+    assert_eq!(err.class(), ErrorClass::ValueError, "{text}");
     assert!(
-        text.starts_with(
-            "operation timed out after 1s waiting for \"env\" to declare its parts in session "
-        ) && text.ends_with(&format!(
-            "(serving there: none yet); could not connect to an env at '{shown}'; is the \
-             EnvServer running?"
-        )),
+        text.starts_with(&format!("{shown} is a robot session")) && text.contains("wall clock"),
         "{text}"
     );
     runtime.block_on(host.close()).unwrap();
@@ -458,7 +450,6 @@ fn a_reset_of_one_lane_answers_for_it_and_leaves_the_others_where_they_were() {
     server.shutdown().unwrap();
 }
 
-/// A counter whose resets fail while it is told so.
 struct Balks(Counter, Arc<std::sync::atomic::AtomicBool>);
 
 impl Env for Balks {

@@ -1,11 +1,10 @@
-"""Named RLMesh-native spaces and optional Gymnasium conversions."""
+"""Observation and action spaces, and their conversion to and from Gymnasium's."""
 
 from __future__ import annotations
 
 from ..specs import SpaceSpec
 from ._base import Space
-from ._conversion import from_gymnasium_space, to_gymnasium_space
-from ._registry import space_from_spec
+from ._registry import from_gymnasium_space, space_from_spec, to_gymnasium_space
 from .box import Box
 from .dict import Dict
 from .discrete import Discrete

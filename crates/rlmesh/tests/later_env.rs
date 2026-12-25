@@ -1,5 +1,5 @@
-//! What this release's driver does with an env of a later one: each env here describes itself by
-//! table 1, as a later env must to a driver of this release, and says one thing more.
+//! Each env here describes itself by table 1, as a later env must to a driver of this release, and
+//! says one thing more.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -29,14 +29,14 @@ fn described(contract: EnvContract) -> LockstepDescription {
     rlmesh::lockstep::pair::describe(&ParticipantId::new("later").unwrap(), &mut map).unwrap()
 }
 
-/// The catalog env, its tags edited after its parts were built from today's.
+/// Its tags are edited after its parts were built from today's.
 fn tagged(edit: impl FnOnce(&mut serde_json::Value)) -> LockstepDescription {
     let mut contract = common::catalog_contract(1, AutoresetMode::Disabled);
     let mut description = described(contract.clone());
     let mut tags = common::catalog_tags();
     edit(&mut tags);
     contract.metadata.as_mut().unwrap().insert(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         common::native(&tags),
     );
     let info = description.parts[0].attrs.get_mut("gym_env").unwrap();
@@ -47,7 +47,6 @@ fn tagged(edit: impl FnOnce(&mut serde_json::Value)) -> LockstepDescription {
     description
 }
 
-/// Serves `description`, and answers everything else with the env failure `failure`.
 async fn serve(description: LockstepDescription, failure: &'static str) -> Serving {
     let description = Arc::new(description);
     let handler = handler_fn(move |call: Call| {

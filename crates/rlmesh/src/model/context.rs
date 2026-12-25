@@ -1,18 +1,12 @@
-//! The per-episode context a context-reading corner receives, and the
-//! model's episode store behind it.
-
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
 use super::types::predict_seed;
+use crate::settings::EPISODE_CAPACITY;
 use crate::spaces::SpaceSpec;
 use crate::{EnvContract, Error, Result};
-
-pub(crate) const EPISODE_CAPACITY: usize = 65_536;
-
-pub(crate) const EPISODE_CAPACITY_ENV: &str = "RLMESH_EPISODE_CAPACITY";
 
 /// One episode's free state, holding any `Send` value per key. It lives
 /// until the episode ends.
@@ -169,19 +163,9 @@ pub(crate) struct EpisodeStore {
     entries: HashMap<String, Entry>,
 }
 
-pub(crate) fn capacity_from(raw: Option<&str>) -> usize {
-    match raw.map(str::trim) {
-        Some(raw) if !raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit()) => {
-            raw.parse::<usize>().unwrap_or(usize::MAX).max(1)
-        }
-        _ => EPISODE_CAPACITY,
-    }
-}
-
 impl EpisodeStore {
-    pub(crate) fn from_env() -> EpisodeStore {
-        let raw = std::env::var(EPISODE_CAPACITY_ENV).ok();
-        EpisodeStore::with_capacity(capacity_from(raw.as_deref()))
+    pub(crate) fn from_env() -> Result<EpisodeStore> {
+        crate::settings::episode_capacity().map(EpisodeStore::with_capacity)
     }
 
     pub(crate) fn with_capacity(capacity: usize) -> EpisodeStore {
@@ -211,7 +195,7 @@ impl EpisodeStore {
                     "model already tracks {} live episodes; refusing episode {episode_id} \
                      rather than evicting another episode's live state. Either episode ends \
                      are not reaching this model, or the deployment runs more concurrent \
-                     episodes than {EPISODE_CAPACITY_ENV} allows",
+                     episodes than {EPISODE_CAPACITY} allows",
                     self.capacity
                 )));
             }
@@ -269,17 +253,6 @@ impl EpisodeStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn capacity_reads_digits_only_and_clamps_zero() {
-        assert_eq!(capacity_from(None), EPISODE_CAPACITY);
-        assert_eq!(capacity_from(Some("12")), 12);
-        assert_eq!(capacity_from(Some(" 7 ")), 7);
-        assert_eq!(capacity_from(Some("0")), 1);
-        assert_eq!(capacity_from(Some("-3")), EPISODE_CAPACITY);
-        assert_eq!(capacity_from(Some("ten")), EPISODE_CAPACITY);
-        assert_eq!(capacity_from(Some("")), EPISODE_CAPACITY);
-    }
 
     #[test]
     fn store_counts_predicts_fixes_the_seed_and_keeps_state() {

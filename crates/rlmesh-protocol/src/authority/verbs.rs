@@ -1,7 +1,6 @@
-//! The control verbs: [`Authority::apply_from`] checks and applies each one.
-
 use super::{Applied, Authority, AuthorityEvent, DetachReason, Grant, Identity, Seen, Verb};
 use crate::prelude::*;
+use crate::wire::authority::estop_refusal;
 use crate::wire::version::{PROTOCOL_MINOR, missing_features};
 use crate::wire::{
     BindingRecord, Command, CtlError, CtlStatus, LeaseToken, Mode, ParticipantId, ParticipantInfo,
@@ -9,7 +8,7 @@ use crate::wire::{
 };
 
 impl Authority {
-    /// Applies a verb as device `local`, generation 0: sans-IO tests and simulations.
+    /// As device `local`, generation 0: for tests and simulations.
     pub fn apply(&mut self, request: Request, now_ns: i64) -> Result<Applied, CtlError> {
         let local = Identity {
             device: crate::auth::LOCAL_DEVICE.into(),
@@ -18,7 +17,6 @@ impl Authority {
         self.apply_from(request, &local, now_ns)
     }
 
-    /// Applies a verb from `sender`.
     pub fn apply_from(
         &mut self,
         request: Request,
@@ -52,8 +50,9 @@ impl Authority {
                 now_ns,
                 &mut applied,
             )?,
-            Command::Detach => {
+            Command::Detach { moving, safe } => {
                 self.require_attached(&from)?;
+                self.leaves(&from, moving, &safe);
                 self.detach(
                     &from,
                     ReasonCode::HolderDetached,
@@ -146,8 +145,7 @@ impl Authority {
         Ok(applied)
     }
 
-    /// [`Self::apply_from`], minting `token` (from [`Self::reserve_token`]) if the verb mints
-    /// one.
+    /// `token` comes from `reserve_token`.
     pub fn apply_minting(
         &mut self,
         request: Request,
@@ -259,7 +257,7 @@ impl Authority {
             Mode::Estop if self.estop_latched => {
                 return Err(CtlError::new(
                     CtlStatus::EstopLatched,
-                    "e-stop is latched: clear it locally, then disarm and arm",
+                    estop_refusal(&self.mode_reason, self.now_ns),
                 ));
             }
             Mode::Estop => {
@@ -287,7 +285,7 @@ impl Authority {
             Mode::Estop if self.estop_latched => {
                 return Err(CtlError::new(
                     CtlStatus::EstopLatched,
-                    format!("e-stop is latched: clear it, disarm and arm before re-arming {robot}"),
+                    estop_refusal(&self.mode_reason, self.now_ns),
                 ));
             }
             mode => {
@@ -338,7 +336,7 @@ impl Authority {
             Mode::Estop if self.estop_latched => {
                 return Err(CtlError::new(
                     CtlStatus::EstopLatched,
-                    "e-stop is latched: clear it locally first",
+                    estop_refusal(&self.mode_reason, self.now_ns),
                 ));
             }
             _ => {
@@ -369,11 +367,15 @@ impl Authority {
                 "no latched e-stop to clear",
             ));
         }
-        if sender.device != crate::auth::LOCAL_DEVICE && self.estop_by.as_ref() != Some(&from) {
+        let own = self
+            .estop_by
+            .as_ref()
+            .is_some_and(|(by, device)| by == &from && device.as_ref() == Some(&sender.device));
+        if sender.device != crate::auth::LOCAL_DEVICE && !own {
             let by = self
                 .estop_by
                 .as_ref()
-                .map_or_else(|| "someone else".into(), ToString::to_string);
+                .map_or_else(|| "someone else".into(), |(by, _)| by.to_string());
             return Err(CtlError::new(
                 CtlStatus::Forbidden,
                 format!(

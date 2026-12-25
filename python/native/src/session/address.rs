@@ -6,12 +6,9 @@ use rlmesh_session::address::Address;
 
 use super::errors::address_err;
 
-/// Parses an address: a participant address,
-/// `[rlmesh://][host/][session/]participant`, or with `session=True` a
-/// session address, `[rlmesh://][host/][session]`, as
-/// `{"host", "port", "session", "participant"}` (`None` where it names
-/// none). A malformed or old form (`lockstep://`, a tenant segment) is the
-/// ValueError class, an upgrade's naming the new form.
+/// The ``host``, ``port``, ``session`` and ``participant`` of a participant address,
+/// ``[rlmesh://][host/][session/]participant``, or with ``session=True`` of a session address,
+/// ``[rlmesh://][host/][session]``. Raises ``ValueError`` for a malformed or old form.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -42,24 +39,22 @@ pub(super) fn parse_address<'py>(
     Ok(d)
 }
 
-/// Whether `text` is a v2 session or participant address rather than a v1
-/// endpoint (`host:port`, a port, `tcp://`, `unix://`, `https://`).
+/// Why ``text`` is no address of a program called something like ``name``, and what to write.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
         module = "rlmesh._rlmesh",
         python = r#"
-def is_v2_address(text: str) -> bool: ...
+def refused_address(text: str, name: str) -> str | None: ...
 "#
     )
 )]
 #[pyfunction]
-pub(super) fn is_v2_address(text: &str) -> bool {
-    rlmesh_session::address::is_v2_address(text)
+pub(super) fn refused_address(text: &str, name: &str) -> Option<String> {
+    rlmesh::binding::address_refusal(text, name)
 }
 
-/// An env's participant address: a lone `host:port` (or `:port`, keyed, or
-/// with the scheme) is short for `host:port/env`; anything else as given.
+/// An env's participant address: a lone ``host:port`` is short for ``host:port/env``.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -74,9 +69,7 @@ pub(super) fn env_address(text: &str) -> String {
     rlmesh_session::address::defaulting_participant(text, rlmesh_session::address::DEFAULT_ENV)
 }
 
-/// A fresh session for a run's local env, served in this process and called
-/// directly by the run's driver. `model` changes nothing: a served model is
-/// reached on a connection of its own.
+/// A fresh session for a run's local env. ``model`` changes nothing.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -88,7 +81,7 @@ def run_session(model: str | None = None) -> str: ...
 )]
 #[pyfunction]
 #[pyo3(signature = (model = None))]
-pub(super) fn run_session(model: Option<&str>) -> PyResult<String> {
+pub(super) fn run_session(model: Option<&str>) -> String {
     let _ = model;
-    rlmesh::lockstep::local_run_session().map_err(crate::lockstep::gym_err)
+    rlmesh::lockstep::local_run_session()
 }

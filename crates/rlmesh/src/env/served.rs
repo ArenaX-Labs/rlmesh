@@ -1,6 +1,3 @@
-//! [`ServedEnv`]: the env Core's `describe_json(served_env=)` reads instead
-//! of building a representative one.
-
 use std::fmt;
 
 use super::factory::MadeEnv;

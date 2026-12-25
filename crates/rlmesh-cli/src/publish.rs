@@ -1,6 +1,3 @@
-//! `rlmesh registry publish`: assemble pushed per-variant images into one OCI
-//! image index and push it as a version.
-
 mod build;
 mod imagetools;
 mod media;
@@ -25,9 +22,7 @@ use build::{Builder, DockerBuilder, build_args, checked_envelope, load_args, scr
 use imagetools::{DockerImagetools, Imagetools, existing_manifest};
 use source::{Child, attestation_errors, docker_list_error, resolve_source};
 use table::{write_build_table, write_table};
-use tags::{
-    Existing, TagState, check_tag, create_args, report_tags, same_index, tag_states, target_tags,
-};
+use tags::{Existing, TagState, check_tag, create_args, report_tags, tag_states, target_tags};
 use validate::{
     VariantImage, annotation_dropped, check_variants, index_disagreements, index_package,
 };
@@ -288,12 +283,9 @@ fn publish_manifest(
 
 #[derive(Debug)]
 enum ManifestPlan {
-    /// Build every variant, then publish.
     Build,
-    /// TARGET already holds the index assembled from the builds at the build tags
-    /// (each labelled as the file renders it), as an earlier publish that stopped
-    /// before pointing every tag leaves it: publish from those builds, pinned here,
-    /// without building.
+    /// TARGET already holds the index of these builds, as a publish that stopped before pointing
+    /// every tag leaves it: publish them without building.
     Finish(Vec<String>),
 }
 
@@ -313,7 +305,6 @@ fn manifest_plan(
         Unreadable(String),
         /// An earlier build of this variant, from the same label.
         Ours(Box<Child>),
-        /// Something else, at this digest.
         Other(String),
     }
     let builds: Vec<Build> = variants
@@ -350,7 +341,7 @@ fn manifest_plan(
                 .then(|| tools.create(&create_args(&[target.to_owned()], index, &checked, true)))
                 .and_then(Result::ok)
                 .and_then(|preview| serde_json::from_str::<Value>(&preview).ok());
-            if assembled.is_some_and(|assembled| same_index(raw, &assembled)) {
+            if assembled.is_some_and(|assembled| *raw == assembled) {
                 return Ok(ManifestPlan::Finish(sources));
             }
         }
@@ -718,7 +709,7 @@ fn push_target(
         )
     })?;
     let problem = explicit.and_then(|_| annotation_dropped(&raw)).or_else(|| {
-        (!same_index(&raw, index)).then(|| {
+        (raw != *index).then(|| {
             "an index other than the one assembled (its manifests, annotations or media \
                  type differ)"
                 .to_owned()

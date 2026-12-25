@@ -1,5 +1,3 @@
-//! Trial ordinals delivered through reset options.
-
 use crate::{Error, InfoDict, Result, Value};
 
 /// The reserved `trial_index` reset option, or `None` when absent.

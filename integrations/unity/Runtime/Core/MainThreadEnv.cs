@@ -9,11 +9,11 @@ namespace RLMesh.Unity
         private readonly Env env;
         internal MainThreadEnv(Env env) { this.env = env; }
 
-        public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) => MainThread.Run(() => env.Reset(seed, options));
-        public override StepResult Step(Value action) => MainThread.Run(() => env.Step(action));
-        public override void Plan(IReadOnlyList<Value> actions) => MainThread.Run(() => { env.Plan(actions); return true; });
-        public override Value Render() => MainThread.Run(env.Render);
-        public override void Close() => MainThread.Run(() => { env.Close(); return true; });
+        public override ResetResult Reset(long? seed, IReadOnlyDictionary<string, Value> options) => MainThread.Run(this, () => env.Reset(seed, options));
+        public override StepResult Step(Value action) => MainThread.Run(this, () => env.Step(action));
+        public override void Plan(IReadOnlyList<Value> actions) => MainThread.Run(this, () => { env.Plan(actions); return true; });
+        public override Value Render() => MainThread.Run(this, env.Render);
+        public override void Close() => MainThread.Run(this, () => { env.Close(); return true; }, last: true);
 
         public override EnvSpace ObservationSpace => env.ObservationSpace;
         public override EnvSpace ActionSpace => env.ActionSpace;

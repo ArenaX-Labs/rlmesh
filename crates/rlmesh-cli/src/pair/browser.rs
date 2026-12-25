@@ -1,7 +1,3 @@
-//! `rlmesh pair HOST --browser`: pairs a browser token as a device of its
-//! own, kept in `~/.config/rlmesh/browsers.toml` for this machine's
-//! rlmesh-gateway, and prints the page URL with the token once.
-
 use std::io::Write;
 
 use anyhow::{Context, Result};

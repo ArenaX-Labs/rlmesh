@@ -202,7 +202,20 @@ def test_box_integer_bounds_are_exact_to_the_full_64_bit_range() -> None:
     assert spaces.Box(0, 2**53 + 1, shape=[1], dtype="int64").high == 2**53 + 1
 
 
-def test_box_float_bounds_are_unchanged() -> None:
+@pytest.mark.parametrize("bound", [0.1, 0.2, 0.3, 0.05, 3.14159])
+def test_a_float_box_contains_its_own_bounds(bound: float) -> None:
+    from rlmesh import spaces
+
+    box = spaces.Box(-bound, bound, (1,), dtype="float32")
+    held = np.float32(bound)
+    assert box.contains(np.array([held]))
+    assert box.contains(np.array([-held]))
+    assert not box.contains(np.array([np.nextafter(held, np.float32(4))]))
+    assert box.high == float(held)
+    assert repr(box) == f"Box(-{bound}, {bound}, (1,), float32)"
+
+
+def test_box_bounds_that_the_dtype_holds_are_unchanged() -> None:
     from rlmesh import spaces
 
     box = spaces.Box(-1.5, 1.5, shape=[2], dtype="float32")
@@ -258,15 +271,15 @@ def test_from_spec_refuses_a_spec_of_another_kind(cls: str, spec_kind: str) -> N
         getattr(spaces, cls)(spec)
 
 
-def test_typed_uniform_box_bounds_read_as_scalars() -> None:
+def test_uniform_box_bounds_read_as_scalars() -> None:
     from rlmesh import spaces
 
     box = spaces.Box(0, 255, shape=[2, 2], dtype="uint8")
-    assert box.bounds_kind == "typed_uniform"
+    assert box.bounds_kind == "uniform"
     assert box.low == 0
     assert box.high == 255
     details = cast(dict[str, object], box.spec._to_dict()["details"])
-    assert details["low"] == [0]
+    assert details["low"] == 0
 
 
 def test_box_contains_requires_the_exact_shape() -> None:
@@ -283,6 +296,17 @@ def test_box_contains_requires_the_exact_shape() -> None:
     nested = spaces.Dict({"pos": box})
     assert nested.contains({"pos": [[0.5] * 3] * 2})
     assert not nested.contains({"pos": [0.5] * 6})
+
+
+def test_box_contains_no_image_in_the_other_layout() -> None:
+    from rlmesh import Tensor, spaces
+
+    image = spaces.Box(0, 255, shape=[4, 5, 3], dtype="uint8")
+    for shape, held in [([4, 5, 3], True), ([3, 4, 5], False)]:
+        frame = Tensor(bytes(60), shape, "uint8")
+        assert image.contains(frame) is held
+        assert spaces.Dict({"cam": image}).contains({"cam": frame}) is held
+        assert spaces.Tuple([image]).contains((frame,)) is held
 
 
 def test_tensor_element_count_overflow_is_a_value_error() -> None:
@@ -319,15 +343,15 @@ def test_box_contains_materializes_iterables_and_wrappers_once() -> None:
     assert not spaces.Box(0, 1, [1, 2]).contains(x for x in range(2))
 
 
-def test_dict_contains_checks_box_shape_inside_namedtuple() -> None:
+def test_a_dict_space_contains_no_namedtuple_as_in_gymnasium() -> None:
     from collections import namedtuple
 
     from rlmesh import spaces
 
     Child = namedtuple("Child", ["array"])
     space = spaces.Dict({"array": spaces.Box(0, 1, [2, 1])})
-    assert not space.contains(Child([0, 1]))
-    assert space.contains(Child([[0], [1]]))
+    assert space.contains({"array": [[0], [1]]})
+    assert not space.contains(Child([[0], [1]]))
 
 
 def test_a_failed_gymnasium_import_is_the_error_reported(
@@ -337,12 +361,19 @@ def test_a_failed_gymnasium_import_is_the_error_reported(
 
     from rlmesh import spaces
 
-    spec = spaces.Discrete(3).spec
+    space = spaces.Discrete(3)
     monkeypatch.setitem(sys.modules, "gymnasium", None)
     monkeypatch.setitem(sys.modules, "gym", None)
 
-    with pytest.raises(ImportError, match="gymnasium"):
-        spec.to_gym_space()
+    for convert in (
+        space.spec.to_gym_space,
+        space.to_gymnasium_space,
+        lambda: spaces.to_gymnasium_space(space),
+        lambda: spaces.from_gymnasium_space(object()),
+    ):
+        with pytest.raises(ImportError, match=r"rlmesh\[gymnasium\]") as error:
+            convert()
+        assert isinstance(error.value.__cause__, ImportError)
 
 
 @pytest.mark.parametrize("dtype", ["int8", "uint8", "int64", "uint64"])

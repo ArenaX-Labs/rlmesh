@@ -1,13 +1,4 @@
-"""Built-in debug viewer wiring for a :class:`~rlmesh.Binding`.
-
-A :class:`View` config plus the :class:`ViewerDriver` that, when a binding has
-``view=`` set, feeds the selected source to the native ``PyViewer`` (terminal +
-HTTP backends) each step. The sources are every observation image role the env
-**declares** (the first one shows by default: it rides the step response, so
-drawing it costs no extra round trip) plus the env's ``render()`` frame -- so the
-selector shows real role names, including custom ones. Strictly best-effort:
-any failure disables the viewer with a warning and never breaks the eval.
-"""
+"""The live viewer of a run. A failure in it warns and turns it off; it never breaks the run."""
 
 from __future__ import annotations
 
@@ -19,26 +10,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-#: The pretty human-render source label; listed first when the env supports it.
-#: Public vocabulary: ``cameras=["render"]`` on the recorder and
-#: the viewer's source selector both name the env ``render()`` frame with it.
+#: Public: the recorder's ``cameras`` and the viewer name the env's ``render()`` frame with it.
 RENDER_SOURCE = "render"
 
 
 @dataclass(frozen=True)
 class FrameSources:
-    """The frame sources one connected env offers, in display order.
-
-    The single discovery result shared by the live viewer and the recorder,
-    so the same env always yields the same camera vocabulary in the viewer
-    HUD and in an exported bundle.
+    """What a connected env can show, under the names the viewer and the recorder both use.
 
     Attributes:
-        roles: The env's declared image observation roles.
-        render_label: Label for the env ``render()`` source, or ``None`` when
-            the env exposes no rgb render mode. ``"render()"`` when a declared
-            role is itself named ``render`` (the role keeps the plain name).
-        render: Zero-arg thunk returning the ``render()`` frame, or ``None``.
+        roles: The env's declared image roles.
+        render_label: The name of its ``render()`` frame: ``"render"``, or ``"render()"`` when a
+            role has that name. ``None`` without an rgb render mode.
+        render: Returns the ``render()`` frame, or ``None``.
     """
 
     roles: tuple[str, ...]
@@ -47,31 +31,19 @@ class FrameSources:
 
     @property
     def labels(self) -> tuple[str, ...]:
-        """Every source label, render first -- the selector/camera vocabulary."""
+        """Every source's name, ``render()`` first."""
         head = (self.render_label,) if self.render_label is not None else ()
         return head + self.roles
 
     @property
     def default_label(self) -> str | None:
-        """The source a viewer shows first: the first declared image role.
-
-        A role is read off the observation the step already returned, while the
-        ``render()`` source costs one more env round trip per drawn frame, so
-        ``render()`` is the default only for an env that declares no image role.
-        ``None`` when the env offers no source at all.
-        """
+        """The first image role; ``render()``, which costs a round trip per frame, only without one."""
         if self.roles:
             return self.roles[0]
         return self.render_label
 
 
 def discover_frame_sources(contract: Any, client: Any) -> FrameSources:
-    """Discover the frame sources of a connected env (render + image roles).
-
-    The one place the render-vs-role name collision is resolved: a declared
-    image role named ``render`` keeps its plain name and the env ``render()``
-    source is labeled ``render()`` instead, so a role can never be shadowed.
-    """
     from ._read import env_image_roles
 
     roles = tuple(env_image_roles(contract))
@@ -84,40 +56,22 @@ def discover_frame_sources(contract: Any, client: Any) -> FrameSources:
 
 @dataclass(frozen=True)
 class View:
-    """How to show a live eval. Pass to ``bind`` as ``view=``.
+    """How to show a run live: ``view=`` of ``run`` and ``bind``.
 
-    The common cases are the string shorthands ``"terminal"`` / ``"http"`` /
-    ``"http:9000"`` / ``"both"``; construct a ``View`` directly only to tune.
+    ``"terminal"``, ``"http"``, ``"http:9000"`` and ``"both"`` do for the common cases.
 
     Attributes:
-        backend: Where to draw -- ``"terminal"`` (in-place half-blocks),
-            ``"http"`` (a local web page), or ``"both"``.
-        port: HTTP port for the ``"http"`` / ``"both"`` backends.
-        fps: Target frame rate; frames produced faster are dropped. This only
-            thins the drawing: the eval itself still runs flat out (see
-            ``step_hz``).
-        source: Which source to show first by label (a render label or an image
-            role); ``None`` shows the env's first declared image role, or its
-            ``render()`` frame when it declares none.
-        format: Encoding for HTTP frames, ``"jpeg"`` or ``"png"``.
-        quality: JPEG quality 1..100 (ignored for PNG).
-        hold: Keep the viewer up after the binding closes, showing the final frame
-            and HUD: ``True`` until you quit it (``q`` / ``Esc`` in the
-            terminal, the quit button on the HTTP page, or Ctrl-C), a number of
-            seconds to hold at most that long. ``False`` (the default) closes
-            the viewer with the binding. The hold follows only a binding that
-            closed normally: one closing on an error or ``KeyboardInterrupt``
-            skips it and raises at once. An unbounded hold needs someone to
-            quit it: with no interactive terminal (stdin not a tty, as in CI;
-            the terminal backend also needs stdout to be one) it is skipped
-            with a warning rather than blocking forever, on every backend. A
-            number of seconds is bounded and holds regardless.
-        step_hz: Pace the binding's env steps to at most this many per second,
-            so a fast sim plays back at a watchable rate (set it to the env's
-            control rate for real time). The binding sleeps after each
-            ``step`` until the next step is due; a step slower than the period
-            is never sped up, and the lost time is not made up with a burst.
-            ``None`` (the default) runs as fast as it can.
+        backend: ``"terminal"``, ``"http"`` (a local web page) or ``"both"``.
+        port: The web page's port.
+        fps: The most frames drawn per second. The run itself is not slowed; see ``step_hz``.
+        source: The source shown first, by name; ``None`` is the first image role, else ``render()``.
+        format: The web page's frames: ``"jpeg"`` or ``"png"``.
+        quality: JPEG quality, 1 to 100.
+        hold: Keep the last frame up after the run: ``True`` until you quit, or at most this many
+            seconds. ``True`` needs a terminal to quit from and is skipped without one. A run
+            that failed is not held.
+        step_hz: Run at most this many env steps per second, to watch a fast simulation at its
+            real rate. Lost time is not made up.
     """
 
     backend: str = "terminal"
@@ -160,7 +114,6 @@ class View:
 
 
 def resolve_view(view: object) -> View | None:
-    """Normalize the ``view=`` argument to a :class:`View` (or ``None`` = off)."""
     if view is None or view is False:
         return None
     if view is True:
@@ -193,13 +146,7 @@ def resolve_view(view: object) -> View | None:
 
 
 class ViewerDriver:
-    """Drive a native ``PyViewer`` from a binding.
-
-    Discovers the sources (render + declared image roles), then feeds the
-    selected one each step. ``clock`` and ``sleep`` pace steps and time the
-    hold; ``interactive``, when not ``None``, says whether someone can quit an
-    unbounded hold instead of asking the terminal.
-    """
+    """``interactive`` says whether someone can quit an unbounded hold, instead of asking the terminal."""
 
     def __init__(
         self,
@@ -344,7 +291,6 @@ class ViewerDriver:
         read: Callable[[object, object], object],
         selected: str | None,
     ) -> None:
-        """Fetch ``selected``'s frame for ``obs`` and hand it to the viewer."""
         frame = self._frame_for(obs, read, selected)
         if frame is None:
             return
@@ -357,7 +303,6 @@ class ViewerDriver:
         self._pv.feed_frame(data, width, height, channels)
 
     def _feed_hud(self, outcome_suffix: str = "") -> None:
-        """Push the last fed HUD fields (plus the current frame size)."""
         hud = self._last_hud
         if hud is None:
             return
@@ -379,14 +324,7 @@ class ViewerDriver:
         )
 
     def pace(self) -> float:
-        """Sleep until the next step is due under :attr:`View.step_hz`.
-
-        Called by the binding after each env step; returns the seconds slept
-        (``0.0`` with pacing off) so step timings can leave the sleep out.
-        Deadlines advance by one period per step, so steady pacing does not
-        drift; a step that overran its period restarts the schedule from now
-        instead of bursting to catch up.
-        """
+        """Wait for the next step under :attr:`View.step_hz`; a late step starts the schedule again, with no burst."""
         hz = self._view.step_hz
         if hz is None or self._quit:
             return 0.0
@@ -401,12 +339,6 @@ class ViewerDriver:
         return due - now
 
     def quit_requested(self) -> bool:
-        """Whether the viewer asked to stop the run (``q`` / ``Esc``; sticky).
-
-        The binding treats it as stop-early: the current episode is truncated
-        -- a real
-        Ctrl-C outside the viewer still raises ``KeyboardInterrupt``.
-        """
         return self._quit
 
     def _frame_for(
@@ -427,7 +359,6 @@ class ViewerDriver:
         return read(obs, item) if item is not None else None
 
     def _missed_render(self, exc: Exception) -> None:
-        """Warn, once per episode, that the env's ``render()`` failed for this frame."""
         hud = self._last_hud or {}
         episode = hud.get("episode", 0)
         if self._render_warned == episode:
@@ -441,11 +372,6 @@ class ViewerDriver:
         )
 
     def consume_skip(self) -> bool:
-        """Whether the viewer asked to end the current episode early (one-shot).
-
-        Best-effort like the rest of the driver: any failure (or no viewer) reads as
-        "no skip" and never disturbs the eval.
-        """
         if self._pv is None:
             return False
         try:
@@ -454,11 +380,7 @@ class ViewerDriver:
             return False
 
     def close(self, *, hold: bool = True) -> None:
-        """Tear the viewer down, after the :attr:`View.hold` wait when one is set.
-
-        ``hold=False`` skips that wait: the binding passes it when it is closing
-        because a step failed or was interrupted, so the error is not held back.
-        """
+        """``hold=False`` when the run failed, so that its error is not held back."""
         self._disabled = True
         if self._pv is not None:
             try:
@@ -471,15 +393,6 @@ class ViewerDriver:
                     self._pv = None
 
     def _hold(self) -> None:
-        """Keep serving the final frame and HUD until quit or the hold elapses.
-
-        Redraws the last observation once (its frame may have been throttled)
-        and again whenever the user switches source, so every source stays
-        browsable. Skipped when the user already quit the run, and an unbounded
-        hold is skipped (with a warning) when nobody could quit it (see
-        :meth:`_quittable`). Ctrl-C ends
-        the hold; any other failure warns and lets the viewer close.
-        """
         hold = self._view.hold
         if hold is False or self._quit or self._last_hud is None:
             return
@@ -520,13 +433,7 @@ class ViewerDriver:
 
 
 def _ttys_can_quit(backend: str, stdin: Any, stdout: Any) -> bool:
-    """Whether someone is there to end an unbounded hold.
-
-    The terminal backend reads ``q`` from stdin and draws on stdout, so it
-    needs both to be a tty. The http page has its own quit button, but a
-    process with no interactive stdin (CI, a detached job) has nobody
-    watching it either, so it needs a tty on stdin.
-    """
+    """The web page has a quit button, but without a terminal on stdin nobody is there to press it."""
     try:
         if backend in ("http", "both"):
             return bool(stdin.isatty())
@@ -536,13 +443,7 @@ def _ttys_can_quit(backend: str, stdin: Any, stdout: Any) -> bool:
 
 
 def _resolve_render(client: Any) -> Callable[[], object]:
-    """Resolve ``env.render()`` to a zero-arg call once, by signature.
-
-    Returns a thunk calling ``render(env_index=0)`` (RemoteEnv) or ``render()``
-    (gym/local), picked by inspecting the signature so the per-frame draw path
-    neither re-probes nor relies on catching ``TypeError`` to choose -- which
-    would also swallow a ``TypeError`` raised *inside* ``render()``.
-    """
+    """By signature, not by trying: that would also catch a ``TypeError`` raised inside ``render()``."""
     import inspect
 
     render = getattr(client, "render", None)
@@ -561,12 +462,9 @@ def _resolve_render(client: Any) -> Callable[[], object]:
 
 
 def normalize_frame(frame: object) -> Any:
-    """A render/read camera array (numpy / torch / jax) to a contiguous uint8 HWC array.
+    """A camera frame as a contiguous uint8 HWC array, ``None`` when it is not an image of 1, 3 or 4 channels.
 
-    Returns ``None`` for anything not a 1/3/4-channel HWC image. Range-normalizes a
-    float frame (``[0, 1]``, ``[-1, 1]``, or min-max) into ``[0, 255]``. Shared by the
-    live viewer (:func:`_to_hwc_u8`) and the recorder so a captured frame is identical
-    to what the viewer would draw.
+    A float frame's range is guessed: ``[0, 1]``, ``[-1, 1]``, ``[0, 255]``, else its own minimum and maximum.
     """
     import numpy as np
 
@@ -592,10 +490,6 @@ def normalize_frame(frame: object) -> Any:
 
 
 def _to_hwc_u8(frame: object) -> tuple[bytes, int, int, int] | None:
-    """A render/read camera array (numpy / torch / jax) to ``(bytes, H, W, C)`` uint8.
-
-    Returns ``None`` for anything not a 1/3/4-channel HWC image.
-    """
     array = normalize_frame(frame)
     if array is None:
         return None

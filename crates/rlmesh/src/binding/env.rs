@@ -1,29 +1,20 @@
-//! The wire-level env plumbing the Python binding serves through: the async
-//! request/result env traits, the lane host, the transport adapters and the
-//! request/result types. Authors use the sync [`crate::Env`] instead.
-
-pub use crate::binding::spaces::request::{
-    CloseResult, ResetRequest, ResetResult, StepRequest, StepResult,
+pub use crate::env::error::EnvRuntimeError;
+pub use crate::env::lanes::call_stop;
+pub use crate::env::request::{
+    RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest, StepResult,
 };
-pub use crate::binding::spaces::{CloseRequest, RenderFrame, RenderRequest, RenderResult};
-pub use crate::env::error::{EnvError, EnvErrorCode};
-pub use crate::env::lanes::LaneEnv;
 pub use crate::env::sync_wire::UNKNOWN_ENV_ID;
 pub use crate::env::traits::{Env, VectorEnv};
-pub use crate::env::types::{
-    CloseResult as VectorCloseResult, EpisodeMetadata, ResetRequest as VectorResetRequest,
-    ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
-    StepResult as VectorStepResult,
+pub use crate::env::vector_request::{
+    ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
+    StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 pub use crate::env::wire::{WireEnvAdapter, WireLaneAdapter};
 pub use crate::timing::{EndpointPhases, lane_skew_ns};
 
-/// The any-arity remote env client both shared clients wrap, and how it dials.
 pub use crate::env::client::{CoreConnect, EnvClientCore};
 
-/// Wait without flattening a stopped server's serve error into a misuse error.
-/// `None` means timeout; `Some(result)` means stopped, even when `result` is an
-/// error.
+/// `None` is a timeout; `Some` is a stop, its serve error included.
 pub fn env_server_wait(
     server: &crate::EnvServer,
     timeout: Option<std::time::Duration>,
@@ -31,30 +22,15 @@ pub fn env_server_wait(
     server.wait_outcome(timeout)
 }
 
-/// Refuses a contract whose declared chunk is not a whole number of actions in range, as the
-/// ValueError class, before anything serves it.
 pub fn check_env_chunk(contract: &rlmesh_spaces::EnvContract) -> crate::Result<()> {
     crate::clock::declared_env_chunk(contract)
         .map(|_| ())
         .map_err(crate::Error::invalid_argument)
 }
 
-/// Validate a required session participant address.
-pub fn normalize_connect_address(address: Option<&str>) -> crate::Result<String> {
-    crate::env::client::normalize_connect_address(address)
-}
+pub use crate::env::client::normalize_connect_address;
 
-/// A client timeout in seconds: `None` and zero are no timeout; negative or
-/// non-finite is the ValueError class naming `field`.
-pub fn client_timeout_from_secs(
-    value: Option<f64>,
-    field: &str,
-) -> crate::Result<Option<std::time::Duration>> {
-    crate::env::client::timeout_from_secs(value, field)
-}
+/// `None` and zero are no timeout.
+pub use crate::env::client::timeout_from_secs as client_timeout_from_secs;
 
-/// Decode a wire PNG render frame to `(shape, raw uint8)`; an undecodable frame
-/// is the ProtocolException class.
-pub fn decode_render_frame(png: &[u8]) -> crate::Result<(Vec<usize>, Vec<u8>)> {
-    crate::env::client::decode_render_frame(png)
-}
+pub use crate::env::client::decode_render_frame;

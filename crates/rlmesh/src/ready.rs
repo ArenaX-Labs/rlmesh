@@ -1,25 +1,19 @@
-//! The moment a served env or model can answer: the address a peer dials it
-//! at, and `RLMESH_READY_FILE`, the file a launcher waits on.
+#![allow(missing_docs)]
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
-/// The environment variable naming the ready file.
 pub const READY_FILE_ENV: &str = "RLMESH_READY_FILE";
 
-/// A served participant that can answer requests. No key or identity: the
-/// address is redacted.
+/// No key or identity: the address is redacted.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Ready {
     /// `env` or `model`.
     pub kind: &'static str,
-    /// Its participant name.
     pub participant: String,
-    /// Where a peer dials it, key left out (`host:port#…/name`).
+    /// Without its key (`host:port#…/name`).
     pub address: String,
-    /// Its session's port.
     pub port: Option<u16>,
-    /// This process.
     pub pid: u32,
 }
 
@@ -41,13 +35,9 @@ impl Ready {
     }
 }
 
-/// A serve to announce once it can answer: the address it was asked to
-/// serve at, and the ready file to write ([`ready_file_from_env`]).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Announce {
-    /// The address serving was asked for (`0.0.0.0:7447/env`).
     pub requested: String,
-    /// Where to write the ready file.
     pub file: Option<PathBuf>,
     pub(crate) banner: Option<std::time::Instant>,
 }
@@ -62,7 +52,6 @@ impl std::fmt::Debug for Announce {
 }
 
 impl Announce {
-    /// Announce a serve of `requested`, with the ready file a launcher set.
     pub fn from_env(requested: &str) -> Announce {
         Announce {
             requested: requested.to_owned(),
@@ -82,16 +71,14 @@ impl Announce {
 
 type Hook = Arc<dyn Fn(&Ready) + Send + Sync>;
 
-static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+/// A lock that another thread reads under at a fork can still be read in the child.
+static HOOK: RwLock<Option<Hook>> = RwLock::new(None);
 
-/// Call `hook` as each served participant becomes ready (`None` clears it):
-/// a binding prints its serving line there.
+/// `None` clears it.
 pub fn set_ready_hook(hook: Option<Hook>) {
-    *HOOK.lock().unwrap_or_else(PoisonError::into_inner) = hook;
+    *HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
 }
 
-/// The ready file this process's served participants write, if a launcher
-/// set one.
 pub fn ready_file_from_env() -> Option<PathBuf> {
     std::env::var_os(READY_FILE_ENV)
         .filter(|path| !path.is_empty())
@@ -110,7 +97,7 @@ impl Drop for Announced {
 }
 
 pub(crate) fn announce(ready: &Ready, file: Option<PathBuf>) -> Announced {
-    let hook = HOOK.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let hook = HOOK.read().unwrap_or_else(PoisonError::into_inner).clone();
     if let Some(hook) = hook {
         hook(ready);
     }

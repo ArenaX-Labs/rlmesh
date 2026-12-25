@@ -1,5 +1,3 @@
-//! A canned registry and the fixtures the publish tests share.
-
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
@@ -16,20 +14,15 @@ use crate::cli::PublishArgs;
 use crate::image_check::PACKAGE_LABEL;
 use crate::render::Style;
 
-/// Canned registry contents, in the shapes `docker buildx imagetools inspect`
-/// prints for `.Manifest` and `.Image`.
 #[derive(Default)]
 pub(super) struct FakeRegistry {
     pub(super) manifests: RefCell<BTreeMap<String, String>>,
     pub(super) raws: RefCell<BTreeMap<String, String>>,
     pub(super) configs: BTreeMap<String, String>,
     pub(super) created: RefCell<Vec<Vec<String>>>,
-    /// Applied to each index a push assembles before it is stored, as a registry or
-    /// docker that loses part of it would.
-    pub(super) mangle: Cell<Option<fn(&mut Value)>>,
-    /// Tags a push fails on (recorded, nothing stored), as a registry that rejects
-    /// or drops the request would.
-    pub(super) failing: RefCell<Vec<String>>,
+    /// Applied to each index before it is stored, as a registry that loses part of it would.
+    pub(super) lose_on_store: Cell<Option<fn(&mut Value)>>,
+    pub(super) failing_tags: RefCell<Vec<String>>,
 }
 
 fn assembled(registry: &FakeRegistry, args: &[String]) -> (Vec<String>, Value) {
@@ -100,7 +93,10 @@ impl Imagetools for FakeRegistry {
         if args.iter().any(|a| a == "--dry-run") {
             return Ok(format!("{}\n", serde_json::to_string_pretty(&index)?));
         }
-        if let Some(tag) = tags.iter().find(|tag| self.failing.borrow().contains(tag)) {
+        if let Some(tag) = tags
+            .iter()
+            .find(|tag| self.failing_tags.borrow().contains(tag))
+        {
             return Err(anyhow!(
                 "ERROR: failed to push {tag}: 503 Service Unavailable"
             ));
@@ -127,8 +123,8 @@ impl Imagetools for FakeRegistry {
         let raw = match copied {
             Some(raw) => raw,
             None => {
-                if let Some(mangle) = self.mangle.get() {
-                    mangle(&mut index);
+                if let Some(lose) = self.lose_on_store.get() {
+                    lose(&mut index);
                 }
                 serde_json::to_string_pretty(&index)?
             }
@@ -144,7 +140,6 @@ pub(super) fn digest(seed: char) -> String {
     format!("sha256:{}", seed.to_string().repeat(64))
 }
 
-/// The digest of a manifest stored as `raw`, as a registry computes it.
 pub(super) fn sha256(raw: &str) -> String {
     let hex: String = Sha256::digest(raw.as_bytes())
         .iter()
@@ -153,7 +148,6 @@ pub(super) fn sha256(raw: &str) -> String {
     format!("sha256:{hex}")
 }
 
-/// A BuildKit push: an index of one image plus its attestation manifest.
 pub(super) fn buildkit_index(image: &str, platform: (&str, &str)) -> Value {
     json!({
         "schemaVersion": 2,
@@ -184,8 +178,6 @@ pub(super) const MODEL: &[&str] = &["python", "-m", "rlmesh.serve", "pi0:Policy"
 pub(super) const ENV: &[&str] = &["python", "-m", "rlmesh.serve", "--env", "sim:Env"];
 
 impl FakeRegistry {
-    /// Register `reference` as a BuildKit index (when `index_digest` is set) or a
-    /// bare manifest, with `config` as its image's config.
     pub(super) fn add(
         &mut self,
         reference: &str,
@@ -242,8 +234,6 @@ impl FakeRegistry {
             .map_or_else(|| reference.to_owned(), |(key, _)| key.clone())
     }
 
-    /// Store `raw` under `reference` as a registry would: at the sha256 of its
-    /// bytes, docker's view adding that digest and the size.
     pub(super) fn store(&self, reference: &str, raw: &str) {
         let mut view: Value = serde_json::from_str(raw).unwrap();
         view["digest"] = Value::from(sha256(raw));
@@ -254,9 +244,7 @@ impl FakeRegistry {
             .insert(reference.to_owned(), raw.to_owned());
     }
 
-    /// Make the manifest at the digest `tag` points at read as `raw`, for every tag
-    /// holding that digest (they are one manifest), while docker's view, digest
-    /// included, stays as it was.
+    /// Docker's view, digest included, stays as it was.
     pub(super) fn set_raw_at_digest(&self, tag: &str, raw: &str) {
         let digest = self.digest_of(tag);
         let repository = Reference::parse(tag).unwrap().repository;
@@ -276,7 +264,6 @@ impl FakeRegistry {
         }
     }
 
-    /// The digest `reference` points at.
     pub(super) fn digest_of(&self, reference: &str) -> String {
         let view: Value = serde_json::from_str(&self.manifest(reference).unwrap()).unwrap();
         view["digest"].as_str().unwrap().to_owned()
@@ -293,7 +280,6 @@ impl FakeRegistry {
             .insert(reference.to_owned(), raw.to_owned());
     }
 
-    /// The non-dry-run `create` calls.
     pub(super) fn pushes(&self) -> usize {
         self.created
             .borrow()
@@ -377,7 +363,6 @@ pub(super) const SOURCES: &[&str] = &[
     "reg.example/ns/pi0:v3-jax",
 ];
 
-/// A `variant`-only package label for a child keyed `key`.
 pub(super) fn keyed(key: &str) -> String {
     oci_config(
         &[],
@@ -392,12 +377,8 @@ pub(super) fn version_json(dir: &tempfile::TempDir, raw: &str) -> std::path::Pat
     path
 }
 
-/// Describes the variant ENVELOPE in describe-label JSON.
 pub(super) const ENVELOPE: &str = r#"{"schema_version":1,"kind":"model"}"#;
 
-/// Builds nothing: answers each build with the digest seeded for its variant
-/// key (read off the label argument) and each local build with the envelope
-/// seeded for its key (else [`ENVELOPE`]), recording the arguments.
 #[derive(Default)]
 pub(super) struct FakeBuilder {
     pub(super) digests: BTreeMap<String, char>,

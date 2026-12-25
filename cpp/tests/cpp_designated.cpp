@@ -18,18 +18,18 @@ constexpr size_t field_count(Fields... fields) {
 }
 // A field added to a C struct changes its count: give the C++ struct the field too.
 static_assert(field_count<RLMeshImageTag>() == 6);
-static_assert(field_count<RLMeshStateTag>() == 11);
-static_assert(field_count<RLMeshField>() == 12);
+static_assert(field_count<RLMeshStateTag>() == 12);
+static_assert(field_count<RLMeshField>() == 13);
 static_assert(field_count<RLMeshSplit>() == 3);
 static_assert(field_count<RLMeshTextTag>() == 3);
 static_assert(field_count<RLMeshImage>() == 31);
-static_assert(field_count<RLMeshStatePart>() == 34);
+static_assert(field_count<RLMeshStatePart>() == 35);
 static_assert(field_count<RLMeshState>() == 9);
 static_assert(field_count<RLMeshText>() == 5);
 static_assert(field_count<RLMeshCustom>() == 3);
 static_assert(field_count<RLMeshActuator>() == 26);
 static_assert(field_count<RLMeshEnvTagsDesc>() == 4);
-static_assert(field_count<RLMeshModelSpecDesc>() == 12);
+static_assert(field_count<RLMeshModelSpecDesc>() == 13);
 
 void every_field_reaches_the_declaration() {
   using namespace rlmesh::adapters;
@@ -45,6 +45,7 @@ void every_field_reaches_the_declaration() {
                                        .part = "arm",
                                        .provenance = Provenance::Estimated,
                                        .polarity = Polarity::Open,
+                                       .unit = 0.5,
                                        .labels = {"x", "y", "z"}},
                               TextTag{.role = INSTRUCTION}}},
        {"flat", Split{.fields = {{.dim = 2},
@@ -56,6 +57,7 @@ void every_field_reaches_the_declaration() {
                                   .part = "base",
                                   .provenance = Provenance::Privileged,
                                   .polarity = Polarity::Close,
+                                  .unit = 0.25,
                                   .labels = {"a", "b", "c", "d"}}}}}},
       {.components =
            {{.role = ACTION_DELTA_ROT,
@@ -108,26 +110,27 @@ void every_field_reaches_the_declaration() {
                        .crop_mode = CropMode::Slice,
                        .jpeg_quality = 95}},
        {"state",
-        State{.components = {{.role = EEF_ROT,
-                              .dim = 3,
-                              .encoding = {RotationEncoding::Rot6d, RotationEncoding::AxisAngle},
-                              .frame = Frame::World,
-                              .range = Range{-1, 1},
-                              .part = "arm",
-                              .provenance = {Provenance::Sensed, Provenance::Estimated},
-                              .optional = true,
-                              .fill = 0.5,
-                              .scale = 2,
-                              .offset = 0,
-                              .post_rotate = Rotation{RotationEncoding::QuatXyzw, {0, 0, 0, 1}}},
-                             {.role = GRIPPER_POS, .polarity = Polarity::Open, .index = 0u},
-                             {.role = JOINT_POS,
-                              .dim = 2,
-                              .axis_scale = {1, 2},
-                              .axis_offset = {0, 1},
-                              .labels = {"a", "b"}},
-                             {.role = ACTION_GRIPPER, .source = PartSource::Action},
-                             {.dim = 2, .fill = 1}},
+        State{.components =
+                  {{.role = EEF_ROT,
+                    .dim = 3,
+                    .encoding = {RotationEncoding::Rot6d, RotationEncoding::AxisAngle},
+                    .frame = Frame::World,
+                    .range = Range{-1, 1},
+                    .part = "arm",
+                    .provenance = {Provenance::Sensed, Provenance::Estimated},
+                    .optional = true,
+                    .fill = 0.5,
+                    .scale = 2,
+                    .offset = 0,
+                    .post_rotate = Rotation{RotationEncoding::QuatXyzw, {0, 0, 0, 1}}},
+                   {.role = GRIPPER_POS, .polarity = Polarity::Open, .unit = 0.125, .index = 0u},
+                   {.role = JOINT_POS,
+                    .dim = 2,
+                    .axis_scale = {1, 2},
+                    .axis_offset = {0, 1},
+                    .labels = {"a", "b"}},
+                   {.role = ACTION_GRIPPER, .source = PartSource::Action},
+                   {.dim = 2, .fill = 1}},
               .pad_to = 32,
               .dtype = rlmesh::DType::Float64,
               .reshape = {1, 32},
@@ -140,8 +143,8 @@ void every_field_reaches_the_declaration() {
                        .custom_encoding =
                            CustomEncoding{RotationEncoding::Rot6d, "mine", "m:f", "m:t"}}}},
       {Projection::DropAction, Projection::SelectState, Projection::RebindCamera,
-       Projection::FlipGripper, Projection::ConvertUnits},
-      10);
+       Projection::FlipGripper, Projection::ConvertUnits, Projection::ChangeRate},
+      10, 20);
   assert(spec == ModelSpec::from_json(SPEC_JSON));
 
   const EnvTags extra(StateTag{.role = EEF_POS, .extra = R"({"frame": "tool"})"}, {});

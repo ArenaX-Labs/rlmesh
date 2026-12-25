@@ -77,7 +77,6 @@ fn released() -> bool {
     true
 }
 
-/// Whether the reserve is held, taking it again if the heap has room.
 pub(crate) fn room() -> bool {
     if !RESERVE.load(Ordering::Acquire).is_null() {
         return true;

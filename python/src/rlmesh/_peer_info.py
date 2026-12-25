@@ -1,4 +1,4 @@
-"""Best-effort collection of this Python runtime's identity for the handshake."""
+"""What this Python runtime says of itself in a description. Best effort: nothing here raises."""
 
 from __future__ import annotations
 
@@ -44,7 +44,6 @@ def _normalize_os(system: str) -> str:
 
 
 def _framework_versions() -> dict[str, str]:
-    """Versions of installed frameworks, from distribution metadata only."""
     versions: dict[str, str] = {}
     for name in _FRAMEWORK_DISTRIBUTIONS:
         try:
@@ -64,8 +63,6 @@ def _package_version() -> str:
 
 
 class PeerInfoDict(TypedDict):
-    """Advisory handshake identity collected from the Python runtime."""
-
     component: str
     language: str
     language_version: str
@@ -77,11 +74,6 @@ class PeerInfoDict(TypedDict):
 
 
 def collect_peer_info() -> PeerInfoDict:
-    """Gather this Python runtime's advisory handshake identity.
-
-    Returns a dict suitable for ``rlmesh._rlmesh._set_python_peer_info(**info)``.
-    Every value is best-effort; this function never raises.
-    """
     return PeerInfoDict(
         component=_COMPONENT,
         language="python",
@@ -94,39 +86,4 @@ def collect_peer_info() -> PeerInfoDict:
     )
 
 
-def register_python_peer_info(extra: dict[str, str] | None = None) -> None:
-    """Install the collected identity into the native handshake builder.
-
-    ``extra`` adds advisory key/value facts to the handshake ``PeerInfo.extra``
-    map beside the build keys (the serve entrypoint stamps its startup phase
-    marks this way). Each call replaces the whole override, so pass everything
-    the peer should report.
-
-    Best-effort and idempotent: a missing native symbol or any collection error
-    is swallowed so importing the package never fails over advisory diagnostics.
-    """
-    try:
-        from ._rlmesh import _set_python_peer_info  # type: ignore[attr-defined]
-    except Exception:
-        return
-
-    try:
-        info = collect_peer_info()
-        _set_python_peer_info(
-            language=info["language"],
-            language_version=info["language_version"],
-            package_version=info["package_version"],
-            os=info["os"],
-            os_version=info["os_version"],
-            arch=info["arch"],
-            framework_versions=info["framework_versions"],
-            extra=dict(extra or {}),
-        )
-    except Exception:
-        return
-
-
-__all__ = [
-    "collect_peer_info",
-    "register_python_peer_info",
-]
+__all__ = ["collect_peer_info"]

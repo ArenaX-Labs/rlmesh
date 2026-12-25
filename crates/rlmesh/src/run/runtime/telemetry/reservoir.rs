@@ -1,5 +1,4 @@
-//! Fixed-capacity sample reservoir (Vitter's Algorithm R) backing each metric
-//! series, bounding memory while keeping the subsample representative.
+//! Vitter's Algorithm R: a bounded, representative subsample.
 
 pub(super) const DEFAULT_RESERVOIR_CAPACITY: usize = 8192;
 

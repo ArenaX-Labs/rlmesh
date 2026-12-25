@@ -1,11 +1,11 @@
-//! [`Metadata`] on the wire.
+#![allow(missing_docs)]
 
 use rlmesh_spaces::{MetaMap, MetaValue};
 
 use super::{Metadata, Value};
 use crate::{Result, Tensor};
 
-pub(crate) fn metadata_to_wire(map: &Metadata) -> Result<MetaMap> {
+pub fn metadata_to_wire(map: &Metadata) -> Result<MetaMap> {
     map.iter()
         .map(|(key, value)| Ok((key.to_string(), value_to_wire(value)?)))
         .collect()
@@ -34,7 +34,7 @@ pub(crate) fn lowered(info: &MetaMap) -> MetaMap {
         .collect()
 }
 
-pub(crate) fn metadata_from_wire(map: MetaMap) -> Metadata {
+pub fn metadata_from_wire(map: MetaMap) -> Metadata {
     map.into_iter()
         .map(|(key, value)| (key, value_from_wire(value)))
         .collect()

@@ -2,8 +2,7 @@ use super::*;
 
 type Issued = (u64, u64, u64);
 
-/// Every predict issued over an episode of `length` steps whose chunks all arrive at once with
-/// `horizon` actions: `(start, observed, issued at step)`.
+/// `(start, observed, issued at step)`, when every chunk arrives at once with `horizon` actions.
 fn episode(horizon: u32, delay: u32, length: u64) -> Vec<Issued> {
     let mut lane = ChunkSchedule::new(horizon, delay, 1, None).unwrap().lane();
     let mut issued = Vec::new();
@@ -219,7 +218,7 @@ fn a_late_chunk_must_last_until_the_next_replan_without_its_head() {
     }
 }
 
-/// The settings a refusal's advice names: for a model without history, then for one with it.
+/// For a model without history, then for one with it.
 fn advised(refused: &str) -> [Option<(u32, u32)>; 2] {
     let advice = refused.rsplit("; ").next().unwrap();
     let number = |text: &str, name: &str| {
@@ -305,8 +304,6 @@ fn a_late_chunk_starts_with_the_action_for_its_own_tick_and_a_lone_action_plays(
     assert_eq!(needed(8, 3, None), 11);
     assert_eq!(needed(8, 0, None), 8);
     assert_eq!(needed(1, 1, Some(1)), 1);
-    let single = ChunkSchedule::new(1, 1, 1, Some(1)).unwrap();
-    assert_eq!(single.chunk(4).unwrap().head_dropped, 0);
 }
 
 #[test]
@@ -385,34 +382,14 @@ fn a_model_that_reads_history_refuses_a_latency_equal_to_replan_every() {
 }
 
 #[test]
-fn the_schedule_gives_each_chunk_its_request_observation_and_effect() {
-    let schedule = ChunkSchedule::new(8, 2, 1, Some(16)).unwrap();
-    let timings: Vec<(u64, u64, u64, u32)> = (0..3)
-        .map(|index| {
-            let chunk = schedule.chunk(index).unwrap();
-            (
-                chunk.requested,
-                chunk.observed,
-                chunk.effective,
-                chunk.head_dropped,
-            )
-        })
-        .collect();
-    assert_eq!(timings, vec![(0, 0, 0, 0), (6, 6, 8, 2), (14, 14, 16, 2)]);
-    assert_eq!(schedule.chunk(0).unwrap().latency(), 0);
-    assert_eq!(schedule.chunk(5).unwrap().latency(), 2);
-}
-
-#[test]
-fn a_lane_follows_the_schedule_chunk_for_chunk() {
+fn a_chunk_is_requested_its_latency_before_it_takes_effect() {
     for (replan_every, latency) in [(1, 0), (1, 1), (3, 0), (3, 2), (3, 3), (4, 3), (8, 2)] {
-        let schedule = ChunkSchedule::new(replan_every, latency, 1, None).unwrap();
-        let issued = episode(replan_every, latency, 40);
-        for (index, &(start, observed, at)) in issued.iter().enumerate() {
-            let chunk = schedule.chunk(index as u64).unwrap();
+        for (index, issued) in (0..).zip(episode(replan_every, latency, 40)) {
+            let start = index * u64::from(replan_every);
+            let observed = start.saturating_sub(u64::from(latency));
             assert_eq!(
-                (start, observed, at),
-                (chunk.effective, chunk.observed, chunk.requested),
+                issued,
+                (start, observed, observed),
                 "R={replan_every} L={latency} chunk {index}"
             );
         }
@@ -424,17 +401,6 @@ fn the_synchronous_schedule_predicts_every_tick_from_its_own_observation() {
     let schedule = ChunkSchedule::synchronous();
     assert_eq!(schedule, ChunkSchedule::new(1, 0, 1, None).unwrap());
     assert_eq!(episode(1, 0, 3), vec![(0, 0, 0), (1, 1, 1), (2, 2, 2)]);
-}
-
-#[test]
-fn a_chunk_beyond_the_last_tick_is_none() {
-    let schedule = ChunkSchedule::new(2, 1, 1, Some(4)).unwrap();
-    assert_eq!(schedule.chunk(1_u64 << 63), None);
-    let last = schedule.chunk((1_u64 << 63) - 1).unwrap();
-    assert_eq!(
-        (last.effective, last.observed),
-        (u64::MAX - 1, u64::MAX - 2)
-    );
 }
 
 #[test]

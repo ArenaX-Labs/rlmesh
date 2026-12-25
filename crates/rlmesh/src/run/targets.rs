@@ -1,8 +1,5 @@
-//! The model and env a run or binding takes.
-
 use std::fmt;
 
-use crate::env::client::Lendable;
 use crate::{
     Env, EnvFactory, EnvFactoryExt, EnvServer, Kwargs, MadeEnv, Model, RemoteEnv, RemoteVectorEnv,
     Result, VectorEnv,
@@ -78,8 +75,7 @@ impl<F: EnvFactory> ErasedFactory for Factory<'_, F> {
     }
 
     fn local_edition(&self) -> Result<String> {
-        let declared = crate::editions::declared_edition(F::edition(), F::workflow_edition())?;
-        crate::editions::resolve_workflow_edition(declared.as_deref())
+        crate::editions::resolve_workflow_edition(F::edition().as_deref())
     }
 }
 
@@ -95,7 +91,7 @@ pub(crate) enum EnvKind<'a> {
     Address(String),
     Adapted(Box<dyn crate::binding::model::EnvAdapter>),
     Server(&'a EnvServer),
-    Remote(&'a mut (dyn Lendable + Send + 'a)),
+    Remote(&'a str),
     Env(&'a mut (dyn Env + Send + 'a)),
     Vector(&'a mut (dyn VectorEnv + Send + 'a)),
     Factory(Box<dyn ErasedFactory + Send + 'a>),
@@ -134,13 +130,13 @@ impl<'a> From<&'a EnvServer> for EnvTarget<'a> {
 
 impl<'a> From<&'a mut RemoteEnv> for EnvTarget<'a> {
     fn from(env: &'a mut RemoteEnv) -> Self {
-        EnvTarget(EnvKind::Remote(env))
+        EnvTarget(EnvKind::Remote(env.address()))
     }
 }
 
 impl<'a> From<&'a mut RemoteVectorEnv> for EnvTarget<'a> {
     fn from(env: &'a mut RemoteVectorEnv) -> Self {
-        EnvTarget(EnvKind::Remote(env))
+        EnvTarget(EnvKind::Remote(env.address()))
     }
 }
 
@@ -158,11 +154,9 @@ impl fmt::Debug for EnvTarget<'_> {
                 write!(f, "EnvTarget({:?})", crate::address::redact(address))
             }
             EnvKind::Server(server) => write!(f, "EnvTarget({server})"),
-            EnvKind::Remote(env) => write!(
-                f,
-                "EnvTarget(<remote {}>)",
-                crate::address::redact(env.remote_address())
-            ),
+            EnvKind::Remote(address) => {
+                write!(f, "EnvTarget(<remote {}>)", crate::address::redact(address))
+            }
             EnvKind::Env(_) => f.write_str("EnvTarget(<env>)"),
             EnvKind::Vector(_) => f.write_str("EnvTarget(<vector env>)"),
             EnvKind::Factory(_) => f.write_str("EnvTarget(<factory>)"),

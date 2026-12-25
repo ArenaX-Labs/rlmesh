@@ -402,10 +402,6 @@ fn selection_and_when_rules() {
     assert!(!RecordWhen::Successes.keeps(Verdict::Failure));
     assert!(!RecordWhen::Successes.keeps(Verdict::Unknown));
     assert_eq!(episode_dir(12), "episodes/ep000012");
-    assert_eq!(
-        episode_video(12, "wrist cam", RecordStream::Perturbed),
-        "episodes/ep000012/video/wrist_cam.perturbed.mp4"
-    );
 }
 
 struct Staggered {
@@ -680,6 +676,148 @@ fn episodes_of_a_lane_endpoint_record_their_own_lane() {
         episode_rows(&bundle.join("workloads/c0001/attempts/a001")),
         [(0, 4), (0, 4), (1, 4), (1, 4)]
     );
+}
+
+/// Fails the run at the end of the episode of seed 1, before the recorder hears of it.
+struct Failing(Box<dyn RunHooks>);
+impl RunHooks for Failing {
+    fn on_run_start(&mut self, context: std::sync::Arc<dyn RunContext>) -> Result<()> {
+        self.0.on_run_start(context)
+    }
+    fn on_episode_start(&mut self, episode: i64, seed: Option<i64>) -> Result<crate::Flow> {
+        self.0.on_episode_start(episode, seed)
+    }
+    fn on_episode_end(&mut self, result: &crate::EpisodeResult) -> Result<()> {
+        if result.seed == Some(1) {
+            return Err(crate::Error::Runtime("boom".into()));
+        }
+        self.0.on_episode_end(result)
+    }
+    fn artifacts(&mut self) -> Option<super::ArtifactTap> {
+        self.0.artifacts()
+    }
+}
+
+#[test]
+fn a_run_after_a_failed_one_overwrites_no_episode_and_lists_its_own() {
+    let mut recorder = Recorder::new(RecorderOptions::default()).unwrap();
+    let capture = recorder
+        .capture(
+            "policy",
+            "scene",
+            RecorderCaptureOptions {
+                record: Some(RecordSpec::default()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut hooks = Failing(capture);
+    let mut run = |seeds: Vec<i64>| {
+        let mut env = Scene {
+            episode: 0,
+            step: 0,
+        };
+        still().run(
+            &mut env,
+            RunOptions {
+                seeds: Some(seeds),
+                hooks: Some(&mut hooks),
+                ..Default::default()
+            },
+        )
+    };
+    run(vec![0, 1, 2]).unwrap_err();
+    run(vec![10, 11]).unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    let bundle = recorder
+        .export_(out.path().join("bundle"), RecorderExportOptions::default())
+        .unwrap();
+    let root = bundle.join("workloads/c0001/attempts/a001/episodes");
+    let kept = [(1, 0), (3, 10), (4, 11)];
+    for (number, seed) in kept {
+        let episode = read_json(&root.join(format!("ep{number:06}/episode.json")));
+        assert_eq!(episode["seed"], seed);
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), kept.len());
+    let listed: Vec<_> = recorder.workloads()[0]
+        .episodes
+        .iter()
+        .map(|episode| (episode.index + 1, episode.seed))
+        .collect();
+    assert_eq!(listed, kept.map(|(number, seed)| (number, Some(seed))));
+}
+
+struct Seeded(Scene);
+impl Env for Seeded {
+    fn observation_space(&self) -> Space {
+        self.0.observation_space()
+    }
+    fn action_space(&self) -> Space {
+        self.0.action_space()
+    }
+    fn reset(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&InfoDict>,
+    ) -> Result<(Value, InfoDict)> {
+        let (observation, mut info) = self.0.reset(seed, options)?;
+        info.insert("seed", 7_i64);
+        Ok((observation, info))
+    }
+    fn step(&mut self, action: Option<Value>) -> Result<(Value, f64, bool, bool, InfoDict)> {
+        self.0.step(action)
+    }
+}
+
+#[test]
+fn an_episode_is_recorded_under_the_runs_seed_before_the_envs() {
+    for (seeds, recorded) in [(Some(vec![41]), 41), (None, 7)] {
+        let mut recorder = Recorder::new(RecorderOptions::default()).unwrap();
+        let mut capture = recorder
+            .capture(
+                "policy",
+                "scene",
+                RecorderCaptureOptions {
+                    record: Some(RecordSpec::default()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut env = Seeded(Scene {
+            episode: 0,
+            step: 0,
+        });
+        still()
+            .run(
+                &mut env,
+                RunOptions {
+                    seeds,
+                    hooks: Some(&mut *capture),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let bundle = recorder
+            .export_(out.path().join("bundle"), RecorderExportOptions::default())
+            .unwrap();
+        let episode = "workloads/c0001/attempts/a001/episodes/ep000001/episode.json";
+        assert_eq!(read_json(&bundle.join(episode))["seed"], recorded);
+        let result = &read_json(&bundle.join("result.json"))["workloads"][0];
+        assert_eq!(result["episodes"][0]["seed"], recorded);
+    }
+}
+
+fn still() -> Model {
+    Model::new(
+        |_: Value| Ok(Value::List(vec![Value::Float(0.)])),
+        ModelOptions {
+            spec: Some(crate::NO_ADAPTER),
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 struct Ending(Box<dyn RunHooks>);

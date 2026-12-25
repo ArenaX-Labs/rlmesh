@@ -1,16 +1,6 @@
-"""BYO model container entrypoint: serve a policy on an RLMesh session.
+"""Serves your policy in a container, at ``RLMESH_ADDRESS`` as ``RLMESH_NAME``.
 
-You write a Dockerfile (see the sibling ``Dockerfile``) and this entrypoint, and
-RLMesh runs the image. The container hosts a session on ``RLMESH_ADDRESS``
-(default ``0.0.0.0:7447``) and serves the policy in it as ``RLMESH_NAME``
-(default ``model``); a client runs it with ``rlmesh.Model(address).run(env)``
-at the address its launcher made, or
-``rlmesh.SandboxModel("image://<tag>").run(env)`` managed -- and RLMesh Managed
-runs the same image. ``docker push`` the tag to a registry it can reach.
-
-The lazy path: skip this file entirely and set the Dockerfile ENTRYPOINT to
-``python -m rlmesh.serve my_pkg:MyPolicy`` -- it serves the MyPolicy model below
-with no hand-written serve loop.
+The ENTRYPOINT ``python -m rlmesh.serve my_pkg:MyPolicy`` does the same without ``main``.
 """
 
 from __future__ import annotations
@@ -23,8 +13,7 @@ from rlmesh.serve import serve_model
 
 class MyPolicy(Model):
     def load(self) -> None:
-        # Load weights INTO self (a baked path or mount, from_pretrained, ...).
-        # Keep heavy imports inside here, not at module top.
+        # Load your weights into self, with the heavy imports in here, not at the top.
         self.bias = 0
 
     def predict(self, observation: object) -> int:

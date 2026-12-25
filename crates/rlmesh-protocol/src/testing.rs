@@ -1,6 +1,5 @@
-//! The test binary's allocator: the system's, except that a thread may make
-//! every allocation of at least some size fail, as a board's fragmented heap
-//! does, to reach the paths that handle it.
+//! A thread may make every allocation of at least some size fail, as a board's fragmented heap
+//! does.
 
 // A global allocator is unsafe to implement; this one exists only in the test binary.
 #![allow(unsafe_code)]

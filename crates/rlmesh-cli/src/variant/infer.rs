@@ -1,6 +1,3 @@
-//! What an image's CUDA/ROCm markers and describe label say about its
-//! accelerator, and declarations those markers contradict.
-
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -11,25 +8,19 @@ use super::declaration::Variant;
 use super::requires::{Requirement, Requires, requires_vendor};
 use crate::image_check::{CheckReport, DESCRIBE_LABEL, ImageConfig};
 
-/// What an image says about its accelerator without declaring it, read the way
-/// the parser reads an undeclared image.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inferred {
-    /// `accel` (`cuda`, `rocm`, `cpu`; absent when the image carries both CUDA and
-    /// ROCm markers) and `framework` (from the describe label).
+    /// No `accel` when the image carries both CUDA and ROCm markers.
     pub facets: BTreeMap<String, String>,
     pub requires: Requires,
-    /// The CUDA toolkit found, as major.minor.
+    /// `major.minor`.
     pub cuda: Option<String>,
-    /// The ROCm version found, as major.minor.
+    /// `major.minor`.
     pub rocm: Option<String>,
-    /// What the inference was read from, for the report.
     pub evidence: String,
 }
 
 impl Inferred {
-    /// The key an undeclared child of an index is named for when its platform has
-    /// several: `cuda12`, `rocm6`, `cpu`, else `default`.
     pub fn stack_key(&self) -> String {
         let major = |version: &Option<String>| {
             version
@@ -86,10 +77,6 @@ const FRAMEWORK_PACKAGES: [(&str, &str); 4] = [
     ("tensorflow", "tensorflow"),
 ];
 
-/// Infer an image's accelerator from its markers: `CUDA_VERSION` (else the
-/// `cuda>=X.Y` in `NVIDIA_REQUIRE_CUDA`) means NVIDIA with `accel.cuda>=X.Y`;
-/// `ROCM_VERSION` means AMD; without either, a torch build tag in the describe
-/// label (`2.3.0+cu121`, `+rocm6.0`) decides; else a CPU image.
 pub fn infer(config: &ImageConfig) -> Inferred {
     let mut out = Inferred::default();
     let mut evidence = Vec::new();
@@ -226,7 +213,6 @@ pub(super) fn marker_vendor_warning(
     }
 }
 
-/// `variant_requires_vs_env`: a declaration the image's own markers contradict.
 pub(super) fn check_against_markers(
     variant: &Variant,
     config: &ImageConfig,

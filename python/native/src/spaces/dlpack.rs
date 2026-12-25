@@ -13,7 +13,6 @@ pub(crate) static DLTENSOR_VERSIONED_NAME: &CStr = c"dltensor_versioned";
 pub(crate) static USED_DLTENSOR_NAME: &CStr = c"used_dltensor";
 pub(crate) static USED_DLTENSOR_VERSIONED_NAME: &CStr = c"used_dltensor_versioned";
 
-/// Wrap the facade's owned export in the capsule flavor requested by Python.
 pub(crate) fn export<'py>(
     py: Python<'py>,
     tensor: &Tensor,
@@ -58,8 +57,7 @@ pub(crate) fn export<'py>(
     }
 }
 
-/// Import either capsule flavor. The facade copies and consumes on success;
-/// failed imports leave the capsule and its producer ownership unchanged.
+/// A failed import leaves the capsule and its owner as they were.
 pub(crate) fn import_tensor(obj: &Bound<'_, PyAny>) -> PyResult<Tensor> {
     let capsule = if is_capsule(obj, DLTENSOR_NAME) || is_capsule(obj, DLTENSOR_VERSIONED_NAME) {
         obj.clone()
@@ -119,7 +117,7 @@ unsafe extern "C" fn legacy_capsule_destructor(capsule: *mut pyo3::ffi::PyObject
     // SAFETY: Python invokes this destructor on a live capsule. Only an
     // unconsumed capsule owns its managed tensor and may call its deleter.
     unsafe {
-        // A renamed (`used_dltensor`) capsule belongs to the consumer; free only if never consumed.
+        // A renamed capsule is its consumer's to free.
         let pointer = pyo3::ffi::PyCapsule_GetPointer(capsule, DLTENSOR_NAME.as_ptr());
         if pointer.is_null() {
             pyo3::ffi::PyErr_Clear();

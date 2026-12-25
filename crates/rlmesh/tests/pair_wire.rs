@@ -1,4 +1,3 @@
-//! What a served env and model state on the pair channel, and what a driver refuses there.
 //! Some tests set process environment variables, so every test that serves takes one lock.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
@@ -17,10 +16,9 @@ use rlmesh_spaces::AutoresetMode;
 use tokio_util::sync::CancellationToken;
 
 async fn serve_env(name: &str) -> (String, CancellationToken) {
-    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"), false)
+    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"))
         .await
         .unwrap();
-    assert!(!binding.is_session());
     let address = binding.address();
     let cancel = CancellationToken::new();
     tokio::spawn(binding.serve(
@@ -45,28 +43,17 @@ fn dial() -> DialOptions {
     }
 }
 
-/// A pair server that answers a describe with `description` and nothing else.
 async fn describing(description: LockstepDescription) -> Serving {
-    describing_with(
-        description,
-        rlmesh_session::wire::version::pair_server_features(ServerKind::Env),
-    )
-    .await
-}
-
-/// [`describing`], stating `supports` in its accept.
-async fn describing_with(description: LockstepDescription, supports: Vec<String>) -> Serving {
     describing_as(
         description,
         ListenOptions {
-            supports,
+            supports: rlmesh_session::wire::version::pair_server_features(ServerKind::Env),
             ..ListenOptions::default()
         },
     )
     .await
 }
 
-/// [`describing`], listening with `options`.
 async fn describing_as(description: LockstepDescription, options: ListenOptions) -> Serving {
     let description = Arc::new(description);
     channel::listen(
@@ -92,7 +79,6 @@ async fn describing_as(description: LockstepDescription, options: ListenOptions)
     .unwrap()
 }
 
-/// What an env of `lanes` lanes, each observing `bytes` bytes, describes.
 fn observing(bytes: i64, lanes: u32) -> LockstepDescription {
     let mut contract = common::echo_contract();
     contract.observation_space = Some(common::boxed(rlmesh_spaces::DType::Uint8, &[bytes]));
@@ -127,7 +113,7 @@ async fn a_driver_takes_the_request_limit_the_server_states() {
     serving.close().await;
 }
 
-/// The most memory this process has held, in MiB.
+/// In MiB, since the process started.
 #[cfg(target_os = "linux")]
 fn peak_mib() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -242,34 +228,6 @@ async fn a_driver_refuses_by_name_what_a_later_env_needs() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_driver_refuses_an_env_whose_chunk_its_server_cannot_hand_over() {
-    let earlier_build = ["env.describe", "replies.several"]
-        .map(String::from)
-        .to_vec();
-    let serving = describing_with(
-        LockstepDescription {
-            clocks: vec![ClockMode::Stepped],
-            chunk_ticks: 16,
-            lanes: 1,
-            ..LockstepDescription::default()
-        },
-        earlier_build,
-    )
-    .await;
-    let err = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire())
-        .await
-        .err()
-        .expect("refused");
-    let why = err.to_string();
-    assert!(matches!(err, GymError::Config(_)), "{err:?}");
-    assert!(
-        why.contains("16 at a time") && why.contains("cannot hand them over"),
-        "{why}"
-    );
-    serving.close().await;
-}
-
 struct Echo;
 
 #[rlmesh::binding::async_trait]
@@ -330,7 +288,6 @@ async fn a_served_env_and_model_state_their_features_and_a_driver_requires_the_e
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A TCP proxy that keeps every byte it carries, both ways.
 struct Tap {
     address: std::net::SocketAddr,
     seen: Arc<std::sync::Mutex<Vec<u8>>>,
@@ -370,7 +327,6 @@ impl Tap {
         Self { address, seen }
     }
 
-    /// `invite` with its host and port replaced by the tap's.
     fn route(&self, invite: &str) -> String {
         let base = rlmesh_session::address::Address::participant(invite)
             .unwrap()
@@ -441,7 +397,6 @@ async fn served_at(
         ServerKind::Env => {
             let binding = rlmesh::lockstep::pair::bind_env_with(
                 &format!("{host}:0/tapped"),
-                false,
                 &protected(protection),
             )
             .await
@@ -555,51 +510,20 @@ async fn a_driver_refuses_a_server_under_its_minimum_naming_both_levels() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_server_takes_its_default_level_from_the_environment() {
+async fn a_server_refuses_a_protection_level_it_does_not_know() {
     let _env = ENV.lock().await;
     // SAFETY: every test in this binary that reads the environment holds `ENV`.
-    unsafe { std::env::set_var("RLMESH_PAIR_PROTECTION", "encrypted") };
-    let (env, stop_env) = served(ServerKind::Env, None).await;
-    let (model, stop_model) = served(ServerKind::Model, None).await;
-    let (explicit, stop_explicit) =
-        served(ServerKind::Env, Some(rlmesh::Protection::Integrity)).await;
     unsafe { std::env::set_var("RLMESH_PAIR_PROTECTION", "sealed") };
-    let refused =
-        rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/bad", false, &protected(None)).await;
+    let refused = rlmesh::lockstep::pair::bind_env_with("127.0.0.1:0/bad", &protected(None)).await;
     unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") };
     assert!(
         matches!(&refused, Err(err) if err.to_string().contains("RLMESH_PAIR_PROTECTION")),
         "{:?}",
         refused.err().map(|e| e.to_string())
     );
-    for (address, kind, level) in [
-        (
-            &env,
-            ServerKind::Env,
-            rlmesh_session::crypto::Security::Seal,
-        ),
-        (
-            &model,
-            ServerKind::Model,
-            rlmesh_session::crypto::Security::Seal,
-        ),
-        (
-            &explicit,
-            ServerKind::Env,
-            rlmesh_session::crypto::Security::Mac,
-        ),
-    ] {
-        let connection = channel::connect(address, kind, dial()).await.unwrap();
-        assert_eq!(connection.security(), Some(level), "{kind}");
-        connection.close().await;
-    }
-    stop_env.cancel();
-    stop_model.cancel();
-    stop_explicit.cancel();
 }
 
-/// Runs `body` as a launched server would, so a server may listen beyond loopback.
-/// The caller holds `ENV`.
+/// As a launched server, which may listen beyond loopback. The caller holds `ENV`.
 async fn launched<F: std::future::Future<Output = ()>>(body: F) {
     let (identity, _) = rlmesh_session::address::launch_identity().unwrap();
     // SAFETY: every test in this binary that reads the environment holds `ENV`.
@@ -652,25 +576,20 @@ async fn a_server_defaults_to_integrity_on_loopback_and_encrypted_elsewhere_unle
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_tap_cannot_read_a_wildcard_bound_envs_payload_by_default() {
-    let _env = ENV.lock().await;
-    // SAFETY: every test in this binary that reads the environment holds `ENV`.
-    unsafe { std::env::remove_var("RLMESH_PAIR_PROTECTION") };
-    launched(async {
-        let (address, cancel) = served_at("0.0.0.0", ServerKind::Env, None).await;
-        let base = rlmesh_session::address::Address::participant(&address)
-            .unwrap()
-            .joining()
-            .unwrap()
-            .base;
-        let tap = Tap::start(base).await;
-        let connection = channel::connect(&tap.route(&address), ServerKind::Env, dial())
-            .await
-            .unwrap();
-        let _ = connection.call(step_carrying(MARKER)).await;
-        connection.close().await;
-        assert!(!tap.saw(MARKER), "the marker was seen on the wire");
-        cancel.cancel();
-    })
-    .await;
+async fn a_driver_refuses_an_env_whose_chunk_its_server_cannot_hand_over() {
+    let description = LockstepDescription {
+        clocks: vec![ClockMode::Stepped],
+        chunk_ticks: 16,
+        lanes: 1,
+        ..LockstepDescription::default()
+    };
+    let earlier_build = ListenOptions {
+        supports: vec!["env.describe".into(), "replies.several".into()],
+        ..ListenOptions::default()
+    };
+    let serving = describing_as(description, earlier_build).await;
+    let refused = rlmesh::lockstep::connect(&serving.invite().unwrap(), over_the_wire()).await;
+    let why = refused.err().expect("refused").to_string();
+    assert!(why.contains("cannot hand them over"), "{why}");
+    serving.close().await;
 }

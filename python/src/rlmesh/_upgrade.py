@@ -10,46 +10,26 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-def refuse_v1_address(where: str, address: str) -> None:
-    """Refuse ``address`` when it is a v1 endpoint (0.2 uses session addresses).
-
-    A bare ``host:port`` is an env's address (short for ``host:port/env``):
-    callers expand it first (``_client._endpoint.env_address``).
-    """
-    from ._client._endpoint import redact_address
-    from ._rlmesh import is_v2_address
-
-    scheme, separator, _ = address.strip().partition("://")
-    legacy_scheme = bool(separator) and scheme not in {"rlmesh", "lockstep"}
-    if not legacy_scheme and is_v2_address(address):
-        return
-    port = address.strip()
-    if port.isascii() and port.isdigit():
-        raise ValueError(
-            f'{where}({port!r}): "{port}" is a bare port, which names no host: write '
-            f'":{port}" for this machine\'s port {port} (or "host:{port}")'
-        )
-    raise ValueError(
-        f"{where}({redact_address(address)!r}): v1 endpoints need RLMesh 0.1; "
-        "serve with rlmesh.serve / pass the session address"
-    )
-
-
 def removed(old: str, new: str) -> NoReturn:
-    """Refuse the 0.1 call ``old``, naming ``new``."""
     raise TypeError(f"{old} is gone in rlmesh 0.2: {new}")
 
 
 def removed_keyword(
     old: str, new: str
 ) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
-    """Refuse the 0.1 keyword ``old`` on the decorated call, naming ``new``."""
+    return misplaced_keyword(old, f"is gone in rlmesh 0.2: {new}")
+
+
+def misplaced_keyword(
+    old: str, why: str
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """``call(old=...)`` is a ``TypeError`` that goes on with ``why``."""
 
     def decorate(call: Callable[_P, _R]) -> Callable[_P, _R]:
         @functools.wraps(call)
         def refusing(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             if old in kwargs:
-                removed(f"{call.__name__}({old}=...)", new)
+                raise TypeError(f"{call.__name__}({old}=...) {why}")
             return call(*args, **kwargs)
 
         return refusing
@@ -64,8 +44,18 @@ PREFETCH_LEAD = (
 )
 
 
+CLOCK_SETTINGS = {
+    name: f"is a setting of the clock: pass clock=rlmesh.Clock.stepped({name}=...)"
+    for name in ("replan_every", "latency")
+}
+BIND_HAS_NO_CLOCK = (
+    "is not for a binding, whose env waits for the model: pass replan_every=..., the one "
+    "setting of a clock that it takes"
+)
+
+
 def Session(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
-    """Removed in 0.2: ``model.bind(target)`` returns a :class:`Binding`."""
+    """Removed in 0.2: use ``model.bind(target)``."""
     _ = args, kwargs
     removed(
         "Session",
@@ -75,7 +65,7 @@ def Session(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
 
 
 def session(*args: object, **kwargs: object) -> NoReturn:
-    """Removed in 0.2: ``model.bind(target)`` drives a model on one env by hand."""
+    """Removed in 0.2: use ``model.bind(target)``."""
     _ = args, kwargs
     removed(
         "rlmesh.session(model, env)",
@@ -85,7 +75,7 @@ def session(*args: object, **kwargs: object) -> NoReturn:
 
 
 def model_session(self: object, *args: object, **kwargs: object) -> NoReturn:
-    """Removed in 0.2: ``model.bind(target)`` drives a model on one env by hand."""
+    """Removed in 0.2: use ``model.bind(target)``."""
     _ = self, args, kwargs
     removed(
         "Model.session(env)",
@@ -95,7 +85,7 @@ def model_session(self: object, *args: object, **kwargs: object) -> NoReturn:
 
 
 def RemoteModel(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
-    """Removed in 0.2: ``Model(address)`` wraps a model served elsewhere."""
+    """Removed in 0.2: use ``Model(address)``."""
     _ = args, kwargs
     removed(
         "RemoteModel(...)",
@@ -105,11 +95,13 @@ def RemoteModel(*args: object, **kwargs: object) -> NoReturn:  # noqa: N802
 
 
 __all__ = [
+    "BIND_HAS_NO_CLOCK",
+    "CLOCK_SETTINGS",
     "PREFETCH_LEAD",
     "RemoteModel",
     "Session",
+    "misplaced_keyword",
     "model_session",
-    "refuse_v1_address",
     "removed",
     "removed_keyword",
     "session",

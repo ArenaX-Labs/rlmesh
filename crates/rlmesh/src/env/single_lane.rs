@@ -1,12 +1,8 @@
-//! A one-lane vector env served as a scalar env.
-
 use super::batch::{batch1, info0, lane_frame, lane0};
-use super::sync_wire::{UNKNOWN_ENV_ID, autoreset_mode, observation_misfit};
+use super::sync_wire::{AUTORESET_KEY, UNKNOWN_ENV_ID, autoreset_mode, observation_misfit};
 use super::{Env, VectorEnv, VectorSeed};
 use crate::spaces::Space;
 use crate::{Error, InfoDict, Metadata, Result, Value};
-
-const AUTORESET_KEY: &str = "autoreset_mode";
 
 pub(crate) struct SingleLaneEnv {
     env: Box<dyn VectorEnv + Send>,

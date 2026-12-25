@@ -1,5 +1,3 @@
-//! Running a model against an env: runs, bindings, hooks and results.
-
 pub(crate) mod hooks;
 pub(crate) mod read;
 pub use read::{FrameSources, ReadFn, ReadItem, Reader, RenderFn};
@@ -13,22 +11,26 @@ mod results;
 pub(crate) mod routes;
 pub mod runtime;
 mod targets;
+mod wall;
 
 pub use bind::Binding;
 pub(crate) use cadence::default_cadence;
-pub use cadence::{CadenceDecl, EnvChunk, Replan, replan_cadence};
+pub use cadence::{CadenceDecl, Replan};
+pub(crate) use cadence::{EnvChunk, replan_cadence};
 pub use hooks::{Flow, RunContext, RunFrame, RunHooks};
 pub(crate) use options::check_horizon;
 pub use options::{BindOptions, RunOptions, max_episode_from_secs, resolve_execution_horizon};
 pub use results::{EpisodeResult, RunResult, RunResultSaveOptions, StepEvent, TelemetryRow};
 pub(crate) use results::{success_rate, success_rate_of};
 pub use targets::{EnvTarget, ModelTarget, RANDOM_SAMPLE, RandomSample};
+pub use wall::{Priority, Resume, RunMode, WallRun};
 
 use crate::drive;
 pub(crate) use native::Mode;
 use targets::ModelKind;
 
 use crate::{Env, Error, Model, Result, VectorEnv};
+pub(crate) use wall::run_was_interrupted;
 
 pub(crate) enum LoopbackEnv {
     Env(Box<dyn Env + Send>),
@@ -36,9 +38,8 @@ pub(crate) enum LoopbackEnv {
 }
 
 impl Model {
-    /// Drive this model against `env` on the native runtime loop and return the result.
-    /// The run borrows the model (it stays open) and the env (closed only on `close_env`);
-    /// hooks run on this thread. One run at a time per model.
+    /// Drive this model against `env` and return the result. The model stays open, and the env too
+    /// unless `close_env` is set. Hooks run on this thread. One run at a time per model.
     pub fn run<'e>(
         &self,
         env_or_address: impl Into<EnvTarget<'e>>,
@@ -69,8 +70,8 @@ impl Model {
         .await
     }
 
-    /// Bind this model to `env` and step it by hand, as Python's `Model.bind`: connects
-    /// now, serving a local env in this process for the binding's life.
+    /// Bind this model to `env` and step it by hand. Connects now, serving a local env in this
+    /// process for the binding's life.
     pub fn bind<'a>(
         &'a self,
         target: impl Into<EnvTarget<'a>>,
@@ -80,9 +81,8 @@ impl Model {
     }
 }
 
-/// Drive `model` against `env` to completion on the native loop: a
-/// [`Model`], a model served on a session ([`RemoteModel`](crate::RemoteModel)
-/// at its participant address) or [`RANDOM_SAMPLE`].
+/// Drive `model` against `env`: a [`Model`], a [`RemoteModel`](crate::RemoteModel) at its
+/// participant address or [`RANDOM_SAMPLE`].
 pub fn run<'a>(
     model: impl Into<ModelTarget<'a>>,
     env: impl Into<EnvTarget<'a>>,
@@ -105,16 +105,10 @@ pub async fn run_async<'a>(
 fn driven(model: ModelTarget<'_>) -> Result<native::Driven<'_>> {
     Ok(match model.0 {
         ModelKind::Model(model) => native::Driven::Local(model),
-        ModelKind::Remote(model) if crate::address::is_v2(model.address()) => {
-            native::Driven::Served(model)
-        }
-        ModelKind::Remote(model) => {
-            return Err(Error::invalid_argument(format!(
-                "run: {:?} is a v1 model endpoint, which rlmesh 0.2 no longer dials; reach a \
-                 served model by its participant address (e.g. 'lab:7447/openpi')",
-                model.address()
-            )));
-        }
+        ModelKind::Remote(model) => match crate::address::refusal(model.address(), "policy") {
+            Some(why) => return Err(Error::invalid_argument(format!("run: {why}"))),
+            None => native::Driven::Served(model),
+        },
         ModelKind::Random => native::Driven::Random,
         ModelKind::Prepared(model) => native::Driven::Prepared(model),
     })
@@ -129,7 +123,8 @@ pub fn bind<'a>(
     Binding::create(model.into(), env.into(), options)
 }
 
-pub(crate) fn run_prepared(
+#[doc(hidden)]
+pub fn run_prepared(
     model: crate::binding::model::PreparedModel,
     env: EnvTarget<'_>,
     options: RunOptions<'_>,
@@ -143,7 +138,8 @@ pub(crate) fn run_prepared(
     ))
 }
 
-pub(crate) fn bind_prepared<'a>(
+#[doc(hidden)]
+pub fn bind_prepared<'a>(
     model: crate::binding::model::PreparedModel,
     env: EnvTarget<'a>,
     options: BindOptions<'a>,
@@ -151,9 +147,8 @@ pub(crate) fn bind_prepared<'a>(
     Binding::create(ModelTarget(ModelKind::Prepared(model)), env, options)
 }
 
-pub(crate) fn adapted_env(
-    adapter: Box<dyn crate::binding::model::EnvAdapter>,
-) -> EnvTarget<'static> {
+#[doc(hidden)]
+pub fn adapted_env(adapter: Box<dyn crate::binding::model::EnvAdapter>) -> EnvTarget<'static> {
     EnvTarget(targets::EnvKind::Adapted(adapter))
 }
 

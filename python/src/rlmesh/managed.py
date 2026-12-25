@@ -1,9 +1,7 @@
 """Submit and read evaluations on a managed RLMesh platform.
 
-Authentication comes from the signed-in ``rlmesh`` CLI (``rlmesh login``), or
-from ``RLMESH_API_KEY`` when set. Requests and responses are the platform's own
-JSON shapes; ``EvaluationRequest`` in the platform's OpenAPI contract lists
-every field a request accepts.
+Signs in as the ``rlmesh`` CLI (``rlmesh login``), or with ``RLMESH_API_KEY``. Requests and
+responses are the platform's own JSON.
 """
 
 from __future__ import annotations
@@ -40,12 +38,10 @@ def _variable(name: str) -> str | None:
 
 
 class Client:
-    """A thin client over the platform's ``/v1`` HTTP API.
+    """A client of the platform's ``/v1`` HTTP API.
 
-    ``Client()`` uses the CLI's default profile; ``Client(profile="staging")``
-    another one. Pass ``url`` and ``token`` to bypass the CLI entirely
-    (``RLMESH_API_KEY`` with ``RLMESH_PLATFORM_URL`` does the same from the
-    environment).
+    ``Client()`` uses the CLI's default profile. ``url`` and ``token``, or ``RLMESH_PLATFORM_URL``
+    and ``RLMESH_API_KEY``, go around the CLI.
     """
 
     def __init__(
@@ -70,7 +66,7 @@ class Client:
         return self._url or ""
 
     def get(self, path: str, **query: Any) -> Any:
-        """``GET /v1/...``; ``query`` values may be lists for repeatable keys."""
+        """``GET /v1/...``; a list in ``query`` repeats its key."""
         return self._request("GET", path, query=query)
 
     def post(self, path: str, body: Mapping[str, Any] | None = None) -> Any:
@@ -82,15 +78,15 @@ class Client:
         return self._request("PATCH", path, body=body)
 
     def preview(self, request: Mapping[str, Any]) -> dict[str, Any]:
-        """Validate and size a request without launching it."""
+        """Check and size a request without launching it."""
         return self.post("/v1/evaluation-previews", request)
 
     def submit(self, request: Mapping[str, Any]) -> dict[str, Any]:
-        """Launch an evaluation; returns ``{"id", "status", "warnings", ...}``."""
+        """Launch an evaluation; returns its ``id``, ``status`` and ``warnings``."""
         return self.post("/v1/evaluations", request)
 
     def evaluation(self, eval_id: str) -> dict[str, Any]:
-        """One evaluation: status, progress, request, and effective config."""
+        """One evaluation: status, progress, request and effective config."""
         return self.get(f"/v1/evaluations/{eval_id}")
 
     def evaluations(
@@ -101,7 +97,7 @@ class Client:
         q: str | None = None,
         limit: int = 100,
     ) -> Iterator[dict[str, Any]]:
-        """Iterate evaluations newest first, following pagination."""
+        """Every evaluation, newest first; ``limit`` is the page size."""
         query: dict[str, Any] = {"limit": limit}
         if status:
             query["status"] = status
@@ -125,7 +121,7 @@ class Client:
         timeout: float | None = None,
         progress: bool = True,
     ) -> dict[str, Any]:
-        """Poll until the evaluation reaches a terminal status."""
+        """Poll until the evaluation has ended, however it ended."""
         deadline = None if timeout is None else time.monotonic() + timeout
         last = ""
         while True:
@@ -149,11 +145,11 @@ class Client:
         return self.post(f"/v1/evaluations/{eval_id}/cancellations", {})
 
     def scores(self, eval_id: str, *, group_by: str = "task") -> dict[str, Any]:
-        """Outcome rollups grouped by task, scenario, benchmark, perturbation, or model."""
+        """Outcomes by task, scenario, benchmark, perturbation or model."""
         return self.get(f"/v1/evaluations/{eval_id}/scores", groupBy=group_by)
 
     def metrics(self, eval_id: str) -> dict[str, Any]:
-        """Throughput and timing rollups over every task."""
+        """Throughput and timing over every task."""
         return self.get(f"/v1/evaluations/{eval_id}/metrics")
 
     def _request(
@@ -213,12 +209,9 @@ def scenario_tasks(
     seed: int = 0,
     workers: int = 1,
 ) -> list[dict[str, Any]]:
-    """One ``tasks`` entry per scenario of a group.
+    """One ``tasks`` entry per scenario of a group: ``tasks=90`` for ``libero_90/0..89``.
 
-    Pass ``tasks=90`` for ``libero_90/0..89``, a list for a subset, or
-    ``task_ids`` for explicit scenario names. ``workers`` asks the platform to
-    split each task's episodes across that many environment workers; the split
-    never changes which episodes run.
+    ``workers`` splits each task's episodes over that many env workers; the episodes stay the same.
     """
     if task_ids is None:
         indexes = range(tasks) if isinstance(tasks, int) else list(tasks or [])

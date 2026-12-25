@@ -18,7 +18,6 @@ use crate::{join_or_host, seconds};
 /// How long the host has to answer a cleared e-stop.
 const CLEAR_WAIT: Duration = Duration::from_secs(2);
 
-/// Packed values, or a text.
 type Bytes = Either<String, Uint8Array>;
 
 #[napi(object)]
@@ -52,6 +51,7 @@ pub struct EdgeStats {
     pub clamped: i64,
     pub lost: i64,
     pub late_max_ms: f64,
+    pub modes: HashMap<String, i64>,
 }
 
 #[napi]
@@ -94,10 +94,8 @@ impl Encoder {
     }
 }
 
-/// Attaches as `name` (the robot's participant id) to the session
-/// `address` names, placed by the hosting rule, declares `robot_json` (the
-/// authored map) and starts its publishers and edges. When the host drops it
-/// (a network gap past its presence grace) it joins again on its own.
+/// Joins, or hosts, the session at `address`. When the host drops the robot, as after a network gap past
+/// its presence grace, it joins again on its own.
 #[napi]
 pub async fn connect_robot(
     address: String,
@@ -135,8 +133,7 @@ impl NativeRobot {
             .ok_or_else(|| error("CLOSED", format!("robot {} is closed", self.name)))
     }
 
-    /// Gives a raw frame to the encoder thread, which publishes it. A frame that comes while its queue
-    /// is full is dropped.
+    /// A frame that comes while the encoder's queue is full is dropped.
     fn encode(&self, path: String, capture: i64, frame: Vec<u8>) -> Result<()> {
         let mut encoder = self.encoder.lock().map_err(failed)?;
         let encoder = match &mut *encoder {
@@ -164,7 +161,6 @@ impl NativeRobot {
         self.session.address().participant_invite(&self.name)
     }
 
-    /// Each part's published fields, by path.
     #[napi(getter)]
     pub fn fields(&self) -> Result<HashMap<String, Vec<Field>>> {
         let field = |f: &FieldSpec| Field {
@@ -179,7 +175,7 @@ impl NativeRobot {
             .collect())
     }
 
-    /// Publishes one sample of `path`, its fields in declaration order. Never waits.
+    /// Takes the fields in declaration order, and never waits.
     #[napi]
     pub fn publish(
         &self,
@@ -249,6 +245,41 @@ impl NativeRobot {
             safe: due.safe.map(|s| s.to_string()),
             handover_from: due.handover.map(|h| h.from),
         }))
+    }
+
+    /// What a control loop has to make safe: the parts whose last command still stands, and in an
+    /// e-stop, after `reportsSafe(true)`, each whose `safe` has not worked since.
+    #[napi]
+    pub fn standing(&self) -> Vec<String> {
+        self.robot()
+            .map_or_else(|_| self.parting.standing(), |robot| robot.standing())
+    }
+
+    /// A control loop begins or ends that says with `madeSafe` whether each part's `safe` worked,
+    /// which an e-stop then waits for.
+    #[napi]
+    pub fn reports_safe(&self, reports: bool) {
+        if let Some(robot) = &*sdk::current(&self.robot) {
+            robot.reports_safe(reports);
+        }
+    }
+
+    /// What a control loop has to make safe as it begins and as it ends: `standing`, also for an
+    /// e-stop that no `due` has seen yet, and what this robot left unsafe before it was back.
+    #[napi]
+    pub fn owed(&self) -> Vec<String> {
+        self.robot()
+            .map_or_else(|_| self.parting.standing(), |robot| robot.owed())
+    }
+
+    /// The `safe` of `path` returned: it `worked`, or the part may still move. Nothing on a closed
+    /// robot.
+    #[napi]
+    pub fn made_safe(&self, path: String, worked: bool) -> Result<()> {
+        let robot = sdk::current(&self.robot);
+        robot.as_ref().map_or(Ok(()), |robot| {
+            robot.made_safe(&path, worked).map_err(session_err)
+        })
     }
 
     /// The robot switched control modes after a handover: the group may dispatch again. Nothing on
@@ -352,11 +383,19 @@ impl NativeRobot {
             clamped: stats.clamped as i64,
             lost: i64::from(timing.lost),
             late_max_ms: f64::from(timing.late_max_us) * 1e-3,
+            modes: sdk::EDGE_MODES
+                .into_iter()
+                .map(|mode| {
+                    (
+                        sdk::mode_name(mode).to_string(),
+                        stats.mode(mode).ticks as i64,
+                    )
+                })
+                .collect(),
         })
     }
 
-    /// Detaches: the edges and publishers go, the host drops the parts, and
-    /// a session hosted here stops.
+    /// A session hosted here stops too.
     #[napi]
     pub async fn close(&self) -> Result<()> {
         if let Some(task) = self.rejoin_task.lock().ok().and_then(|mut t| t.take()) {

@@ -1,5 +1,3 @@
-//! A device's view of the session.
-
 use super::bound;
 use super::convert::{clock_mode_to_pb, mode_to_pb};
 use super::part::{duration_ns, part_from_pb, part_to_pb};
@@ -22,7 +20,6 @@ use crate::wire::error::{Unread, WireError};
 use crate::wire::ids::{ChannelId, Epoch, Fingerprint, LeaseToken, ParticipantId};
 use crate::wire::view::{DeviceView, Member, ViewGrid};
 
-/// Encodes one robot's device view.
 pub fn encode_view(view: &DeviceView) -> Vec<u8> {
     view_to_pb(view).encode_to_vec()
 }
@@ -74,51 +71,32 @@ pub(super) fn view_to_pb(view: &DeviceView) -> pb::DeviceView {
     }
 }
 
-/// The most of each a board takes in one device view: more is refused unread
-/// ([`Unread::TooLarge`]).
+/// A view over any of these caps is refused unread.
 pub const MAX_VIEW_PARTS: usize = 32;
-/// The most leases in one view (one per part).
+/// One per part.
 pub const MAX_VIEW_LEASES: usize = MAX_VIEW_PARTS;
-/// The most clock mappings in one view (its own and each lease holder's).
+/// Its own and each lease holder's.
 pub const MAX_VIEW_CLOCKS: usize = MAX_VIEW_LEASES + 1;
-/// The most action grids in one view.
 pub const MAX_VIEW_GRIDS: usize = MAX_VIEW_LEASES;
-/// The most delivery plans in one view (a stream and an applied stream
-/// per part).
+/// A stream and an applied stream per part.
 pub const MAX_VIEW_DEMANDS: usize = 2 * MAX_VIEW_PARTS;
-/// The most members one view lists: a session larger than this is more
-/// than a board keeps e-stop keys for.
+/// A larger session is more than a board keeps e-stop keys for.
 pub const MAX_VIEW_MEMBERS: usize = 64;
-/// The most datagram routes in one view: a part's chunks, its samples and
-/// its `_applied` entries.
+/// A part's chunks, its samples and its `_applied` entries.
 pub const MAX_VIEW_ROUTES: usize = 3 * MAX_VIEW_PARTS;
 
 const VIEW: &str = "device view";
 
-/// Decodes one robot's device view, without the authority state's
-/// decoder (a board links only this).
-///
-/// # Errors
-/// [`WireError`]: what [`decode_view_into`] refuses.
+/// A board links only this, not the authority state's decoder.
 pub fn decode_view(buf: &[u8]) -> Result<DeviceView, WireError> {
     let mut view = DeviceView::empty(ParticipantId::unset());
     decode_view_into(buf, &mut view, true)?;
     Ok(view)
 }
 
-/// Decodes one robot's device view into `into`, reusing what it holds: its
-/// vectors' room, and each id that is the same as before.
-///
-/// Decoding into the view held two views ago allocates nothing while the
-/// session stays the same. Parts are decoded only when `parts` is set;
-/// otherwise they are skipped and `into` holds none. Every count and length is
-/// checked against the `MAX_VIEW_*` caps before allocating, every allocation is
-/// fallible, and a view that cannot be taken is refused, never a panic.
-///
-/// # Errors
-/// [`WireError::Unread`]: malformed, over a cap, or more than the heap can
-/// give now; a part spec's own errors when `parts` is set. `into` is then
-/// unspecified: decode into a spare, and keep the view held.
+/// Decoding into the view held two views ago allocates nothing while the session stays the same.
+/// Every allocation is capped and fallible. After an error `into` is unspecified: decode into a
+/// spare, and keep the view held.
 pub fn decode_view_into(buf: &[u8], into: &mut DeviceView, parts: bool) -> Result<(), WireError> {
     let mut counts = [0usize; 6];
     let mut fields = Fields::new(buf, VIEW);

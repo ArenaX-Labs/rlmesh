@@ -106,7 +106,7 @@ fn a_detaching_owner_takes_its_parts_and_their_leases_along() {
     let mut f = Fixture::new();
     f.run("operator", Command::Arm, 0).expect("arm");
     f.grant("controller", "cmd1", 0).expect("lease");
-    let applied = f.run("robot", Command::Detach, 1).expect("detach");
+    let applied = f.run("robot", detach(), 1).expect("detach");
     assert!(applied.events.iter().any(|e| matches!(
         e,
         AuthorityEvent::LeaseEnded { reason, .. } if reason.code == ReasonCode::PartRemoved
@@ -114,7 +114,7 @@ fn a_detaching_owner_takes_its_parts_and_their_leases_along() {
     assert_eq!(f.auth.parts().count(), 0);
     assert!(f.auth.snapshot(Vec::new(), 1).contract.is_empty());
     assert_eq!(f.auth.mode(), Mode::Armed);
-    f.run("controller", Command::Detach, 2).expect("detach");
+    f.run("controller", detach(), 2).expect("detach");
     assert!(f.auth.binding(&pid("controller")).is_none());
 }
 

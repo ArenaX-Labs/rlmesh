@@ -1,4 +1,4 @@
-//! Where a value stands in its space, and whether its shape may stand there.
+#![allow(missing_docs)]
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -13,7 +13,6 @@ use crate::adapters::{EnvTags, ImageLayout, ObsLeaf, ObsNode, SpecMetadata};
 
 const NAMED_KEYS: usize = 16;
 
-/// A leaf's place in its space, from the root down.
 #[derive(Clone, Copy)]
 pub struct Place<'a> {
     up: Option<&'a Place<'a>>,
@@ -28,22 +27,17 @@ enum Step<'a> {
     Item(usize),
 }
 
-/// How the elements of a value that fits become those of its space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
-    /// They are in order.
     AsIs,
-    /// They are an image in the other layout: `rows` runs of `columns`, to be read across.
+    /// An image in the other layout: `rows` runs of `columns`, to be read across.
     Across {
-        /// How many runs.
         rows: usize,
-        /// How long each is.
         columns: usize,
     },
 }
 
 impl Fit {
-    /// The elements, `size` bytes each, in the space's order.
     pub fn arrange<'b>(&self, bytes: Cow<'b, [u8]>, size: usize) -> Cow<'b, [u8]> {
         let Self::Across { rows, columns } = *self else {
             return bytes;
@@ -59,7 +53,6 @@ impl Fit {
     }
 }
 
-/// The lowest and the highest number of an integer dtype, or of `bool`.
 pub fn range(dtype: DType) -> (i128, i128) {
     let bits = 8 * rlmesh_spaces::dtype_size(dtype) as u32;
     match dtype {
@@ -70,7 +63,6 @@ pub fn range(dtype: DType) -> (i128, i128) {
 }
 
 impl<'a> Place<'a> {
-    /// The whole value, on its way over `edge`.
     pub fn root(edge: Option<&'a Edge>) -> Self {
         Self {
             up: None,
@@ -79,12 +71,10 @@ impl<'a> Place<'a> {
         }
     }
 
-    /// The value under `key` of a Dict.
     pub fn key(&'a self, key: &'a str) -> Self {
         self.below(Step::Key(key))
     }
 
-    /// Item `index` of a Tuple.
     pub fn item(&'a self, index: usize) -> Self {
         self.below(Step::Item(index))
     }
@@ -106,11 +96,8 @@ impl<'a> Place<'a> {
         }
     }
 
-    /// How a value of shape `got` stands for the `declared` one. Dimensions of 1 may be missing or
-    /// more, and an image that its tag names may be in the other layout.
-    ///
-    /// # Errors
-    /// The ValueError class for any other shape, naming both and the path.
+    /// Dimensions of 1 may be missing or more, and an image that its tag names may be in the other
+    /// layout.
     pub fn fit(
         &self,
         got: impl ExactSizeIterator<Item = i64> + Clone,
@@ -130,13 +117,9 @@ impl<'a> Place<'a> {
         if some == others || (some.contains(&0) && others.contains(&0)) {
             return Ok(Fit::AsIs);
         }
-        Err(self.refused(&shown(&got), declared))
+        Err(self.misshapen(&got, declared))
     }
 
-    /// `number` as an integer space of `dtype` takes it: any that the dtype and an `i64` hold.
-    ///
-    /// # Errors
-    /// As [`beyond`](Self::beyond), for any other.
     pub fn integer(&self, number: i128, dtype: DType) -> crate::Result<i64> {
         let (low, high) = range(dtype);
         let high = high.min(i64::MAX.into());
@@ -146,10 +129,6 @@ impl<'a> Place<'a> {
             .ok_or_else(|| self.beyond(number, dtype, (low, high)))
     }
 
-    /// The bytes of `number` in the integer dtype of a Box.
-    ///
-    /// # Errors
-    /// As [`beyond`](Self::beyond), when the dtype does not hold it.
     pub fn packed(&self, number: i128, dtype: DType, out: &mut Vec<u8>) -> crate::Result<()> {
         let (low, high) = range(dtype);
         if !(low..=high).contains(&number) {
@@ -160,7 +139,6 @@ impl<'a> Place<'a> {
         Ok(())
     }
 
-    /// The ValueError for a `number` that is not in `range`, what the space's `dtype` holds.
     pub fn beyond(&self, number: impl Display, dtype: DType, range: (i128, i128)) -> Error {
         let (low, high) = range;
         Error::invalid_argument(format!(
@@ -169,7 +147,14 @@ impl<'a> Place<'a> {
         ))
     }
 
-    /// The ValueError for a `number` with a fraction, or none at all, where integers go.
+    /// The TypeError for a value of type `given` where the space holds `held`.
+    pub fn no_number(&self, given: impl Display, held: &str) -> Error {
+        Error::Type(format!(
+            "{}: a {given} is given, and the space holds {held}",
+            self.path()
+        ))
+    }
+
     pub fn fraction(&self, number: impl Display) -> Error {
         Error::invalid_argument(format!(
             "{}: {number} is not integral, and the space takes integers",
@@ -177,12 +162,6 @@ impl<'a> Place<'a> {
         ))
     }
 
-    /// The numbers of `tensor`, of any integer dtype, for an integer space of `dtype` and the
-    /// shape `declared`.
-    ///
-    /// # Errors
-    /// The ValueError class for a float tensor, and as [`fit`](Self::fit) and
-    /// [`integer`](Self::integer).
     pub fn integers(
         &self,
         tensor: &rlmesh_spaces::Tensor,
@@ -210,7 +189,6 @@ impl<'a> Place<'a> {
             .collect()
     }
 
-    /// Notes that the Dict here holds `key`, which its space does not name.
     pub fn undeclared(&self, key: &str) {
         let Some(edge) = self.edge else { return };
         let place = self.key(key);
@@ -235,9 +213,16 @@ impl<'a> Place<'a> {
         said.due.push(note);
     }
 
-    /// The error for nested lists whose lengths differ.
     pub fn ragged(&self, declared: &[i64]) -> Error {
         self.refused("made of lists of different lengths", declared)
+    }
+
+    pub fn misshapen(&self, got: &[i64], declared: &[i64]) -> Error {
+        self.refused(&shown(got), declared)
+    }
+
+    pub fn unexpected(&self, key: &str) -> Error {
+        Error::invalid_argument(format!("{}: unexpected key '{key}'", self.path()))
     }
 
     fn refused(&self, got: &str, declared: &[i64]) -> Error {
@@ -266,8 +251,7 @@ impl Hash for Place<'_> {
     }
 }
 
-/// Where values leave the code that made them: the layouts of its tagged images, and what its author
-/// was told about them, each thing once.
+/// Its author is told each thing once.
 #[derive(Debug)]
 pub struct Edge {
     space: &'static str,
@@ -283,7 +267,6 @@ struct Said {
 }
 
 impl Edge {
-    /// The observations of the env that publishes `contract`.
     pub fn of_env(contract: &rlmesh_spaces::EnvContract) -> Self {
         let tags = crate::EnvContract::from_wire(contract)
             .ok()
@@ -299,7 +282,6 @@ impl Edge {
         }
     }
 
-    /// The actions of a model.
     pub fn of_model() -> Self {
         Self {
             space: "action",
@@ -345,7 +327,6 @@ impl Edge {
         })
     }
 
-    /// What the author is to be told now.
     pub fn take_notes(&self) -> Vec<String> {
         std::mem::take(&mut self.said().due)
     }

@@ -48,6 +48,11 @@ export interface EdgeStats {
   lost: number;
   /** How late the latest one was. */
   lateMaxMs: number;
+  /**
+   * How often `control` asked for the part in each mode. After an `estop()`, `estop` goes up by one when the
+   * part's `safe` is called, and again once that is done.
+   */
+  modes: Record<"idle" | "driving" | "hold" | "safe" | "estop", number>;
 }
 
 export interface RobotOptions {
@@ -76,6 +81,8 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
   /** What `control` does, while it runs or after it ended unsafe, and what it returned. */
   private loop?: ControlLoop;
   private controlling?: Promise<void>;
+  /** Leaves the session, once `close` was called and every part is at rest. */
+  private leaving?: Promise<void>;
   /** Set in code that `control` runs, which must not wait for `control`. */
   private readonly insideControl = new AsyncLocalStorage<true>();
 
@@ -149,18 +156,26 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
    * before `control` ends for any reason. An error thrown by your code ends it too, and `control` rejects
    * with it once every part is safe. A `safe` that throws is called again. When it keeps throwing, or a
    * function has not returned after 5 seconds, `control` rejects with the code `UNSAFE`, and nobody can
-   * take a part of this robot until `rearm()`.
+   * take a part of this robot until `rearm()`. Call `control` again to retry: it first calls that `safe`
+   * again, and rejects again if it still throws. So it does for a part that an earlier program of the
+   * robot's name, killed or lost, may have left moving.
+   *
+   * An e-stop calls the `safe` of every part, also of one that no command moved, and is confirmed for a part
+   * once its `safe` has worked. So `safe` must be right to call on a part at rest, and more than once.
    *
    * A process that dies, or a function that blocks the thread, leaves a motor on its last command. Give a
    * motor driven by velocity or torque a hardware watchdog.
    */
   async control(handlers: Handlers<P>, options: { signal?: AbortSignal } = {}): Promise<void> {
-    if (this.loop)
-      throw this.loop.unsafe ?? new TypeError(`${this.name} already has a control loop`);
+    if (this.loop && !this.loop.unsafe)
+      throw new TypeError(`${this.name} already has a control loop`);
     const publish = (path: string, sample: any) => this.publish(path, sample);
     const loop = new ControlLoop(this.robot, this.native, handlers as {} as AnyHandlers, publish);
     const { signal } = options;
-    if (this.closing || signal?.aborted) return;
+    if (this.closing || signal?.aborted) {
+      if (this.loop) throw this.loop.unsafe;
+      return;
+    }
     this.loop = loop;
     signal?.addEventListener("abort", loop.stop);
     this.controlling = this.insideControl.run(true, () => loop.run());
@@ -168,6 +183,7 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
       await this.controlling;
     } finally {
       signal?.removeEventListener("abort", loop.stop);
+      await this.leaving?.catch(() => {});
       // One that ended unsafe still knows which part moves, and `close` tells that to be safe once more.
       if (!loop.unsafe) this.loop = undefined;
     }
@@ -196,7 +212,11 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
     return callNativeAsync(() => this.native.ask(verb, arg));
   }
 
-  /** Emergency stop, at once and with no network. It holds until `clearEstop()`, then `disarm()` and `arm()`. */
+  /**
+   * Emergency stop, at once and with no network. It holds until `clearEstop()`, then `disarm()` and `arm()`.
+   * It returns before `control` has run the parts' `safe`, and `mode` only says that the session knows. The
+   * `modes` of `edgeStats` say when a part is safe.
+   */
   estop(reason = "estop"): void {
     callNative(() => this.native.estop(reason));
   }
@@ -219,23 +239,20 @@ export class ConnectedRobot<P extends Parts = Parts> implements AsyncDisposable 
   }
 
   /**
-   * Tell every moving part to be safe, leave the session, and end `control`. Resolves once it has
-   * ended, or at once when your own handler calls it.
+   * Tell every moving part to be safe, end `control`, and leave the session. Resolves once it has
+   * left, or at once when your own handler calls it.
    */
   async close(): Promise<void> {
     this.closing = true;
     this.loop?.stop();
     const safe = this.loop?.makeSafe();
+    // Not before every part is at rest: the host hears then which of them may still move.
+    this.leaving = Promise.allSettled([safe, this.controlling])
+      .then(() => callNativeAsync(() => this.native.close()))
+      .finally(() => openHandles.delete(this));
     // A handler that calls this is itself waited for.
-    const inside = this.insideControl.getStore();
-    if (!inside) await safe;
-    try {
-      await callNativeAsync(() => this.native.close());
-    } finally {
-      const ended = Promise.resolve(this.controlling).catch(() => {});
-      const closed = ended.then(() => openHandles.delete(this));
-      if (!inside) await closed;
-    }
+    if (this.insideControl.getStore()) this.leaving.catch(() => {});
+    else await this.leaving;
   }
   [Symbol.asyncDispose](): Promise<void> {
     return this.close();

@@ -1,15 +1,3 @@
-//! Deterministic, seedable sampling of values from a space spec.
-//!
-//! The Python bindings sample through the same code, so a given seed gives byte-identical
-//! samples in Rust and Python. The RNG is pinned to [`ChaCha12Rng`] rather than `rand`'s
-//! `StdRng`, which `rand` may change between releases.
-//!
-//! As in Gymnasium, integer Box elements are uniform over `[ceil(low), floor(high)]`,
-//! unbounded or half-bounded continuous elements draw from exponential or normal tails, Text
-//! draws a length then characters from the charset, and composites recurse in declared order.
-//! An unbounded side of an integer Box is its dtype's limit, or ±2^53 for a 64-bit dtype, so
-//! every sample is exact as an `f64`.
-
 use std::collections::BTreeMap;
 
 use rand::RngExt;
@@ -24,17 +12,8 @@ use crate::types::{
     BoxSpec, DictSpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, TextSpec, TupleSpec,
 };
 
-/// The pinned sampler RNG.
 pub use chacha20::ChaCha12Rng;
 
-/// Sample a value from `spec`, drawing from `rng`.
-///
-/// `rng` advances in place, so repeated calls on one RNG draw fresh samples. Use
-/// [`sample_seeded`] for a one-shot reproducible draw.
-///
-/// # Errors
-/// [`SpaceError`] for a spec that cannot be sampled, such as an empty `Discrete`, a
-/// non-positive `MultiDiscrete` dimension or inverted bounds.
 pub fn sample_with<R: rand::Rng + ?Sized>(
     spec: &SpaceSpec,
     rng: &mut R,
@@ -68,10 +47,6 @@ pub fn sample_with<R: rand::Rng + ?Sized>(
     }
 }
 
-/// Sample a value from `spec` using a fresh [`ChaCha12Rng`] seeded with `seed`.
-///
-/// The same `(spec, seed)` always yields the same value. For a stream of fresh samples,
-/// call [`sample_with`] repeatedly on one RNG.
 pub fn sample_seeded(spec: &SpaceSpec, seed: u64) -> Result<SpaceValue, SpaceError> {
     use rand::SeedableRng;
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
@@ -94,9 +69,10 @@ fn sample_box<R: rand::Rng + ?Sized>(
         block.clear();
         Ok(())
     };
-    if is_integer_dtype(space.dtype) {
-        // Integer bounds are decoded as integers, never through f64.
-        let (low, high) = integer_box_bounds(spec, numel, space.dtype)?;
+    if space.dtype.is_integer() {
+        let (low, high) = box_bounds(spec, numel, dtype, (None, None), |edge| {
+            Some(scalar_to_int_edge(edge, dtype))
+        })?;
         for index in 0..numel {
             let scalar =
                 sample_integer_box_scalar(rng, low.at(index), high.at(index), space.dtype)?;
@@ -106,7 +82,8 @@ fn sample_box<R: rand::Rng + ?Sized>(
             }
         }
     } else {
-        let (low, high) = box_bounds(spec, numel, space.dtype)?;
+        let open = (f64::NEG_INFINITY, f64::INFINITY);
+        let (low, high) = box_bounds(spec, numel, dtype, open, |edge| edge.to_f64(dtype))?;
         for index in 0..numel {
             let scalar = sample_box_scalar(rng, low.at(index), high.at(index), space.dtype)?;
             block.push(scalar);
@@ -116,7 +93,7 @@ fn sample_box<R: rand::Rng + ?Sized>(
         }
     }
     flush(&mut block)?;
-    // `from_slice` (not `from_vec`) lands the buffer in 64-byte-aligned storage, which zero-copy DLPack/numpy consumers rely on.
+    // `from_slice` aligns the buffer, which zero-copy readers need.
     Tensor::from_slice(&bytes, &space.shape, dtype)
         .map_err(|err| SpaceError::invalid("$", err.to_string()))
 }
@@ -140,7 +117,6 @@ impl<T: Copy> Edges<T> {
 
 type Bounds<T> = Result<(Edges<T>, Edges<T>), SpaceError>;
 
-/// One bound per element, or a refusal: a spec that skipped validation is not sampled as unbounded.
 fn each<T>(edges: Vec<T>, numel: usize) -> Result<Edges<T>, SpaceError> {
     if edges.len() == numel {
         Ok(Edges::Each(edges))
@@ -152,7 +128,6 @@ fn each<T>(edges: Vec<T>, numel: usize) -> Result<Edges<T>, SpaceError> {
     }
 }
 
-/// The scalars of typed bounds: `count` of them, or one for a uniform bound.
 fn typed(bytes: &[u8], dtype: DType) -> Result<Vec<Scalar>, SpaceError> {
     decode_scalars(bytes, dtype).map_err(|err| SpaceError::invalid("$", err.to_string()))
 }
@@ -167,64 +142,23 @@ fn typed_one(bytes: &[u8], dtype: DType) -> Result<Scalar, SpaceError> {
     }
 }
 
-fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<f64> {
-    let float = |s: Scalar| s.to_f64(dtype);
+fn box_bounds<T>(
+    spec: &BoxSpec,
+    numel: usize,
+    dtype: DType,
+    open: (T, T),
+    of: impl Fn(Scalar) -> T,
+) -> Bounds<T> {
+    let one = |bytes: &[u8]| typed_one(bytes, dtype).map(|edge| Edges::All(of(edge)));
+    let many = |bytes: &[u8]| each(typed(bytes, dtype)?.into_iter().map(&of).collect(), numel);
     Ok(match &spec.bounds {
-        Some(BoxBounds::Uniform(bounds)) => (Edges::All(bounds.low), Edges::All(bounds.high)),
-        Some(BoxBounds::Elementwise(bounds)) => (
-            each(bounds.low.clone(), numel)?,
-            each(bounds.high.clone(), numel)?,
-        ),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            Edges::All(float(typed_one(&bounds.low, dtype)?)),
-            Edges::All(float(typed_one(&bounds.high, dtype)?)),
-        ),
-        Some(BoxBounds::TypedElementwise(bounds)) => {
-            let floats = |bytes| Ok(typed(bytes, dtype)?.into_iter().map(float).collect());
-            (
-                each(floats(&bounds.low)?, numel)?,
-                each(floats(&bounds.high)?, numel)?,
-            )
-        }
-        Some(BoxBounds::Unbounded(_)) | None => {
-            (Edges::All(f64::NEG_INFINITY), Edges::All(f64::INFINITY))
-        }
+        Some(BoxBounds::Uniform { low, high }) => (one(low)?, one(high)?),
+        Some(BoxBounds::Elementwise { low, high }) => (many(low)?, many(high)?),
+        Some(BoxBounds::Unbounded) | None => (Edges::All(open.0), Edges::All(open.1)),
     })
 }
 
 type IntEdge = Option<i128>;
-
-fn integer_box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> Bounds<IntEdge> {
-    fn float_low(low: f64) -> IntEdge {
-        low.is_finite().then(|| low.ceil() as i128)
-    }
-    fn float_high(high: f64) -> IntEdge {
-        high.is_finite().then(|| high.floor() as i128)
-    }
-    let int = |s: Scalar| Some(scalar_to_int_edge(s, dtype));
-    Ok(match &spec.bounds {
-        Some(BoxBounds::Uniform(bounds)) => (
-            Edges::All(float_low(bounds.low)),
-            Edges::All(float_high(bounds.high)),
-        ),
-        Some(BoxBounds::Elementwise(bounds)) => (
-            each(bounds.low.iter().copied().map(float_low).collect(), numel)?,
-            each(bounds.high.iter().copied().map(float_high).collect(), numel)?,
-        ),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            Edges::All(int(typed_one(&bounds.low, dtype)?)),
-            Edges::All(int(typed_one(&bounds.high, dtype)?)),
-        ),
-        Some(BoxBounds::TypedElementwise(bounds)) => {
-            let ints = |bytes| Ok(typed(bytes, dtype)?.into_iter().map(int).collect());
-            (
-                each(ints(&bounds.low)?, numel)?,
-                each(ints(&bounds.high)?, numel)?,
-            )
-        }
-        Some(BoxBounds::Unbounded(_)) | None => (Edges::All(None), Edges::All(None)),
-    })
-}
 
 fn scalar_to_int_edge(scalar: Scalar, dtype: DType) -> i128 {
     match scalar {
@@ -296,20 +230,6 @@ fn sample_integer_box_scalar<R: rand::Rng + ?Sized>(
     Ok(Scalar::Int(rng.random_range(lo..=hi)))
 }
 
-fn is_integer_dtype(dtype: DType) -> bool {
-    matches!(
-        dtype,
-        DType::Uint8
-            | DType::Int8
-            | DType::Int16
-            | DType::Int32
-            | DType::Int64
-            | DType::Uint16
-            | DType::Uint32
-            | DType::Uint64
-    )
-}
-
 fn integer_dtype_bounds(dtype: DType) -> (i128, i128) {
     match dtype {
         DType::Bool => (0, 1),
@@ -319,6 +239,7 @@ fn integer_dtype_bounds(dtype: DType) -> (i128, i128) {
         DType::Uint16 => (0, i128::from(u16::MAX)),
         DType::Int32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
         DType::Uint32 => (0, i128::from(u32::MAX)),
+        // ±2^53 keeps every sample exact as an `f64`.
         DType::Uint64 => (0, 1i128 << 53),
         _ => (-(1i128 << 53), 1i128 << 53),
     }
@@ -380,8 +301,8 @@ fn sample_dict<R: rand::Rng + ?Sized>(
     spec: &DictSpec,
     rng: &mut R,
 ) -> Result<SpaceValue, SpaceError> {
-    // Draw in declared key order (the order the value codec walks) so the RNG stream is stable; the BTreeMap's sorted order is irrelevant.
     let mut values = BTreeMap::new();
+    // In declared order: a seed's samples depend on it.
     for (key, child) in spec.keys.iter().zip(spec.spaces.iter()) {
         values.insert(key.clone(), sample_with(child, rng)?);
     }

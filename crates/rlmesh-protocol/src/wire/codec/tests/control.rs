@@ -9,7 +9,7 @@ use crate::wire::ids::IdError;
 
 #[test]
 fn a_refusal_naming_a_revision_mismatch_is_incompatible_whatever_its_status() {
-    let older = "participant driver-1 speaks session wire revision 4 (a later pre-release); this \
+    let older = "participant driver-1 speaks session wire revision 5 (a later pre-release); this \
                  host speaks revision 2 (declared editions); rebuild both from the same release";
     assert_eq!(crate::wire::codec::pb::CtlStatus::GroupBusy as i32, 13);
     let reply = encode_handshake_reply(&Err(CtlError::new(CtlStatus::GroupBusy, older)));
@@ -183,7 +183,10 @@ fn control_messages_round_trip() {
         },
         Command::Arm,
         Command::Disarm,
-        Command::Detach,
+        Command::Detach {
+            moving: Vec::new(),
+            safe: Vec::new(),
+        },
         Command::Clear,
         Command::GrantLease {
             channels: vec![ChannelId(4), ChannelId(6)],
@@ -223,6 +226,10 @@ fn control_messages_round_trip() {
             token: LeaseToken(2),
             to: Some(pid("model")),
         },
+        Command::Detach {
+            moving: vec!["arm".into()],
+            safe: vec!["base/twist".into(), "gripper".into()],
+        },
     ];
     for command in requests {
         let request = Request {
@@ -249,6 +256,17 @@ fn control_messages_round_trip() {
     assert_eq!(
         decode_state(g.add("state", &encode_state(&handed))).expect("decode"),
         handed
+    );
+    let mut left = snapshot();
+    left.left = vec![LeftRobot {
+        robot: pid("ur5e"),
+        device: "bench".into(),
+        parts: vec!["arm".into(), "gripper".into()],
+        at_ns: 9,
+    }];
+    assert_eq!(
+        decode_state(g.add("state", &encode_state(&left))).expect("decode"),
+        left
     );
     for result in [
         Ok(()),
@@ -979,7 +997,7 @@ fn key_deliveries_and_a_boards_view_reply_carry_every_key_order_and_route() {
     };
     let keys = vec![
         key(1, KeyPurpose::Command, Security::Mac, Some("policy")),
-        key(2, KeyPurpose::LockstepReply, Security::Seal, Some("ur10e")),
+        key(2, KeyPurpose::Stream, Security::Seal, Some("ur10e")),
         key(3, KeyPurpose::Stream, Security::Mac, None),
         key(4, KeyPurpose::Estop, Security::Seal, Some("op")),
     ];

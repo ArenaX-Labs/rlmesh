@@ -1,18 +1,14 @@
-//! The client's side: the handshake and its accept checks, then requests, retries, replies
-//! and the keep-alive schedule.
-
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use bytes::Bytes;
 
 use super::parts::{Data, Joined, Joining, fits, malformed};
 use super::{
     Address, ChannelError, DEFAULT_SECURITY, MAX_HANDSHAKE_REPLY_BYTES, MIN_IDLE_TIMEOUT_MS,
-    Outgoing, Plain, at_least, level_name, reply_kind, request_kind,
+    Outgoing, PlainMessage, at_least, level_name, reply_kind, request_kind,
 };
 use super::{Received, read};
 use crate::crypto::handshake::IkInitiator;
-use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening, TAG_LEN};
+use crate::crypto::sealed::{Body, HEADER_LEN, Header, Opening};
 use crate::crypto::suite::{self, Suite, Suites};
 use crate::crypto::{
     Kind, OpenError, Rng, SealError, SealReceiver, SealSender, Security, StaticKeypair,
@@ -29,33 +25,22 @@ use crate::wire::version::{
 };
 use crate::wire::{CtlError, ParticipantId};
 
-/// A pair client's configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientConfig {
-    /// The server it dials, and the kind it expects there.
     pub address: Address,
-    /// Its own name, bound by the prologue.
     pub name: ParticipantId,
-    /// The lowest payload level it accepts.
     pub min_security: Security,
-    /// Features it implements, by default [`pair_client_features`].
     pub supports: Vec<String>,
-    /// Features the server must implement.
     pub requires: Vec<String>,
-    /// Its build, for the server's logs.
     pub build: String,
-    /// The crypto suites it allows: its whole offer.
     pub suites: Suites,
-    /// The suite it chooses from `suites`, the best it believes the server allows (`None`: the
-    /// best of `suites`).
+    /// `None`: the best of `suites`.
     pub suite: Option<Suite>,
-    /// Dial even though every allowed suite has a post-quantum key exchange and `min_security`
-    /// accepts integrity-only payloads, which such a key exchange does not protect.
+    /// Dial with post-quantum suites only, although they do not protect integrity-only payloads.
     pub post_quantum_integrity: bool,
 }
 
 impl ClientConfig {
-    /// The defaults for client `name` dialling `address`.
     pub fn new(address: Address, name: ParticipantId) -> Self {
         Self {
             address,
@@ -70,12 +55,6 @@ impl ClientConfig {
         }
     }
 
-    /// The suite it chooses.
-    ///
-    /// # Errors
-    /// [`ChannelError::Incompatible`] for a chosen suite outside its allow-list, or for an
-    /// allow-list of post-quantum suites only beside an integrity-only minimum without
-    /// `post_quantum_integrity`.
     pub fn chosen(&self) -> Result<Suite, ChannelError> {
         suite::check_policy(
             &self.suites,
@@ -94,101 +73,67 @@ impl ClientConfig {
     }
 }
 
-/// A sealed request to send on the request key, and its id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outbound {
-    /// The request's id.
     pub request_id: u64,
-    /// The sealed message.
     pub message: Vec<u8>,
 }
 
-/// What a reply was ([`ChannelClient::open`]).
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum Incoming {
-    /// The hello was answered: the connection is open.
     Welcome {
-        /// The connection's generation.
         generation: u32,
     },
-    /// An answer to a call, or its refusal (always the last).
+    /// A refusal is always the last.
     Reply {
-        /// The request.
         request_id: u64,
-        /// The answer's place among the request's answers.
         index: u32,
-        /// The request's final reply: it is no longer in flight.
         last: bool,
-        /// The answer, or the refusal.
         result: Result<Answer, CtlError>,
     },
-    /// The last part of an answer to a call.
     Joined {
-        /// The request.
         request_id: u64,
-        /// The part's place among the request's answers.
         index: u32,
-        /// The request's final reply: it is no longer in flight.
         last: bool,
-        /// The whole answer.
         answer: Joined,
     },
-    /// A part of an answer to a call, with more of it to come.
     Part {
-        /// The request.
         request_id: u64,
-        /// The part's place among the request's answers.
         index: u32,
     },
-    /// The server is still working on the request.
     Working {
-        /// The request.
         request_id: u64,
     },
-    /// A keep-alive or a cancel was answered.
     Ack {
-        /// The request.
         request_id: u64,
-        /// `Ok`, or the refusal.
         result: Result<(), CtlError>,
     },
-    /// An answer already taken, sent again to a retry.
+    /// Already taken: the server sent it again to a retry.
     Duplicate {
-        /// The request.
         request_id: u64,
-        /// The answer's place.
         index: u32,
     },
-    /// A reply to no request in flight: late, cancelled or forgotten.
+    /// Late, cancelled or forgotten.
     Stray {
-        /// The request.
         request_id: u64,
     },
 }
 
-/// A request with its id and sequence number taken, not sealed yet
-/// ([`ChannelClient::prepare_request`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prepared {
-    /// The request's id.
     pub request_id: u64,
-    /// The request, to seal.
     pub message: Outgoing,
     counted: usize,
 }
 
 impl Prepared {
-    /// The bytes it counts against the connection's
-    /// [`max_message_bytes`](crate::wire::channel::ChannelLimits::max_message_bytes):
-    /// [`call_len`](super::call_len) of its operation.
     pub fn counted_len(&self) -> usize {
         self.counted
     }
 }
 
-/// A reply on its way in ([`ChannelClient::inbound`]): [`open`](Self::open) it outside the
-/// client's lock, then hand it to [`ChannelClient::take`].
+/// `open` it outside the client's lock, then hand it to `take`.
 pub struct InboundReply {
     step: ReplyStep,
 }
@@ -196,11 +141,6 @@ pub struct InboundReply {
 enum ReplyStep {
     Failed(ChannelError),
     Opening {
-        msg: Vec<u8>,
-        opening: Opening,
-        keyexpr: Arc<str>,
-    },
-    OpeningReceived {
         msg: Box<dyn Received>,
         opening: Opening,
         keyexpr: Arc<str>,
@@ -215,7 +155,7 @@ impl core::fmt::Debug for InboundReply {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let step = match &self.step {
             ReplyStep::Failed(_) => "failed",
-            ReplyStep::Opening { .. } | ReplyStep::OpeningReceived { .. } => "opening",
+            ReplyStep::Opening { .. } => "opening",
             ReplyStep::Opened { .. } => "opened",
         };
         f.debug_struct("InboundReply").field("step", &step).finish()
@@ -223,53 +163,29 @@ impl core::fmt::Debug for InboundReply {
 }
 
 impl InboundReply {
-    /// Its kind, once its header was read: each kind is admitted in its own order.
+    /// Each kind is admitted in its own order.
     pub fn kind(&self) -> Option<Kind> {
         match &self.step {
-            ReplyStep::Opening { opening, .. } | ReplyStep::OpeningReceived { opening, .. } => {
-                Some(opening.header().kind)
-            }
+            ReplyStep::Opening { opening, .. } => Some(opening.header().kind),
             ReplyStep::Opened { header, .. } => Some(header.kind),
             ReplyStep::Failed(_) => None,
         }
     }
 
-    /// Verifies (and decrypts) the reply and decodes it: the pass over its whole body, which
-    /// needs no access to the client.
+    /// The pass over the whole body, which needs no access to the client.
     #[must_use]
     pub fn open(self) -> Self {
-        let (mut msg, opening, keyexpr) = match self.step {
-            ReplyStep::Opening {
-                msg,
-                opening,
-                keyexpr,
-            } => (msg, opening, keyexpr),
-            ReplyStep::OpeningReceived {
-                msg,
-                opening,
-                keyexpr,
-            } => return Self::open_received(msg, &opening, &keyexpr),
-            step => return Self { step },
+        let ReplyStep::Opening {
+            msg,
+            opening,
+            keyexpr,
+        } = self.step
+        else {
+            return self;
         };
-        let step = match opening.finish(&keyexpr, &mut msg) {
-            Ok(opened) => {
-                let header = opened.header;
-                let len = msg.len();
-                let body = Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN);
-                ReplyStep::Opened {
-                    header,
-                    reply: codec::decode_channel_reply(body).map(|reply| (reply, None)),
-                }
-            }
-            Err(err) => ReplyStep::Failed(err.into()),
-        };
-        Self { step }
-    }
-
-    fn open_received(msg: Box<dyn Received>, opening: &Opening, keyexpr: &str) -> Self {
         let header = *opening.header();
         let opened: Result<_, OpenError> = read(msg.as_ref(), |msg| {
-            Ok(match opening.finish_segments(keyexpr, msg)? {
+            Ok(match opening.finish_segments(&keyexpr, msg)? {
                 Body::Clear(body) => (codec::decode_channel_reply_in_place(body), None),
                 Body::Decrypted(body) => {
                     let reply = codec::decode_channel_reply_in_place(body.clone());
@@ -295,33 +211,25 @@ impl InboundReply {
     }
 }
 
-/// What is due ([`ChannelClient::poll`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Poll {
-    /// A keep-alive to send: nothing was sent for a quarter of the idle timeout.
     pub keep_alive: Option<Outbound>,
-    /// When the connection fell silent: every request that was in flight, all failed together.
+    /// In flight when the connection fell silent.
     pub timed_out: Vec<u64>,
-    /// The connection fell silent at this poll: nothing authenticated came from the server for
-    /// the idle timeout (no answer, working notice or acknowledgement). It is closed.
+    /// Nothing authenticated came from the server for the idle timeout: the connection is closed.
     pub silent: bool,
-    /// The close to send, best effort, when the connection fell silent: a server that is alive
-    /// but unheard frees it.
+    /// Best effort: a server that is alive but unheard frees the connection.
     pub close: Option<Outbound>,
-    /// Requests past their deadline ([`ChannelClient::set_deadline`]), no longer in flight.
     pub expired: Vec<Expired>,
 }
 
-/// A request past its deadline, and the cancel to send for it, best effort.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expired {
-    /// The request.
     pub request_id: u64,
-    /// Its cancel, unless it could not be sealed.
+    /// `None` if it could not be sealed.
     pub cancel: Option<Outbound>,
 }
 
-/// A pair handshake in progress: msg 1 sent, the reply awaited.
 pub struct ClientHandshake {
     initiator: IkInitiator,
     config: ClientConfig,
@@ -338,12 +246,6 @@ impl core::fmt::Debug for ClientHandshake {
 }
 
 impl ClientHandshake {
-    /// Starts a handshake as `local` with the server whose static key is `server_static`: the
-    /// state and the `HandshakeRequest` to send on `hs`.
-    ///
-    /// # Errors
-    /// [`ChannelError::Handshake`] if `rng` failed, [`ChannelError::TooLong`] for a name over
-    /// 65,535 bytes, [`ChannelError::Incompatible`] for a chosen suite outside its allow-list.
     pub fn start(
         rng: &mut dyn Rng,
         local: &StaticKeypair,
@@ -375,15 +277,11 @@ impl ClientHandshake {
         ))
     }
 
-    /// The suite this handshake chose.
     pub fn suite(&self) -> Suite {
         self.suite
     }
 
-    /// The suite to dial again with after `reply`, the server's clear refusal over suites: the
-    /// best suite of this client's own offer among those the refusal names, when that is not
-    /// the suite just tried. Unauthenticated, so only a reason to dial once more; it never
-    /// widens the offer, and the next accept decides.
+    /// The refusal is unauthenticated: a reason to dial once more, which never widens the offer.
     pub fn redial_suite(&self, reply: &[u8]) -> Option<Suite> {
         if reply.len() > MAX_HANDSHAKE_REPLY_BYTES {
             return None;
@@ -396,15 +294,6 @@ impl ClientHandshake {
         suite::best_common(&named, &self.config.suites).filter(|next| *next != self.suite)
     }
 
-    /// Reads the server's `HandshakeReply` at `now_ns` and checks its accept: the connection,
-    /// not yet open; send its [`hello`](ChannelClient::hello) next.
-    ///
-    /// # Errors
-    /// [`ChannelError::Refused`] for the server's (unauthenticated) refusal,
-    /// [`ChannelError::Handshake`] for a msg 2 that fails to authenticate,
-    /// [`ChannelError::Incompatible`] for an accept that fails a check, naming both values,
-    /// [`ChannelError::Wire`] for a reply over [`MAX_HANDSHAKE_REPLY_BYTES`] or one that does
-    /// not decode.
     pub fn finish(self, reply: &[u8], now_ns: u64) -> Result<ChannelClient, ChannelError> {
         if reply.len() > MAX_HANDSHAKE_REPLY_BYTES {
             return Err(WireError::malformed(
@@ -437,7 +326,7 @@ impl ClientHandshake {
             next_id: 1,
             last_sent_ns: now_ns,
             heard_ns: now_ns,
-            replied_ns: now_ns,
+            authenticated_ns: now_ns,
             pending: BTreeMap::new(),
         })
     }
@@ -509,8 +398,8 @@ fn check(
     Ok((security, limits))
 }
 
-/// Checks the server's authenticated suites: the suite this client chose must be the best of
-/// its offer that the server allows, or an attacker steered the choice.
+/// The chosen suite must be the best of the offer that the server allows, or an attacker steered
+/// the choice.
 fn check_suites(
     config: &ClientConfig,
     chosen: Suite,
@@ -562,13 +451,12 @@ enum What {
 struct Pending {
     what: What,
     kind: Kind,
-    plain: Plain,
+    plain: PlainMessage,
     next_index: u32,
     joining: Option<Joining>,
     deadline_ns: Option<u64>,
 }
 
-/// A pair client's connection: see the [module docs](super).
 pub struct ChannelClient {
     config: ClientConfig,
     suite: Suite,
@@ -582,9 +470,8 @@ pub struct ChannelClient {
     next_id: u64,
     last_sent_ns: u64,
     heard_ns: u64,
-    /// When the last authenticated reply came: link motion holds the connection only so long
-    /// past it.
-    replied_ns: u64,
+    /// Link motion holds the connection only so long past it.
+    authenticated_ns: u64,
     pending: BTreeMap<u64, Pending>,
 }
 
@@ -600,37 +487,30 @@ impl core::fmt::Debug for ChannelClient {
 }
 
 impl ChannelClient {
-    /// The server's accept.
     pub fn accept(&self) -> &ChannelAccept {
         &self.accept
     }
 
-    /// The crypto suite the handshake ran.
     pub fn suite(&self) -> Suite {
         self.suite
     }
 
-    /// The connection's generation.
     pub fn generation(&self) -> u32 {
         self.accept.generation
     }
 
-    /// The connection's limits.
     pub fn limits(&self) -> ChannelLimits {
         self.limits
     }
 
-    /// The key every request goes to (`l/{name}` or `m/{name}`).
     pub fn request_key(&self) -> &str {
         &self.keyexpr
     }
 
-    /// Whether the server welcomed the connection and it is not closed.
     pub fn is_open(&self) -> bool {
         self.state == State::Open
     }
 
-    /// The ids of the requests in flight.
     pub fn in_flight(&self) -> Vec<u64> {
         self.pending.keys().copied().collect()
     }
@@ -662,7 +542,6 @@ impl ChannelClient {
         }
     }
 
-    /// Takes the next id and sequence number for `op` and records it in flight.
     fn reserve(&mut self, op: ChannelOp, now_ns: u64) -> Result<Prepared, ChannelError> {
         let what = match &op {
             ChannelOp::Hello(_) => What::Hello,
@@ -677,7 +556,7 @@ impl ChannelClient {
             return Err(SealError::SeqExhausted(kind).into());
         }
         let request = ChannelRequest::new(request_id, op);
-        let plain = Plain::new(codec::ChannelMessage::request(&request));
+        let plain = PlainMessage::new(codec::ChannelMessage::request(&request));
         let counted = super::counted_len(plain.len(), request_id);
         let sealing = self.up.begin(kind)?;
         let message = Outgoing::new(sealing, &self.keyexpr, plain.clone());
@@ -708,11 +587,6 @@ impl ChannelClient {
         &mut self.hello
     }
 
-    /// The hello that confirms the connection, sent once at `now_ns`.
-    ///
-    /// # Errors
-    /// [`ChannelError::NotOpen`] after the first, [`ChannelError::Closed`] once closed,
-    /// [`ChannelError::Seal`].
     pub fn hello(&mut self, now_ns: u64) -> Result<Outbound, ChannelError> {
         match self.state {
             State::Joined => {}
@@ -724,23 +598,12 @@ impl ChannelClient {
         Ok(out)
     }
 
-    /// Seals `operation` as the next request at `now_ns`.
-    ///
-    /// # Errors
-    /// [`ChannelError::NotOpen`] before the welcome, [`ChannelError::Closed`] once closed,
-    /// [`ChannelError::WrongServer`] for an operation the server's kind does not run,
-    /// [`ChannelError::Seal`].
     pub fn request(&mut self, operation: Operation, now_ns: u64) -> Result<Outbound, ChannelError> {
         let prepared = self.prepare_request(operation, now_ns)?;
         self.sealed(prepared)
     }
 
-    /// [`request`](Self::request) without the seal: the request is in flight, and its message
-    /// is sealed by the caller, outside whatever lock holds this client. If the seal fails,
-    /// [`forget`](Self::forget) it.
-    ///
-    /// # Errors
-    /// As [`request`](Self::request).
+    /// The request is in flight: seal it outside the lock, and `forget` it if the seal fails.
     pub fn prepare_request(
         &mut self,
         operation: Operation,
@@ -763,26 +626,22 @@ impl ChannelClient {
         self.next_id = id;
     }
 
-    /// Seals `request` as it is, bypassing every local check, as another implementation might.
+    /// Bypasses every local check, as another implementation might.
     #[cfg(test)]
     pub(super) fn seal_raw(&mut self, request: &ChannelRequest) -> Vec<u8> {
         let kind = request_kind(request.op.is_call());
         self.seal_bytes(kind, &codec::encode_channel_request(request))
     }
 
-    /// Seals `body` under `kind` as it is.
     #[cfg(test)]
     pub(super) fn seal_bytes(&mut self, kind: Kind, body: &[u8]) -> Vec<u8> {
         self.up.seal(kind, &self.keyexpr, body).expect("seal")
     }
 
-    /// Opens and decodes a reply without looking at what is in flight.
     #[cfg(test)]
     pub(super) fn open_raw(&mut self, mut msg: Vec<u8>) -> crate::wire::channel::ChannelReply {
-        let len = msg.len();
-        self.down.open(&self.keyexpr, &mut msg).expect("opens");
-        codec::decode_channel_reply(Bytes::from(msg).slice(HEADER_LEN..len - TAG_LEN))
-            .expect("decodes")
+        let opened = self.down.open(&self.keyexpr, &mut msg).expect("opens");
+        codec::decode_channel_reply(opened.body).expect("decodes")
     }
 
     fn ensure_open(&self) -> Result<(), ChannelError> {
@@ -793,22 +652,11 @@ impl ChannelClient {
         }
     }
 
-    /// Seals request `request_id` again at `now_ns`, under the same id and a new sequence
-    /// number: the server answers it from its reply window, or attaches to it if it still
-    /// runs, and never runs it twice.
-    ///
-    /// # Errors
-    /// [`ChannelError::UnknownRequest`] if it is not in flight, [`ChannelError::Closed`],
-    /// [`ChannelError::Seal`].
+    /// Under the same id, which the server never runs twice.
     pub fn retry(&mut self, request_id: u64, now_ns: u64) -> Result<Vec<u8>, ChannelError> {
         Ok(self.prepare_retry(request_id, now_ns)?.seal()?)
     }
 
-    /// [`retry`](Self::retry) without the seal, which the caller does outside whatever lock
-    /// holds this client.
-    ///
-    /// # Errors
-    /// As [`retry`](Self::retry).
     pub fn prepare_retry(
         &mut self,
         request_id: u64,
@@ -827,13 +675,8 @@ impl ChannelClient {
         Ok(message)
     }
 
-    /// Gives call `request_id` a deadline at `deadline_ns`: once [`poll`](Self::poll) passes
-    /// it, the call leaves the flight and its cancel is due. Working notices do not hold a call
-    /// past its deadline, which is the only bound on a handler that hangs while its server
-    /// stays alive.
-    ///
-    /// # Errors
-    /// [`ChannelError::UnknownRequest`] if no call with this id is in flight.
+    /// Working notices do not hold a call past it: it is the only bound on a handler that hangs
+    /// while its server stays alive.
     pub fn set_deadline(&mut self, request_id: u64, deadline_ns: u64) -> Result<(), ChannelError> {
         match self.pending.get_mut(&request_id) {
             Some(pending) if pending.what == What::Call => {
@@ -844,12 +687,7 @@ impl ChannelClient {
         }
     }
 
-    /// Cancels request `request_id` at `now_ns`: it leaves the flight, a late reply to it is
-    /// [`Incoming::Stray`], and a retry of it would be `EXPIRED`.
-    ///
-    /// # Errors
-    /// [`ChannelError::UnknownRequest`] if it is not in flight, [`ChannelError::NotOpen`],
-    /// [`ChannelError::Closed`], [`ChannelError::Seal`].
+    /// A late reply is `Incoming::Stray`, and a retry would be `EXPIRED`.
     pub fn cancel(&mut self, request_id: u64, now_ns: u64) -> Result<Outbound, ChannelError> {
         self.ensure_open()?;
         if !self.pending.contains_key(&request_id) {
@@ -860,16 +698,11 @@ impl ChannelClient {
         Ok(out)
     }
 
-    /// Stops waiting for request `request_id` without telling the server.
+    /// Without telling the server.
     pub fn forget(&mut self, request_id: u64) {
         self.pending.remove(&request_id);
     }
 
-    /// Closes the connection at `now_ns`: the close to send, best effort. Nothing is in flight
-    /// after it.
-    ///
-    /// # Errors
-    /// [`ChannelError::Closed`] once closed, [`ChannelError::Seal`].
     pub fn close(&mut self, now_ns: u64) -> Result<Outbound, ChannelError> {
         if self.state == State::Closed {
             return Err(ChannelError::Closed);
@@ -880,23 +713,16 @@ impl ChannelClient {
         Ok(out)
     }
 
-    /// Opens a reply received on the request key at `now_ns`, in place.
-    ///
-    /// # Errors
-    /// [`ChannelError::Open`] for a message that fails to open (forged, replayed, another
-    /// connection's), [`ChannelError::Wire`] for one that does not decode or came under the
-    /// wrong kind, [`ChannelError::Refused`] when the server refused the hello (the connection
-    /// is closed then), [`ChannelError::Gap`] for an answer after a lost one,
-    /// [`ChannelError::Closed`].
-    pub fn open(&mut self, msg: Vec<u8>, now_ns: u64) -> Result<Incoming, ChannelError> {
-        let inbound = self.inbound(msg).open();
+    pub fn open(&mut self, msg: impl Received, now_ns: u64) -> Result<Incoming, ChannelError> {
+        let inbound = self.inbound(Box::new(msg)).open();
         self.take(inbound, now_ns)
     }
 
-    /// Starts opening a reply: checks its header and replay window, without a pass over its
-    /// body. [`InboundReply::open`] it next, outside whatever lock holds this client.
-    pub fn inbound(&self, msg: Vec<u8>) -> InboundReply {
-        let step = match self.down.begin(&msg) {
+    /// Checks the header and the replay window only; `open` it next, outside the client's lock. An
+    /// integrity-only reply is verified in the buffers it arrived in.
+    pub fn inbound(&self, msg: Box<dyn Received>) -> InboundReply {
+        let header = read(msg.as_ref(), Header::parse_segments);
+        let step = match header.and_then(|header| self.down.begin_parsed(header)) {
             Ok(opening) => ReplyStep::Opening {
                 msg,
                 opening,
@@ -907,27 +733,7 @@ impl ChannelClient {
         InboundReply { step }
     }
 
-    /// [`inbound`](Self::inbound) for a reply held in the buffers it arrived in: an
-    /// integrity-only one is verified there, and each large slab in it is copied once, into an
-    /// aligned buffer of its own, as it is decoded.
-    pub fn inbound_received(&self, msg: Box<dyn Received>) -> InboundReply {
-        let header = read(msg.as_ref(), Header::parse_segments);
-        let step = match header.and_then(|header| self.down.begin_parsed(header)) {
-            Ok(opening) => ReplyStep::OpeningReceived {
-                msg,
-                opening,
-                keyexpr: self.keyexpr.clone(),
-            },
-            Err(err) => ReplyStep::Failed(err.into()),
-        };
-        InboundReply { step }
-    }
-
-    /// Takes a reply [`inbound`](Self::inbound) gave at `now_ns` (opening it first if it was
-    /// not), as [`open`](Self::open) does.
-    ///
-    /// # Errors
-    /// As [`open`](Self::open).
+    /// Opens it first if it was not.
     pub fn take(&mut self, inbound: InboundReply, now_ns: u64) -> Result<Incoming, ChannelError> {
         if self.state == State::Closed {
             return Err(ChannelError::Closed);
@@ -935,13 +741,11 @@ impl ChannelClient {
         let (header, reply) = match inbound.open().step {
             ReplyStep::Opened { header, reply } => (header, reply),
             ReplyStep::Failed(err) => return Err(err),
-            ReplyStep::Opening { .. } | ReplyStep::OpeningReceived { .. } => {
-                return Err(OpenError::Auth.into());
-            }
+            ReplyStep::Opening { .. } => return Err(OpenError::Auth.into()),
         };
         self.down.commit(&header)?;
         self.heard_ns = self.heard_ns.max(now_ns);
-        self.replied_ns = self.replied_ns.max(now_ns);
+        self.authenticated_ns = self.authenticated_ns.max(now_ns);
         let (reply, data) = reply?;
         let kind = header.kind;
         if reply_kind(reply.is_answer()) != kind {
@@ -1077,13 +881,6 @@ impl ChannelClient {
         }
     }
 
-    /// What is due at `now_ns`, on an open connection: when nothing authenticated came from
-    /// the server for the idle timeout, the connection falls silent (every request in flight
-    /// fails, it closes, and a close is due); otherwise the calls past their deadline, each with
-    /// its cancel, and a keep-alive when nothing was sent for a quarter of the idle timeout.
-    ///
-    /// # Errors
-    /// [`ChannelError::Seal`] if the keep-alive cannot be sealed.
     pub fn poll(&mut self, now_ns: u64) -> Result<Poll, ChannelError> {
         let mut poll = Poll::default();
         if self.state != State::Open {
@@ -1114,20 +911,16 @@ impl ChannelClient {
         Ok(poll)
     }
 
-    /// The transport saw the server's link move bytes at `at_ns` while no reply could arrive
-    /// yet (a large request or answer holding the rest back): the connection falls silent the
-    /// idle timeout after that at the earliest, as after an authenticated reply. Motion counts
-    /// only up to `hold_ns` after the last authenticated reply, so a server whose link moves but
-    /// which answers nothing still falls silent `hold_ns` plus the idle timeout after it.
+    /// Motion counts only up to `hold_ns` after the last authenticated reply, so a server whose
+    /// link moves but which answers nothing still falls silent.
     pub fn peer_active(&mut self, at_ns: u64, hold_ns: u64) {
         if self.state == State::Open {
-            let at = at_ns.min(self.replied_ns.saturating_add(hold_ns));
+            let at = at_ns.min(self.authenticated_ns.saturating_add(hold_ns));
             self.heard_ns = self.heard_ns.max(at);
         }
     }
 
-    /// When [`poll`](Self::poll) next has work: a keep-alive, the connection falling silent or
-    /// a call's deadline. A time past `u64::MAX` never falls due.
+    /// A time past `u64::MAX` never falls due.
     pub fn next_deadline(&self) -> Option<u64> {
         if self.state != State::Open {
             return None;

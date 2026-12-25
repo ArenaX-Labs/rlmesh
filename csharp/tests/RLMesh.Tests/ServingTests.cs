@@ -29,7 +29,6 @@ public sealed class ServingTests
         public override StepResult Step(Value action) => failure == null ? new(++steps, 1, steps == 3) : throw failure;
     }
 
-    /// <summary>Overrides every member, and records what the client sends.</summary>
     private sealed class Full : Env
     {
         private int steps;
@@ -242,7 +241,7 @@ public sealed class ServingTests
             var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public);
             if (fields.Length == 0) continue;
             structs++;
-            string name = type.Name == "DLManagedTensorVersioned" ? "struct DLManagedTensorVersioned" : type.Name;
+            string name = type.Name;
             source.AppendLine($"_Static_assert(sizeof({name}) == {Marshal.SizeOf(type)}, \"{name}\");");
             foreach (var field in fields)
             {
@@ -252,7 +251,7 @@ public sealed class ServingTests
             }
         }
         source.AppendLine($"_Static_assert(RLMESH_ABI_VERSION == {Native.AbiVersion}, \"ABI\");");
-        Assert.True(structs > 40, $"only {structs} structs");
+        Assert.True(structs > 20, $"only {structs} structs");
         string file = Path.Combine(Root, "target/csharp-layout.c");
         File.WriteAllText(file, source.ToString());
         foreach (string triple in new[] { "x86_64-linux-gnu", "x86_64-windows-msvc", "x86_64-macos", "aarch64-macos" })

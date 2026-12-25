@@ -6,13 +6,14 @@ mod records;
 /// The video writer behind capture; hidden and semver-exempt.
 #[doc(hidden)]
 pub mod video;
+use crate::lock::Mutex;
 use crate::{Error, Metadata, Result, RunContext, RunHooks, RunResult, TelemetryRow, Value};
 use artifacts::schema::{AttemptStamp, RecordSpec};
-use artifacts::{ArtifactOptions, ArtifactTap, EpisodeArtifacts};
+use artifacts::{ArtifactOptions, ArtifactTap, EpisodeArtifacts, os};
 pub use records::{EpisodeRecord, MediaRef, WorkloadRecord};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 /// Recorded video codec.
@@ -229,10 +230,7 @@ impl State {
         }
     }
 }
-fn os(err: impl std::fmt::Display) -> Error {
-    Error::Os(err.to_string())
-}
-fn lock<T>(state: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(state: &Mutex<T>) -> crate::lock::MutexGuard<'_, T> {
     state.lock().unwrap_or_else(|err| err.into_inner())
 }
 fn now() -> String {
@@ -285,22 +283,7 @@ fn document(id: &str, state: &State, recorded_at: Option<String>) -> Metadata {
     .collect()
 }
 fn json_value(record: &impl serde::Serialize) -> Value {
-    fn value(json: serde_json::Value) -> Value {
-        match json {
-            serde_json::Value::Null => Value::None,
-            serde_json::Value::Bool(b) => b.into(),
-            serde_json::Value::Number(n) => match n.as_i64() {
-                Some(i) => i.into(),
-                None => n.as_f64().unwrap_or(f64::NAN).into(),
-            },
-            serde_json::Value::String(s) => s.into(),
-            serde_json::Value::Array(items) => Value::List(items.into_iter().map(value).collect()),
-            serde_json::Value::Object(map) => {
-                Value::Dict(map.into_iter().map(|(k, v)| (k, value(v))).collect())
-            }
-        }
-    }
-    value(serde_json::to_value(record).unwrap_or_default())
+    crate::specs::json_to_value(serde_json::to_value(record).unwrap_or_default())
 }
 fn telemetry(rows: &[TelemetryRow]) -> Value {
     Value::List(
@@ -341,6 +324,13 @@ impl std::fmt::Debug for Recorder {
             .finish_non_exhaustive()
     }
 }
+pub(crate) fn no_episodes() -> Error {
+    Error::invalid_argument(
+        "a run on the wall clock has no episodes, and a result bundle holds nothing else: read \
+         what the run counted in its result's wall, and record the robot's session for its data",
+    )
+}
+
 impl Recorder {
     /// Construct a recorder, validating its capture and export options.
     pub fn new(options: RecorderOptions) -> Result<Self> {
@@ -386,6 +376,9 @@ impl Recorder {
         lock(&self.state).workloads.clone()
     }
     /// Record a completed run, without media.
+    ///
+    /// # Errors
+    /// The run was on the wall clock, which has no episodes.
     pub fn add(
         &mut self,
         result: &RunResult,
@@ -393,6 +386,9 @@ impl Recorder {
         env: &str,
         options: RecorderAddOptions,
     ) -> Result<WorkloadRecord> {
+        if result.wall.is_some() {
+            return Err(no_episodes());
+        }
         let mut state = lock(&self.state);
         let index = state.workload(model, env, options.task, options.config);
         state.telemetry[index].extend(result.telemetry.iter().cloned());
@@ -400,11 +396,15 @@ impl Recorder {
         if workload.stop_reason.is_none() {
             workload.stop_reason.clone_from(&result.stop_reason);
         }
-        workload
-            .episodes
-            .extend(result.episodes.iter().enumerate().map(|(i, e)| {
-                EpisodeRecord::from_result(e, i as i64, options.included_in_metrics, Vec::new())
-            }));
+        for e in &result.episodes {
+            let index = workload.free_index(e.index);
+            workload.insert(EpisodeRecord::from_result(
+                e,
+                index,
+                options.included_in_metrics,
+                Vec::new(),
+            ));
+        }
         Ok(workload.clone())
     }
     /// Start a workload and return independent, shareable-lifetime capture hooks.

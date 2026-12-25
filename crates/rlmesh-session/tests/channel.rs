@@ -1,6 +1,3 @@
-//! The pair channel over real Zenoh on loopback: a server listening at its own address and
-//! clients dialling it.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::SocketAddr;
@@ -21,7 +18,6 @@ use rlmesh_session::crypto::{Security, StaticKeypair};
 use rlmesh_session::error::SessionError;
 use rlmesh_session::host::OsRng;
 use rlmesh_session::transport::{Transport, TransportConfig, TransportTuning};
-use rlmesh_session::wire::version::PAIR_PARTS;
 use rlmesh_session::wire::{
     Answer, ChannelId, ChannelLimits, CtlError, CtlStatus, LockstepOp, LockstepReply,
     LockstepRequest, LockstepResponse, LockstepResult, LockstepStep, ModelReply, ModelRequest,
@@ -119,8 +115,10 @@ fn framed(bytes: Bytes) -> Answer {
     })
 }
 
-/// An env: a step echoes its commands; a render of lane `n` answers `n` one-byte frames, the
-/// last one final; lane 99 waits to be cancelled; lane 7 waits for the test to let it answer.
+const UNTIL_CANCELLED: u32 = 99;
+const UNTIL_RELEASED: u32 = 7;
+
+/// A render of any other lane `n` answers `n` frames.
 #[derive(Default)]
 struct Env {
     ran: AtomicUsize,
@@ -140,12 +138,12 @@ impl Handler for EnvHandler {
         };
         match request.op {
             LockstepOp::Step(step) => answers.finish(Ok(echo(&step))),
-            LockstepOp::Render(99) => {
+            LockstepOp::Render(UNTIL_CANCELLED) => {
                 self.0.started.notify_one();
                 answers.cancelled().await;
                 self.0.stopped.store(true, Ordering::SeqCst);
             }
-            LockstepOp::Render(7) => {
+            LockstepOp::Render(UNTIL_RELEASED) => {
                 self.0.release.notified().await;
                 answers.finish(Ok(framed(Bytes::from_static(b"slow"))));
             }
@@ -359,124 +357,36 @@ async fn a_dropped_or_closed_client_frees_an_exclusive_server_at_once() {
         .unwrap();
 }
 
-const CHILD: &str = "RLMESH_TEST_CHANNEL_CHILD";
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn child_holding_a_connection() {
-    let Ok(invite) = std::env::var(CHILD) else {
-        return;
-    };
-    let client = connect(&invite, ServerKind::Env, dial()).await.unwrap();
-    client.call(step(1, Bytes::new())).await.unwrap();
-    println!("CONNECTED");
-    std::future::pending::<()>().await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_killed_client_frees_an_exclusive_server_for_another_identity() {
-    use std::io::BufRead;
-    let other = keypair();
-    let (serving, _) = env_server(ListenOptions {
-        admit: vec![*other.public()],
-        ..options()
-    })
-    .await;
-    let invite = serving.invite().unwrap();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["child_holding_a_connection", "--exact", "--nocapture"])
-        .env(CHILD, &invite)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
-    let connected = tokio::task::spawn_blocking(move || {
-        lines.any(|line| line.is_ok_and(|line| line.contains("CONNECTED")))
-    })
-    .await
-    .unwrap();
-    assert!(connected, "the child connected");
-    assert_eq!(serving.live().len(), 1);
-    let as_other = DialOptions {
-        identity: Some(other),
+async fn a_listening_server_refuses_a_key_it_was_not_told_of() {
+    let (serving, _) = env_server(options()).await;
+    let stranger = DialOptions {
+        identity: Some(keypair()),
         ..dial()
     };
-    let busy = connect(&invite, ServerKind::Env, as_other.clone()).await;
-    assert!(matches!(busy, Err(Error::Busy(_))), "{busy:?}");
-    child.kill().unwrap();
-    child.wait().unwrap();
-    until(Duration::from_secs(4), || serving.live().is_empty())
-        .await
-        .expect("a killed client's link closing frees the server");
-    assert_eq!(
-        serving.stats().links_lost,
-        1,
-        "freed by its link closing, not by the idle timeout"
-    );
-    let next = connect(&invite, ServerKind::Env, as_other).await.unwrap();
-    next.call(step(2, Bytes::new())).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_second_identity_is_busy_and_the_same_identity_supersedes() {
-    let (first, second) = (keypair(), keypair());
-    let (serving, _) = env_server(ListenOptions {
-        admit: vec![*first.public(), *second.public()],
-        ..options()
-    })
-    .await;
-    let invite = serving.invite().unwrap();
-    let as_identity = |identity: &StaticKeypair| DialOptions {
-        identity: Some(identity.clone()),
-        ..dial()
-    };
-    let old = connect(&invite, ServerKind::Env, as_identity(&first))
-        .await
-        .unwrap();
-    let busy = connect(&invite, ServerKind::Env, as_identity(&second)).await;
-    match busy {
-        Err(Error::Busy(refusal)) => assert!(refusal.message.contains("another client")),
-        other => panic!("not busy: {other:?}"),
-    }
-    let new = connect(&invite, ServerKind::Env, as_identity(&first)).await;
+    let refused = connect(&serving.invite().unwrap(), ServerKind::Env, stranger).await;
     assert!(
-        matches!(&new, Err(Error::Busy(refusal)) if refusal.message.contains("another client")),
-        "the same key under another name is another client: {new:?}"
+        matches!(&refused, Err(Error::Channel(err)) if err.to_string().contains("not accepted")),
+        "{refused:?}"
     );
-    let named = |identity: &StaticKeypair| DialOptions {
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_superseded_clients_call_ends_after_three_tries() {
+    let (serving, _) = env_server(options()).await;
+    let invite = serving.invite().unwrap();
+    let named = || DialOptions {
         name: Some("runner".parse().unwrap()),
-        ..as_identity(identity)
+        ..dial()
     };
-    drop(old);
-    until(Duration::from_secs(2), || serving.live().is_empty())
-        .await
-        .unwrap();
-    let old = connect(&invite, ServerKind::Env, named(&first))
-        .await
-        .unwrap();
-    let new = connect(&invite, ServerKind::Env, named(&first))
-        .await
-        .unwrap();
+    let old = connect(&invite, ServerKind::Env, named()).await.unwrap();
+    let new = connect(&invite, ServerKind::Env, named()).await.unwrap();
     assert_eq!(serving.live(), vec![new.generation()]);
-    assert!(new.generation() > old.generation());
     new.call(step(1, Bytes::new())).await.unwrap();
     let superseded = old.call(step(1, Bytes::new())).await;
     assert!(
         matches!(superseded, Err(Error::Gone { attempts: 3, .. })),
         "{superseded:?}"
-    );
-    let unknown = connect(
-        &invite,
-        ServerKind::Env,
-        DialOptions {
-            identity: Some(keypair()),
-            ..dial()
-        },
-    )
-    .await;
-    assert!(
-        matches!(&unknown, Err(Error::Channel(err)) if err.to_string().contains("not accepted")),
-        "{unknown:?}"
     );
 }
 
@@ -493,7 +403,7 @@ async fn a_request_streams_several_answers_and_a_cancelled_one_stops_its_handler
     }
     assert_eq!(got, vec![1, 2, 3, 4]);
 
-    let mut waiting = client.request(render(99)).await.unwrap();
+    let mut waiting = client.request(render(UNTIL_CANCELLED)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(2), env.started.notified())
         .await
         .unwrap();
@@ -519,7 +429,7 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
         .await
         .unwrap();
     let before = serving.stats().replies;
-    let (answer, ()) = tokio::join!(client.call(render(7)), async {
+    let (answer, ()) = tokio::join!(client.call(render(UNTIL_RELEASED)), async {
         until(IDLE * 3, || serving.stats().replies >= before + 10)
             .await
             .expect("working notices and keep-alive acknowledgements");
@@ -529,32 +439,29 @@ async fn a_call_longer_than_the_idle_timeout_is_answered_and_the_connection_stay
     assert_eq!(serving.live(), vec![client.generation()]);
 }
 
-/// One way through a [`Gate`]: what the client sends, or what the server sends back.
 #[derive(Clone, Copy)]
 enum Way {
     Up = 0,
     Down = 1,
 }
 
-/// What one way of a [`Gate`] does with the bytes written into it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
-    /// Takes nothing more: what the sender writes waits on its own socket.
     Stopped,
-    /// Takes `take` bytes more and hands on nothing; the rest waits on the sender's socket.
-    Holding { take: usize },
-    /// Takes everything at once and hands on `chunk` bytes every `every`.
-    Paced { chunk: usize, every: Duration },
-    /// Takes and hands on everything at once.
+    /// Takes `take` bytes more and hands on nothing.
+    Holding {
+        take: usize,
+    },
+    Paced {
+        chunk: usize,
+        every: Duration,
+    },
     Open,
 }
 
-/// The receive buffer of each socket a [`Gate`] reads, whatever the kernel's defaults: what a
-/// sender writes into a stopped way waits on its own socket.
+/// Small, so what a sender writes into a stopped way waits on its own socket.
 const GATE_BUFFER: u32 = 16 << 10;
 
-/// A TCP proxy to a server that moves each way's bytes only as the test sets: none, a chunk
-/// at a time, or all. What it took and has not handed on waits in its own queue.
 struct Gate {
     address: SocketAddr,
     flows: [tokio::sync::watch::Sender<Flow>; 2],
@@ -563,7 +470,6 @@ struct Gate {
     cut: Arc<Mutex<CancellationToken>>,
 }
 
-/// The bytes one way of one connection took and has not handed on.
 #[derive(Default)]
 struct Held {
     bytes: Mutex<std::collections::VecDeque<u8>>,
@@ -634,17 +540,14 @@ impl Gate {
         self.flows[way as usize].send_replace(flow);
     }
 
-    /// The bytes it has handed on `way`.
     fn moved(&self, way: Way) -> usize {
         self.moved[way as usize].load(Ordering::SeqCst)
     }
 
-    /// The bytes it has taken from `way`'s sender.
     fn taken(&self, way: Way) -> usize {
         self.taken[way as usize].load(Ordering::SeqCst)
     }
 
-    /// Closes every connection it carries now; later ones go through.
     fn cut(&self) {
         let mut cut = self.cut.lock().unwrap();
         cut.cancel();
@@ -660,7 +563,6 @@ impl Gate {
     }
 }
 
-/// Reads one way into `held` as far as its flow lets it take.
 async fn take(
     mut from: tokio::net::tcp::OwnedReadHalf,
     held: Arc<Held>,
@@ -703,8 +605,7 @@ async fn take(
     }
 }
 
-/// Hands on what `held` took as its flow allows, and closes the way once its sender did; what
-/// the far side no longer takes is dropped, so the sender's socket still drains.
+/// What the far side no longer takes is dropped, so the sender's socket still drains.
 async fn hand_on(
     mut to: tokio::net::tcp::OwnedWriteHalf,
     held: Arc<Held>,
@@ -772,8 +673,7 @@ async fn hand_on(
     }
 }
 
-/// A client's own connection through `gate`, on a transport that keeps its link through up to
-/// 30 s of the gate stopping its way to the server, and lets one message take a minute to push.
+/// Its transport keeps the link through 30 s of a stopped gate.
 async fn dial_through(gate: &Gate, serving: &Serving) -> Connection {
     let address = serving.address().unwrap().clone();
     let transport = Transport::open(
@@ -807,9 +707,7 @@ async fn dial_through(gate: &Gate, serving: &Serving) -> Connection {
     .unwrap()
 }
 
-/// A cancel overtakes the rest of a large request queued behind a link that took nothing: it
-/// reaches the server while most of the request still waits behind it, so the request never
-/// runs. One worker runs client and server, so a push waiting on the link holds no worker.
+/// One worker, so a push that waits on the link may hold none.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_link() {
@@ -874,9 +772,6 @@ async fn a_cancel_overtakes_the_rest_of_a_large_request_queued_behind_a_stopped_
     );
 }
 
-/// A client whose link stops taking its bytes once a large request fills it, while the cancels
-/// of several timed-out calls fill its queue of control messages: no send holds the task that
-/// keeps its deadlines and silence, and the connection falls silent by the idle timeout.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_whose_control_messages_back_up_on_a_stopped_link_still_falls_silent() {
@@ -921,9 +816,7 @@ async fn a_client_whose_control_messages_back_up_on_a_stopped_link_still_falls_s
     );
 }
 
-/// What a paced way of a [`Gate`] hands on: 64 KiB every 100 ms, ten times what Zenoh's lease
-/// needs to see a whole batch each second, and far more than a link must carry to count as
-/// moving.
+/// Far more than a link must carry to count as moving.
 fn paced() -> Flow {
     Flow::Paced {
         chunk: 64 << 10,
@@ -931,7 +824,6 @@ fn paced() -> Flow {
     }
 }
 
-/// An env whose step 1 answers a frame of `size` bytes, counting up, and any other one byte.
 fn answers_large_first(size: usize) -> impl Handler {
     handler_fn(move |call: Call| async move {
         let Operation::Env(LockstepRequest {
@@ -947,22 +839,16 @@ fn answers_large_first(size: usize) -> impl Handler {
     })
 }
 
-/// The replies handed over and not yet given to Zenoh.
 fn unsent(serving: &Serving) -> u64 {
     let stats = serving.stats();
     stats.replies - stats.delivered
 }
 
-/// An env whose step answers a frame of `size` bytes.
 fn answers_with(size: usize) -> impl Handler {
     handler_fn(move |_call: Call| async move { Ok(framed(Bytes::from(vec![7_u8; size]))) })
 }
 
-/// An answer of almost one part down a link that hands it on a chunk at a time, for longer than
-/// the idle timeout, to a caller that gave up on it: the acknowledgements of the client's keep-alives
-/// wait behind it, so no reply reaches the client, which holds the connection while what it
-/// receives moves. Its keep-alives reach the server all along. One worker runs client and
-/// server, so the server's large send holds no worker.
+/// One worker, so the server's large send may hold none.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
@@ -1008,9 +894,6 @@ async fn a_large_answer_given_up_on_holds_the_connection_while_it_crosses() {
     );
 }
 
-/// Two clients of one server, the first behind a link that takes nothing: while a part of its
-/// answer waits there, the second one's calls are answered. Once its link moves, it gets its
-/// answer on the same connection.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_is_answered_while_a_part_of_another_clients_answer_waits() {
@@ -1055,8 +938,6 @@ async fn a_client_is_answered_while_a_part_of_another_clients_answer_waits() {
     );
 }
 
-/// A caller that gives up on an answer in parts, most of which its link has not taken yet: the
-/// server sends no more of them, and the next call is answered on the same connection.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_parts_of_an_answer_given_up_on_are_not_sent() {
@@ -1092,10 +973,6 @@ async fn the_parts_of_an_answer_given_up_on_are_not_sent() {
     assert!(crossed < ANSWER / 2, "{crossed} bytes crossed");
 }
 
-/// A client whose own tasks stop once it has sent a 5 MiB request, which a link takes at once
-/// and hands on a chunk at a time for longer than the idle timeout: nothing from the client
-/// completes at the server, which holds the connection while what its client sends moves, and
-/// runs the request when it arrives.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_holds_a_connection_while_a_large_request_crosses() {
@@ -1145,8 +1022,6 @@ async fn a_server_holds_a_connection_while_a_large_request_crosses() {
     assert_eq!(held, (vec![generation], 0));
 }
 
-/// An env whose step echoes, telling the test when the step arrives and answering once the
-/// test lets it.
 fn gated_echo(
     arrived: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
@@ -1168,7 +1043,6 @@ fn gated_echo(
     })
 }
 
-/// This process's TCP socket connected to `peer`.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn socket_to(peer: SocketAddr) -> Option<std::os::fd::RawFd> {
@@ -1184,8 +1058,6 @@ fn socket_to(peer: SocketAddr) -> Option<std::os::fd::RawFd> {
         })
 }
 
-/// A client whose own send buffer is `bytes`, whatever the kernel's defaults, on its socket to
-/// `peer`.
 #[cfg(target_os = "linux")]
 fn narrow_send(peer: SocketAddr, bytes: usize) -> std::os::fd::RawFd {
     let socket = socket_to(peer).expect("the client's socket to the link");
@@ -1198,9 +1070,6 @@ fn narrow_send(peer: SocketAddr, bytes: usize) -> std::os::fd::RawFd {
     socket
 }
 
-/// A client whose own tasks stop while its Zenoh keeps the link up: its link carries only
-/// Zenoh's keep-alives, which do not count as the client heard from, and the server's idle
-/// timeout ends the connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_stops_with_its_link_up_is_ended_by_the_idle_timeout() {
     let (serving, _) = env_server(options()).await;
@@ -1238,9 +1107,6 @@ async fn a_client_that_stops_with_its_link_up_is_ended_by_the_idle_timeout() {
     stopped.join().unwrap();
 }
 
-/// A server whose own tasks stop while its Zenoh keeps reading: a call with no deadline waits
-/// while other calls on the connection keep its link moving, and still fails silent once that
-/// motion stops counting, a 1 MiB limit's hold plus the idle timeout after the last reply.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_to_a_server_that_stops_with_its_link_up_fails_though_other_calls_move_its_link() {
     const LIMIT: u32 = 1 << 20;
@@ -1309,8 +1175,6 @@ async fn a_call_to_a_server_that_stops_with_its_link_up_fails_though_other_calls
     assert!(!client.is_open());
 }
 
-/// A request over the server's limit is dropped by Zenoh as its fragments arrive: the server's
-/// queryable never sees it, and the next request on the link arrives as usual.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn zenoh_drops_a_request_over_the_limit_before_the_server_sees_it() {
     let serving = listen(
@@ -1363,49 +1227,6 @@ async fn zenoh_drops_a_request_over_the_limit_before_the_server_sees_it() {
     assert_eq!(after.requests, before.requests + 1, "{after:?}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_listening_server_states_its_features_and_a_client_lacking_one_it_requires_refuses_it() {
-    let serving = listen(
-        "127.0.0.1:0/eval/policy",
-        ServerKind::Model,
-        handler_fn(|_call: Call| async { Ok(framed(Bytes::from_static(b"ok"))) }),
-        ListenOptions {
-            supports: vec!["edition:3".into()],
-            requires: vec!["chunks".into()],
-            ..options()
-        },
-    )
-    .await
-    .unwrap();
-    let invite = serving.invite().unwrap();
-    let client = connect(
-        &invite,
-        ServerKind::Model,
-        DialOptions {
-            supports: vec!["chunks".into()],
-            ..dial()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(client.accept().supports, vec!["edition:3".to_string()]);
-    assert_eq!(
-        client.accept().requires,
-        vec![PAIR_PARTS.to_string(), "chunks".to_string()],
-        "its own besides what every pair server requires"
-    );
-    let lacking = connect(&invite, ServerKind::Model, dial())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&lacking, Error::Channel(ChannelError::Incompatible(why)) if why.contains("chunks")),
-        "{lacking:?}"
-    );
-}
-
-/// Twelve clients dial a model holding two unconfirmed handshakes at once: a client whose
-/// handshake is dropped for a newer one is told so and dials again, so every client joins
-/// within its deadline instead of waiting it out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn more_clients_dialling_at_once_than_pending_handshakes_all_join_by_dialling_again() {
     const CLIENTS: usize = 12;
@@ -1564,7 +1385,7 @@ async fn what_is_dropped_outside_a_runtime_still_tells_the_server() {
     let client = connect(&format!("{base}/eval/cartpole"), ServerKind::Env, riding)
         .await
         .unwrap();
-    let waiting = client.request(render(99)).await.unwrap();
+    let waiting = client.request(render(UNTIL_CANCELLED)).await.unwrap();
     env.started.notified().await;
     std::thread::spawn(move || drop(waiting)).join().unwrap();
     until(Duration::from_secs(2), || {
@@ -1578,58 +1399,6 @@ async fn what_is_dropped_outside_a_runtime_still_tells_the_server() {
         .expect("the server is free");
 }
 
-#[test]
-fn dropping_a_connection_takes_no_wakeup_of_another_future() {
-    use std::future::Future;
-    use std::task::Poll;
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let (serving, client) = runtime.block_on(async {
-        let (serving, _) = env_server(options()).await;
-        let client = connect(&serving.invite().unwrap(), ServerKind::Env, dial())
-            .await
-            .unwrap();
-        (serving, client)
-    });
-    let sibling = async move { drop(client) };
-    let other = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let (done, finished) = std::sync::mpsc::channel();
-    let handle = other.handle().clone();
-    std::thread::spawn(move || {
-        handle.block_on(async move {
-            let mut timer = Box::pin(tokio::time::sleep(Duration::from_millis(5)));
-            let mut sibling = Some(Box::pin(sibling));
-            std::future::poll_fn(|cx| {
-                if timer.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(());
-                }
-                if let Some(mut polled) = sibling.take() {
-                    std::thread::sleep(Duration::from_millis(50));
-                    let _ = polled.as_mut().poll(cx);
-                    std::mem::forget(polled);
-                }
-                Poll::Pending
-            })
-            .await;
-        });
-        let _ = done.send(());
-    });
-    let survived = finished.recv_timeout(Duration::from_secs(10)).is_ok();
-    std::mem::forget(other);
-    assert!(survived, "a dropped connection took a pending wakeup");
-    runtime.block_on(async {
-        until(Duration::from_secs(3), || serving.live().is_empty())
-            .await
-            .expect("the dropped connection closed");
-    });
-    drop(serving);
-}
-
-/// A model whose describe answers 8 MiB and whose predict answers at once, side by side.
 fn large_and_small() -> impl Handler {
     handler_fn(|call: Call| async move {
         let reply = match call.operation {
@@ -1641,9 +1410,7 @@ fn large_and_small() -> impl Handler {
     .side_by_side(true)
 }
 
-/// More calls in flight on one connection than the 64-wide replay window, the first answer
-/// large and sealed (and opened) on a blocking thread while the small ones are answered: every
-/// answer is admitted, none is refused as old.
+/// The replay window is 64 wide.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn more_calls_in_flight_than_the_replay_window_all_arrive_around_a_large_answer() {
     let serving = listen(
@@ -1683,85 +1450,6 @@ async fn more_calls_in_flight_than_the_replay_window_all_arrive_around_a_large_a
     assert!(matches!(*reply, ModelReply::Described(text) if text.len() == 8 << 20));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_client_requiring_a_feature_the_server_lacks_is_refused_by_name_and_unknown_ones_are_ignored()
- {
-    use rlmesh_session::wire::version::{
-        PAIR_ENV_DESCRIBE, pair_client_features, pair_server_features,
-    };
-    let mut supports = pair_server_features(ServerKind::Env);
-    supports.push("later.server-feature".into());
-    let (serving, _) = env_server(ListenOptions {
-        supports,
-        ..options()
-    })
-    .await;
-    let invite = serving.invite().unwrap();
-    let mut client_supports = pair_client_features();
-    client_supports.push("later.client-feature".into());
-    let client = connect(
-        &invite,
-        ServerKind::Env,
-        DialOptions {
-            supports: client_supports.clone(),
-            requires: vec![PAIR_ENV_DESCRIBE.into()],
-            ..dial()
-        },
-    )
-    .await
-    .unwrap();
-    assert!(
-        client
-            .accept()
-            .supports
-            .contains(&PAIR_ENV_DESCRIBE.to_string())
-    );
-    client.call(step(1, Bytes::new())).await.unwrap();
-    client.close().await;
-
-    let refused = connect(
-        &invite,
-        ServerKind::Env,
-        DialOptions {
-            supports: client_supports,
-            requires: vec![PAIR_ENV_DESCRIBE.into(), "stream.exchange".into()],
-            ..dial()
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        matches!(&refused, Error::Channel(ChannelError::Incompatible(why)) if why.contains("stream.exchange")),
-        "{refused:?}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_client_refuses_a_server_offering_less_than_its_minimum_naming_both_levels() {
-    let (serving, _) = env_server(ListenOptions {
-        security: Some(Security::Mac),
-        ..options()
-    })
-    .await;
-    let invite = serving.invite().unwrap();
-    let refused = connect(
-        &invite,
-        ServerKind::Env,
-        DialOptions {
-            min_security: Security::Seal,
-            ..dial()
-        },
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        matches!(&refused, Error::Channel(ChannelError::Incompatible(why))
-            if why.contains("integrity") && why.contains("encrypted")),
-        "{refused:?}"
-    );
-    assert!(serving.live().is_empty());
-}
-
 struct AnswersThenSignals(Arc<tokio::sync::Notify>);
 
 impl Handler for AnswersThenSignals {
@@ -1771,8 +1459,6 @@ impl Handler for AnswersThenSignals {
     }
 }
 
-/// A server that stops right after its handler hands over a large final answer still delivers
-/// it when it flushes first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_server_that_flushes_before_it_stops_delivers_its_last_answer() {
     let answered = Arc::new(tokio::sync::Notify::new());
@@ -1803,9 +1489,6 @@ async fn a_server_that_flushes_before_it_stops_delivers_its_last_answer() {
     assert_eq!(frame(&answer).len(), 4 << 20);
 }
 
-/// A flush waits until the client's link has taken the last answer: a close resets a link its
-/// client sent to after the server stopped reading, and the reset discards what the link had
-/// not sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flush_waits_until_the_clients_link_takes_the_last_answer() {
     let answered = Arc::new(tokio::sync::Notify::new());

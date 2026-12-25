@@ -1,8 +1,5 @@
-//! The key a loopback host in this process leaves for this user's other
-//! processes on the machine, so a join that names only the address
-//! (`127.0.0.1:5587/cartpole`) finds it: one file per listening address in
-//! `hosts` under the runtime directory ([`runtime_dirs`]), 0600 in a 0700
-//! directory, removed when the host closes.
+//! The key a loopback host leaves for this user's other processes, so a join that names only the
+//! address finds it.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};

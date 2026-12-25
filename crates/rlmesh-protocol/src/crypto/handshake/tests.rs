@@ -32,11 +32,11 @@ fn completes_and_both_sides_talk() {
     let p = prologue_for("arm");
     let (init, msg1) =
         IkInitiator::start(&mut TestRng::new(1), &participant, host.public(), &p).unwrap();
-    assert_eq!(msg1.len(), MSG1_LEN);
+    assert_eq!(msg1.len(), Suite::Classical.msg1_len());
     let resp = IkResponder::read_request(&mut TestRng::new(2), &host, &p, &msg1).unwrap();
     assert_eq!(resp.initiator_static(), participant.public());
     let (msg2, host_keys) = resp.accept(b"accept").unwrap();
-    assert_eq!(msg2.len(), MSG2_OVERHEAD + 6);
+    assert_eq!(msg2.len(), Suite::Classical.msg2_overhead() + 6);
     let (accept, keys) = init.finish(&msg2).unwrap();
     assert_eq!(accept, b"accept");
     assert_eq!(keys.handshake_hash(), host_keys.handshake_hash());
@@ -107,13 +107,13 @@ fn the_wrong_responder_static_fails() {
 fn a_low_order_participant_static_is_refused() {
     let (_, host) = keys();
     let p = prologue_for("arm");
-    let mut attacker = noise::testing::builder(PATTERN, [4; 32])
+    let mut attacker = noise::testing::builder(Suite::Classical.noise(), [4; 32])
         .local_private_key(&noise::testing::MARKER)
         .and_then(|b| b.remote_public_key(host.public()))
         .and_then(|b| b.prologue(&p))
         .and_then(|b| b.build_initiator())
         .unwrap();
-    let msg1 = noise::write(&mut attacker, &[], MSG1_LEN).unwrap();
+    let msg1 = noise::write(&mut attacker, &[], Suite::Classical.msg1_len()).unwrap();
     assert_eq!(
         &msg1[..32],
         &crate::crypto::StaticKeypair::from_private(&mut [4; 32]).public()[..]
@@ -168,14 +168,14 @@ fn rejects_a_payload_in_msg1() {
     let (participant, host) = keys();
     let p = prologue_for("arm");
     let ephemeral = Ephemeral::draw(&mut TestRng::new(1)).unwrap();
-    let mut hs = noise::builder(PATTERN, &ephemeral)
+    let mut hs = noise::builder(Suite::Classical.noise(), &ephemeral)
         .unwrap()
         .local_private_key(participant.private())
         .and_then(|b| b.remote_public_key(host.public()))
         .and_then(|b| b.prologue(&p))
         .and_then(|b| b.build_initiator())
         .unwrap();
-    let msg1 = noise::write(&mut hs, b"x", MSG1_LEN).unwrap();
+    let msg1 = noise::write(&mut hs, b"x", Suite::Classical.msg1_len()).unwrap();
     assert_eq!(
         IkResponder::read_request(&mut TestRng::new(2), &host, &p, &msg1).unwrap_err(),
         HandshakeError::UnexpectedPayload

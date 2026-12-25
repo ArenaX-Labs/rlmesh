@@ -4,10 +4,8 @@ import { ReconnectingSocket, protocols } from "./socket.js";
 import { explainLoss } from "./lease-loss.js";
 import type { LeaseEnd, Mode, PartInfo } from "./types.js";
 
-/** What a frame from the host said, as the wasm reads it. */
 interface HostEvent {
   type: string;
-  /** Leases that this connection had and that are gone. */
   revoked?: { path: string; reason: string }[];
   /** Whether the session's state is another than before, and then the state. */
   changed?: boolean;
@@ -16,7 +14,6 @@ interface HostEvent {
   parts: PartInfo[];
   /** Whether the host knows what this connection may command. */
   bound: boolean;
-  /** The answer to a request of this connection. */
   request: number;
   error?: string;
   code?: string;
@@ -34,7 +31,6 @@ const SHARE_CLOCK_MS = 250;
 /** How long the program may be silent before this gives back the parts that it drives. */
 const LONGEST_SILENCE_MS = 250;
 
-/** Holds this connection's leases, sends its commands and requests, and tells the page the session's state. */
 export function controlWorker(
   init: InitMessage,
   { post, guard }: WorkerPort,
@@ -44,11 +40,8 @@ export function controlWorker(
   const leases = new Map<string, number>();
   /** The page's number for each request that the host has not answered, by the number it was sent with. */
   const requests = new Map<number, number>();
-  /** The repeated command of each part. */
   const drives = new Map<string, ReturnType<typeof setInterval>>();
-  /** When the program last said something. */
   let heardAt = nowMs();
-  /** Whether the gateway has let this connection in. */
   let attached = false;
   /** Whether the host knows what this connection may command. */
   let bound = false;
@@ -84,8 +77,6 @@ export function controlWorker(
       onAnswer(event);
     }),
   });
-
-  // What the gateway and the host say ---------------------------------------------------------------
 
   function onGatewayMessage({
     type,
@@ -149,8 +140,6 @@ export function controlWorker(
     // `LeaseBusy` as every binding names it: `LEASE_BUSY`.
     post({ op: "answer", id, error, code: code?.replace(/\B[A-Z]/g, "_$&").toUpperCase() });
   }
-
-  // What this connection holds and sends ------------------------------------------------------------
 
   /** Sends a request to the host. The page's request `id` is answered with what the host says. */
   function ask(id: number, makeRequest: () => Uint8Array) {

@@ -51,7 +51,7 @@ fn base() -> String {
 }
 
 fn value(bytes: &[u8]) -> String {
-    encode_value(bytes)
+    encode(bytes)
 }
 
 #[test]

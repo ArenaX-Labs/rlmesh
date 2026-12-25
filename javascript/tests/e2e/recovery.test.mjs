@@ -1,5 +1,4 @@
-// The browser client under Node, against a real gateway and Node robots
-// (`mise run test:javascript:e2e`).
+// The browser client under Node, against a real gateway and Node robots.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -16,9 +15,9 @@ const TOKEN = randomBytes(24).toString("hex");
 const PORT = 20_000 + Math.floor(Math.random() * 20_000);
 const dir = mkdtempSync(join(tmpdir(), "rlmesh-e2e-"));
 const running = new Set();
+const robots = new Set();
 let gatewayLog = "";
 
-/** A gateway on `port` for the session at `address`, once it is ready. */
 function gatewayAt(port, address) {
   const file = join(dir, `address-${port}`);
   writeFileSync(file, address, { mode: 0o600 });
@@ -82,7 +81,6 @@ const joints = {
   command: "position",
   safe: "hold",
 };
-/** An arm that goes where it is told, with a gripper and a camera. */
 const arm7 = defineRobot({
   name: "arm7",
   parts: {
@@ -96,6 +94,7 @@ const arm7 = defineRobot({
 async function operate(robot, address) {
   const calls = Object.fromEntries(Object.keys(robot.parts).map((path) => [path, []]));
   const connected = await connectRobot(robot, { session: address });
+  robots.add(connected);
   await connected.arm();
   // One that joins a session already armed is held until somebody lets it move.
   await connected.rearm();
@@ -124,7 +123,8 @@ before(async () => {
 });
 after(async () => {
   session?.close();
-  await arm?.robot.close();
+  // Also those of a test that failed: an open robot keeps this program running.
+  await Promise.allSettled([...robots].map((robot) => robot.close()));
   await host?.close();
   for (const child of running) child.kill("SIGKILL");
   rmSync(dir, { recursive: true, force: true });
@@ -229,12 +229,77 @@ test("an e-stop from a page stops the motor while its loop runs", async () => {
   await turning.robot.close();
   await turning.ended;
   assert.equal(turning.calls.wheel.filter((c) => c === "brake").length, 1);
+  await resume();
+});
+
+test("an e-stop names a robot that did not confirm it", async () => {
+  const wheel = { ...joints, command: "velocity", safe: "brake" };
+  const idle = await connectRobot(defineRobot({ name: "barrow", parts: { wheel } }), {
+    session: host.address,
+  });
+  await assert.rejects(session.estop("smoke"), {
+    code: "UNSAFE",
+    message: /by barrow \(wheel; no control loop is running, or it hangs\)/,
+  });
+  await idle.close();
+  await resume();
+});
+
+test("an e-stop is not confirmed for a part whose safe fails, whatever its program does next", async () => {
+  const wheel = { ...joints, command: "velocity", safe: "brake" };
+  const truck = defineRobot({ name: "truck", parts: { wheel } });
+  const join = () => connectRobot(truck, { session: host.address });
+  const calls = [];
+  let broken = true;
+  const handlers = {
+    wheel: {
+      command: () => calls.push("go"),
+      safe: () => {
+        calls.push("brake");
+        if (broken) throw new Error("the bus is gone");
+      },
+    },
+  };
+  const refused = () =>
+    assert.rejects(session.estop("smoke"), { code: "UNSAFE", message: /by truck \(wheel/ });
+  const fails = (robot) => assert.rejects(robot.control(handlers), { code: "UNSAFE" });
+
+  let robot = await join();
+  await robot.arm();
+  await robot.rearm();
+  const ended = fails(robot);
+  const remote = await session.robot({ name: "truck", parts: { wheel } });
+  await take(remote.wheel);
+  remote.wheel.drive([3]);
+  await until("the wheel to turn", () => calls.includes("go"));
+  await refused();
+  await ended;
+  await refused();
+  await fails(robot);
+  await refused();
+  await robot.close();
+  await refused();
+  robot = await join();
+  await fails(robot);
+  await refused();
+
+  broken = false;
+  calls.length = 0;
+  const looped = robot.control(handlers);
+  await session.estop("smoke");
+  assert.deepEqual([...new Set(calls)], ["brake"]);
+  await robot.close();
+  await looped;
+  await resume();
+});
+
+async function resume() {
   await arm.robot.clearEstop();
   await arm.robot.disarm();
   await arm.robot.arm();
   await arm.robot.rearm();
   await until("the page to hear of it", () => session.mode === "armed");
-});
+}
 
 /** A program of its own that joins the session as an operator, and does each line it is sent. */
 function other(t, body) {
@@ -277,7 +342,11 @@ test("a frozen page loses the part that it drives, and has to take it again", as
     wheel.drive([2]);
     setInterval(() => {}, 1000);`,
   );
+  const { wheel } = await session.robot({ name: "trolley", parts });
   await until("the wheel to turn", () => calls.wheel.at(-1) === 3);
+  await until("somebody to hold the wheel", () => wheel.holder);
+  // The robot brakes as soon as commands stay away, and the session waits longer.
+  await until("the session to take the wheel back", () => !wheel.holder);
   await until("the brake", () => calls.wheel.at(-1) === "brake");
   page.wake();
   await page.says("awake lapsed this program was silent for 250 ms");
@@ -372,7 +441,12 @@ test("a Worker that cannot start fails connect at once, saying so", async () => 
 });
 
 test("the session's end is told to every loop, and the gateway exits", async () => {
-  const loop = first(parts.gripper.samples(), () => false);
+  let heard = 0;
+  const loop = first(parts.gripper.samples(), () => {
+    heard += 1;
+    return false;
+  });
+  await until("the loop to run", () => heard);
   const exited = new Promise((resolve) => gateway.once("exit", resolve));
   await arm.robot.close();
   await host.close();

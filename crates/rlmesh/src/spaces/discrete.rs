@@ -1,5 +1,3 @@
-//! `Discrete`.
-
 use rlmesh_spaces::spaces::DiscreteBuilder;
 use rlmesh_spaces::types::SpaceKind as WireKind;
 

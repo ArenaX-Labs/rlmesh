@@ -92,7 +92,6 @@ class TinyArmEnv:
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        _ = seed, options
         self._t = 0
         return self._obs(), {}
 
@@ -145,14 +144,6 @@ def test_adapted_model_runs_against_tagged_server() -> None:
     assert cast(int, seen["episode_ends"]) >= 1
 
 
-class TinyArmFactory(rlmesh.EnvFactory):
-    tags = _tags()
-
-    def make(self, **kwargs: Any) -> Any:
-        _ = kwargs
-        return TinyArmEnv()
-
-
 def _arm_predict(spec: adapt.ModelSpec, captured: dict[str, Any]) -> Any:
     def predict(payload: dict[str, Any]) -> Any:
         import numpy as np
@@ -161,11 +152,6 @@ def _arm_predict(spec: adapt.ModelSpec, captured: dict[str, Any]) -> Any:
         return np.zeros(spec.output.dim, dtype=np.float32)
 
     return predict
-
-
-def test_envfactory_make_stamps_its_tags_on_the_env() -> None:
-    env = TinyArmFactory().make()
-    assert adapt.EnvTags.from_metadata(getattr(env, "metadata", {}) or {}) == _tags()
 
 
 def test_adapted_model_runs_against_local_tagged_env() -> None:
@@ -262,18 +248,6 @@ def test_spec_model_drives_local_numpy_env_for_any_framework(framework: str) -> 
     assert issubclass(captured["image_type"], leaf_type), captured["image_type"]
     assert env_obj.last_action is not None
     assert tuple(env_obj.last_action.shape) == (7,)
-
-
-def test_adapted_model_runs_against_env_factory() -> None:
-    spec = _model_spec()
-    captured: dict[str, Any] = {}
-
-    result = Model(_arm_predict(spec, captured), spec=spec).run(
-        TinyArmFactory(), episodes=1
-    )
-
-    assert result.num_episodes == 1
-    assert captured["keys"] == ["image", "instruction", "state"]
 
 
 def test_adapted_model_against_untagged_local_env_errors_clearly() -> None:
@@ -377,74 +351,6 @@ def test_served_frame_stacking_adapter_stacks_per_episode() -> None:
     np.testing.assert_array_equal(images[0][0], images[0][1])
     assert not np.array_equal(images[1][0], images[1][1])
     np.testing.assert_array_equal(images[1][0], images[0][1])
-
-
-def test_run_env_chunks_a_predict_chunk_model_in_process() -> None:
-    import numpy as np
-
-    calls = {"predict": 0, "predict_chunk": 0, "horizon": 0}
-    single = np.zeros(7, dtype=np.float32)
-    chunk = np.zeros((2, 7), dtype=np.float32)
-
-    class ChunkModel(Model):
-        spec = rlmesh.NO_ADAPTER
-
-        def predict(self, obs: object) -> Any:
-            calls["predict"] += 1
-            return single
-
-        def predict_chunk(self, obs: object, execution_horizon: int = 1) -> Any:
-            calls["predict_chunk"] += 1
-            calls["horizon"] = execution_horizon
-            return chunk
-
-    env_obj = TinyArmEnv()
-    server = rlmesh.EnvServer(env_obj, ":0/env", tags=_tags())
-    server.start()
-    try:
-        ChunkModel().run(
-            server.address, episodes=1, clock=rlmesh.Clock.stepped(replan_every=2)
-        )
-    finally:
-        server.shutdown()
-
-    assert calls["predict_chunk"] == 2, calls
-    assert calls["predict"] == 0, calls
-    assert calls["horizon"] == 2, calls
-    assert len(env_obj.actions) == 3, env_obj.actions
-
-
-def test_run_env_without_predict_chunk_warns_and_runs_unchunked() -> None:
-    import warnings
-
-    import numpy as np
-
-    calls = {"predict": 0}
-    single = np.zeros(7, dtype=np.float32)
-
-    class PlainModel(Model):
-        spec = rlmesh.NO_ADAPTER
-
-        def predict(self, obs: object) -> Any:
-            calls["predict"] += 1
-            return single
-
-    env_obj = TinyArmEnv()
-    server = rlmesh.EnvServer(env_obj, ":0/env", tags=_tags())
-    server.start()
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            PlainModel().run(
-                server.address, episodes=1, clock=rlmesh.Clock.stepped(replan_every=2)
-            )
-    finally:
-        server.shutdown()
-
-    assert calls["predict"] == 3, calls
-    assert any("predict_chunk" in str(w.message) for w in caught), [
-        str(w.message) for w in caught
-    ]
 
 
 def test_served_model_chunks_through_a_run() -> None:

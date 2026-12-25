@@ -159,16 +159,9 @@ def compare_measurement(
 
 
 def thresholds_for(name: str) -> tuple[float, float, float | None]:
-    if name.startswith(
-        (
-            "tensor.numpy.asarray",
-            "tensor.numpy.readonly",
-            "tensor.torch.as_tensor",
-            "tensor.torch.readonly",
-        )
-    ):
+    if name.startswith(("tensor.numpy.readonly", "tensor.torch.readonly")):
         return 0.15, 0.05, None
-    if name.startswith(("tensor.jax.asarray", "tensor.jax.readonly")):
+    if name.startswith("tensor.jax.readonly"):
         return 0.25, 0.10, None
     if name.startswith(
         (
@@ -182,12 +175,6 @@ def thresholds_for(name: str) -> tuple[float, float, float | None]:
         )
     ):
         return 0.20, 0.25, 0.15
-    if name.startswith("remote.image"):
-        return 0.20, 0.25, 0.15
-    if name.startswith("remote.mujoco"):
-        return 0.25, 1.0, None
-    if name.startswith("remote.small"):
-        return 0.20, 0.25, None
     return 0.20, 0.25, None
 
 

@@ -156,7 +156,6 @@ def report_wheel_selection(
     wheel_dir: Path,
     renderer: Renderer,
 ) -> None:
-    """Print the wheel each Python version will install and warn if it is stale."""
     seen: set[str] = set()
     for environment in environments:
         if environment.python in seen:
@@ -546,7 +545,6 @@ def run_artifact_scenarios(
 
 def env_server_command(python: Path, scenario: ScenarioSpec) -> list[str]:
     env_spec = scenario.env
-    mode = str(env_spec.get("mode", "entrypoint"))
     kwargs_payload: dict[str, object] | None = env_spec.get("kwargs")
     command = [
         str(python),
@@ -563,17 +561,11 @@ def env_server_command(python: Path, scenario: ScenarioSpec) -> list[str]:
         if kwargs_payload is not None:
             fixture_kwargs["kwargs"] = kwargs_payload
         kwargs_payload = fixture_kwargs
-    elif env_spec.get("gym") is not None or mode == "gym":
-        command.extend(["--env", "gymnasium:make"])
-        gym_id = env_spec.get("gym") or env_spec["id"]
-        kwargs_payload = {"id": str(gym_id), **(kwargs_payload or {})}
-    elif mode == "entrypoint":
-        command.extend(["--env", str(env_spec["entrypoint"])])
     else:
-        raise ValueError(f"unknown env mode {mode!r} for scenario {scenario.name!r}")
+        command.extend(["--env", "gymnasium:make"])
+        kwargs_payload = {"id": str(env_spec["gym"]), **(kwargs_payload or {})}
 
-    if kwargs_payload is not None:
-        command.extend(["--kwargs-json", json.dumps(kwargs_payload, sort_keys=True)])
+    command.extend(["--kwargs-json", json.dumps(kwargs_payload, sort_keys=True)])
     return command
 
 

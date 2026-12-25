@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
+import os
+import subprocess
+import sys
 import threading
-from typing import TYPE_CHECKING, cast
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import rlmesh
@@ -42,9 +48,6 @@ class _OkClient:
 
     def handshake(self) -> _Contract:
         return _Contract()
-
-    def drives_view(self) -> bool:
-        return False
 
     def env_id(self) -> str:
         return "env-id"
@@ -94,7 +97,6 @@ def test_sandbox_cleanup_runs_on_remote_attach_exception(
             connect_timeout_seconds: float,
             request_timeout_seconds: float | None = None,
         ) -> None:
-            _ = address, connect_timeout_seconds, request_timeout_seconds
             raise RuntimeError("attach failed")
 
     fake_docker.reply("docker", "inspect", returncode=1)
@@ -103,6 +105,43 @@ def test_sandbox_cleanup_runs_on_remote_attach_exception(
     with pytest.raises(RuntimeError, match="attach failed"):
         rlmesh.SandboxEnv("CartPole-v1")
 
+    assert _stopped(fake_docker) == ["container-1"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork (POSIX)")
+@pytest.mark.parametrize("kind", ["env", "model"])
+def test_a_forked_child_leaves_its_parents_container_alone(
+    kind: str, monkeypatch: pytest.MonkeyPatch, fake_docker: FakeDocker
+) -> None:
+    from rlmesh._sandbox._model import SandboxModel
+
+    monkeypatch.setattr(native, "PyEnvClient", _OkClient)
+    made: Any
+    if kind == "env":
+        made, end, use = rlmesh.SandboxEnv("CartPole-v1"), "close", "_lend_to_run"
+    else:
+        made, end, use = SandboxModel("docker://image"), "shutdown", "serve"
+        made._container_id = "container-1"
+    read, write = os.pipe()
+    child = os.fork()
+    if child == 0:
+        said = ""
+        try:
+            with getattr(made, use)():
+                pass
+        except RuntimeError as refused:
+            said = str(refused)
+        getattr(made, end)()
+        made.__del__()
+        os.write(write, f"{_stopped(fake_docker)} {said}".encode())
+        os._exit(0)
+    os.waitpid(child, 0)
+    said = os.read(read, 1000).decode()
+    os.close(read)
+    os.close(write)
+    assert said.startswith("[] this Sandbox"), said
+    assert "belongs to the process it was made in" in said
+    getattr(made, end)()
     assert _stopped(fake_docker) == ["container-1"]
 
 
@@ -260,11 +299,6 @@ def test_tagless_name_without_docker_cli_mentions_the_cli(
     assert fake_docker.runs == []
 
 
-def test_gym_ids_docker_cannot_spell_never_probe_docker() -> None:
-    assert _sources.resolve_source_kind("CartPole-v1") == ("build", "CartPole-v1")
-    assert _sources.resolve_source_kind("pkg:Env-v0") == ("build", "pkg:Env-v0")
-
-
 def test_tagged_and_digest_sources_still_probe_and_pull(
     fake_docker: FakeDocker,
 ) -> None:
@@ -297,6 +331,131 @@ class _ManualSession(sandbox.SandboxLifecycle):
 
     def _detach(self) -> None:
         pass
+
+
+DIES = """
+import os, sys
+import gymnasium as gym
+import rlmesh
+
+class Env(gym.Env):
+    observation_space = action_space = gym.spaces.Discrete(3)
+    steps = 0
+    def reset(self, **_):
+        return 0, {}
+    def step(self, action):
+        self.steps += 1
+        if self.steps == 3 and sys.argv[1] == "dies":
+            os._exit(137)
+        return 0, 0.0, False, False, {}
+
+server = rlmesh.EnvServer(Env(), "127.0.0.1:0")
+server.start()
+print(server.address, flush=True)
+sys.stdin.read()
+"""
+
+
+class _LentSession(_ManualSession):
+    """A sandbox whose container is a process of this test."""
+
+    env_contract = object()
+
+    def __init__(self, address: str) -> None:
+        super().__init__()
+        self._connect_timeout = 0.0
+        self.sandbox = dataclasses.replace(self.sandbox, address=address)
+
+    def reset(self) -> None:
+        raise AssertionError("a run dials the address")
+
+    step = reset
+
+
+@contextlib.contextmanager
+def _lent_session(how: str) -> Iterator[_LentSession]:
+    with subprocess.Popen(
+        [sys.executable, "-c", DIES, how],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as served:
+        assert served.stdout is not None
+        yield _LentSession(served.stdout.readline().strip())
+        served.kill()
+
+
+def _step_until_it_fails(model: rlmesh.Model, env: Any) -> Exception:
+    binding = model.bind(env)
+    binding.reset()
+    with pytest.raises(Exception) as failed:
+        while True:
+            binding.step()
+    with contextlib.suppress(Exception):
+        binding.close()
+    return failed.value
+
+
+def _run(model: rlmesh.Model, env: Any) -> Exception:
+    with pytest.raises(Exception) as failed:
+        model.run(env, max_episode_steps=5)
+    return failed.value
+
+
+def _route(model: rlmesh.Model, env: Any) -> Exception:
+    (outcome,) = model.run_routes([env], max_episode_steps=5)
+    assert isinstance(outcome, Exception)
+    return outcome
+
+
+@pytest.mark.parametrize("drive", [_run, _route, _step_until_it_fails])
+def test_an_env_that_dies_in_use_is_the_error_with_its_containers_end(
+    fake_docker: FakeDocker, drive: Callable[[rlmesh.Model, Any], Exception]
+) -> None:
+    fake_docker.reply("docker", "inspect", stdout="false 137\n")
+    fake_docker.reply("docker", "logs", stdout="Killed\n")
+    with _lent_session("dies") as session:
+        text = str(drive(rlmesh.Model(lambda _: 1), session))
+    failure, _, end = text.partition("\n")
+    assert "went away" in failure, text
+    # A binding's caller knows which step it is.
+    assert drive is _step_until_it_fails or "runtime step 3" in failure, text
+    assert end == (
+        "the env container exited with code 137 during use ('img:1', container container-1); "
+        "its last log lines:\nKilled"
+    )
+    assert session._closed
+    assert _stopped(fake_docker) == ["container-1"]
+
+
+def test_a_good_run_keeps_its_result_when_the_env_cannot_be_taken_back(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.reply("docker", "inspect", stdout="true 0\n")
+    fake_docker.reply("docker", "logs", stdout="")
+    with (
+        _lent_session("lives") as session,
+        pytest.warns(RuntimeWarning, match="results are kept.*did not become ready"),
+    ):
+        result = rlmesh.Model(lambda _: 1).run(session, max_episode_steps=5)
+    assert result.num_episodes == 1
+
+
+def test_a_container_that_dies_after_a_good_run_is_said_at_its_next_use(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.reply("docker", "inspect", stdout="false 137\n")
+    fake_docker.reply("docker", "logs", stdout="Killed\n")
+    model = rlmesh.Model(lambda _: 1)
+    ended = "the env container exited with code 137 during use"
+    with _lent_session("lives") as session:
+        with pytest.warns(RuntimeWarning, match=f"results are kept.*{ended}") as said:
+            result = model.run(session, max_episode_steps=5)
+        assert result.num_episodes == 1
+        assert len(said) == 1
+        for use in (lambda: model.run(session), lambda: session._client.reset()):
+            with pytest.raises(RuntimeError, match=ended):
+                use()
 
 
 def test_attach_failure_with_failing_stop_leaves_session_retryable(
@@ -393,9 +552,6 @@ def test_attach_retries_in_short_attempts(
         def handshake(self) -> _Contract:
             return _Contract()
 
-        def drives_view(self) -> bool:
-            return False
-
         def env_id(self) -> str:
             return "env-id"
 
@@ -452,9 +608,6 @@ def test_sandbox_vector_env_default_mode_is_auto(
         def handshake(self) -> _VecContract:
             return _VecContract()
 
-        def drives_view(self) -> bool:
-            return False
-
         def env_id(self) -> str:
             return "env-id"
 
@@ -488,7 +641,6 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
     fake_docker: FakeDocker,
 ) -> None:
     import socket
-    import threading
 
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -504,7 +656,7 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
     thread = threading.Thread(target=v1_server, daemon=True)
     thread.start()
     real = _docker.Docker()
-    fake_docker.accepts = real.accepts
+    fake_docker.is_listening = real.is_listening
     fake_docker.answers_v1 = real.answers_v1
     info = sandbox.SandboxInfo(
         requested_source="old-model:0.1",
@@ -523,12 +675,12 @@ def test_an_image_built_with_rlmesh_0_1_is_refused_naming_it(
 
 
 _OLDER_HOST = (
-    "participant driver-1 speaks session wire revision 4 (a later pre-release); "
+    "participant driver-1 speaks session wire revision 5 (a later pre-release); "
     "this host speaks revision 2 (declared editions); rebuild both from the same release"
 )
-_UNRELEASED_HOST = (
-    "participant driver-1 speaks session wire revision 4 (a later pre-release); "
-    "this host speaks revision 3 (no lobby); rebuild both from the same release"
+_ALPHA_8_HOST = (
+    "participant driver-1 speaks session wire revision 5 (a later pre-release); "
+    "this host speaks revision 4 (the pair channel); rebuild both from the same release"
 )
 
 
@@ -536,9 +688,7 @@ _UNRELEASED_HOST = (
     "refusal",
     [
         rlmesh.ProtocolException(f"refused by the host: Incompatible: {_OLDER_HOST}"),
-        rlmesh.ProtocolException(
-            f"refused by the host: Incompatible: {_UNRELEASED_HOST}"
-        ),
+        rlmesh.ProtocolException(f"refused by the host: Incompatible: {_ALPHA_8_HOST}"),
         rlmesh.ProtocolException(
             "the model server refused a dial for model 'model': "
             + _OLDER_HOST.replace("driver-1", "probe-1")

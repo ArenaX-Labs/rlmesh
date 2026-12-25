@@ -1,4 +1,4 @@
-"""Describe an env/model as a versioned, Rust-standardized metadata envelope."""
+"""Describe an env or a model as metadata, and check it before a push."""
 
 from __future__ import annotations
 
@@ -37,15 +37,14 @@ __all__ = [
 def describe(
     obj: object, *, kind: str | None = None, generated_at: str | None = None
 ) -> dict[str, Any]:
-    """Return an env/model's full metadata envelope as a dict.
+    """The metadata of an env or a model, as a dict.
 
-    ``obj`` may be an :class:`~rlmesh.EnvFactory`/:class:`~rlmesh.Model` class or
-    instance, a bare make/predict callable, or a ``"module:Class"`` entrypoint
-    string. ``kind`` (``"env"``/``"model"``) is auto-detected for a factory/model
-    and required for a bare callable. ``generated_at`` is an optional RFC-3339
-    timestamp (the Rust layer validates it); omit it for a content-addressable
-    artifact. The returned dict is parsed from the canonical string -- use
-    :func:`describe_json` when you need the exact bytes (e.g. an OCI label).
+    Args:
+        obj: An :class:`~rlmesh.EnvFactory` or :class:`~rlmesh.Model`, class or instance, a
+            callable, or ``"module:Class"``.
+        kind: ``"env"`` or ``"model"``; needed for a bare callable only.
+        generated_at: An RFC 3339 timestamp to record; without it the same class gives the same
+            bytes.
     """
     return cast(
         "dict[str, Any]",
@@ -60,15 +59,10 @@ def describe_json(
     generated_at: str | None = None,
     served_env: object | None = None,
 ) -> str:
-    """Like :func:`describe`, but return the canonical JSON string verbatim.
+    """:func:`describe` as canonical JSON text: store it as it is, for an OCI label say.
 
-    This is the byte-stable artifact (Rust-serialized); persist it as-is (no
-    ``json.loads`` round-trip) when baking into OCI metadata. ``served_env`` is
-    an env already built from ``obj`` (the one a server hosts): its spaces are
-    read directly instead of constructing a second representative env.
-    ``runtime.workflow_edition`` is the class's declaration, else the oldest
-    edition this build knows; an edition this build does not know raises
-    :class:`ValueError`.
+    ``served_env`` is an env already built from ``obj``, whose spaces are then read instead of
+    building another. An edition this build does not know raises :class:`ValueError`.
     """
     entrypoint: str | None = None
     if isinstance(obj, str):
@@ -77,7 +71,6 @@ def describe_json(
     if _is_empty_lane_list(served_env):
         raise ValueError("served_env must hold at least one lane env, got []")
     declared = _declaring_object(obj)
-    kind, _ = _kind_and_method(obj, kind)
     kind, _ = _kind_and_method(obj, kind)
     kind, method = _kind_and_method(declared, kind)
     pieces = _gather(declared, method, kind, entrypoint, served_env, spec_of=obj)
@@ -99,6 +92,20 @@ def _finite(value: object) -> object:
     return value
 
 
+def handshake_envelope(model: object) -> str | None:
+    """The envelope a served model shows its drivers; without one it still serves."""
+    try:
+        return describe_json(model, kind="model")
+    except Exception as exc:
+        print(
+            f"RLMesh could not describe the served model ({exc}); the handshake "
+            "carries no describe envelope",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
+
+
 def _gather(
     obj: object,
     method: str,
@@ -112,7 +119,7 @@ def _gather(
     pieces: dict[str, Any] = {
         "target": _target(obj, entrypoint),
         "params": _describe_params(spec, target),
-        "runtime": {**_collect_peer_info(), **_wire_identity(obj)},
+        "runtime": {**_collect_peer_info(), **_wire_identity(obj, spec_of)},
     }
     variants = _variants(enumerate_fn, catalog_fn, spec, target)
     if variants:
@@ -131,15 +138,17 @@ def _gather(
         if contracts is not None:
             pieces["env_contracts"] = contracts
     else:
-        pieces["model_spec"] = _model_spec(obj if spec_of is None else spec_of)
+        described = obj if spec_of is None else spec_of
+        pieces["model_spec"] = _model_spec(described)
+        if _is_spec_less(described):
+            pieces["spec_less"] = True
         corners = _corners(obj)
         if corners:
             pieces["corners"] = corners
         native_chunk = _declared_native_chunk(obj, corners)
         if native_chunk is not None:
             pieces["native_chunk"] = native_chunk
-        built = obj if spec_of is None else spec_of
-        loaded = getattr(built, "_loaded_execution_horizon", None)
+        loaded = getattr(described, "_loaded_execution_horizon", None)
         if loaded is not None:
             pieces["execution_horizon"] = loaded
     return pieces
@@ -169,7 +178,6 @@ def _is_empty_lane_list(served_env: object) -> bool:
 
 
 def _declared_native_chunk(obj: object, corners: Sequence[str]) -> int | None:
-    """The model's static native chunk length K, read from the type."""
     cls = obj if isinstance(obj, type) or inspect.isroutine(obj) else type(obj)
     native_chunk = getattr(cls, "native_chunk", None)
     if not isinstance(native_chunk, int) or isinstance(native_chunk, bool):
@@ -188,7 +196,6 @@ def _declared_native_chunk(obj: object, corners: Sequence[str]) -> int | None:
 
 
 def _corners(obj: object) -> list[str]:
-    """The predict corners the model class actually defines."""
     from ._models.base import PREDICT_CORNERS, ModelBase
 
     cls: type = obj if isinstance(obj, type) else type(obj)
@@ -203,7 +210,6 @@ def _corners(obj: object) -> list[str]:
 
 
 def _kind_and_method(obj: object, kind: str | None) -> tuple[str, str]:
-    """Resolve (kind, construction-method), auto-detecting env vs model."""
     cls = obj if isinstance(obj, type) else type(obj)
     if kind is not None:
         if kind not in ("env", "model"):
@@ -249,7 +255,6 @@ def _variants(
     spec: Any,
     target: Callable[..., object],
 ) -> dict[str, Any]:
-    """Group the author's enumerate_params axes + enumerate_variants catalog."""
     out: dict[str, Any] = {}
     if enumerate_fn is not None:
         try:
@@ -284,7 +289,6 @@ def _env_contracts(
     catalog_fn: Callable[..., Any] | None,
     pieces: Mapping[str, Any],
 ) -> dict[str, Any] | None:
-    """The factory's contract-branch table, or ``None`` for a single-contract env."""
     cls = cast("Any", obj if isinstance(obj, type) else type(obj))
     discriminants: tuple[str, ...] = getattr(cls, "tag_params", ())
     if not discriminants:
@@ -314,7 +318,6 @@ def _env_contracts(
 
 
 def _branch_tags(cls: Any, binding: Mapping[str, Any]) -> Any:
-    """Serialize one branch's ``tags_for`` result; badged, never fatal."""
     try:
         tags = cls.tags_for(**binding)
     except Exception as exc:
@@ -323,7 +326,6 @@ def _branch_tags(cls: Any, binding: Mapping[str, Any]) -> Any:
 
 
 def _model_spec(obj: object) -> Any:
-    """Serialize the model's ``ModelSpec``; read the instance's resolved spec."""
     from .adapters.specs import ModelSpec
 
     spec = getattr(obj, "spec", None)
@@ -333,6 +335,16 @@ def _model_spec(obj: object) -> Any:
         return spec.to_dict()
     except Exception as exc:
         return {"error": str(exc)}
+
+
+def _is_spec_less(obj: object) -> bool:
+    """Not known of a class, which may still set a spec in ``load()``."""
+    from ._models._adapter_mode import NO_ADAPTER
+    from .adapters.specs import ModelSpec
+
+    spec = getattr(obj, "spec", None)
+    built = hasattr(obj, "spec") and not isinstance(obj, type)
+    return spec is NO_ADAPTER or (built and not isinstance(spec, ModelSpec))
 
 
 def _env_spec(
@@ -345,11 +357,6 @@ def _env_spec(
     served_env: object | None = None,
     runtime: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Construct one representative env and serialize its obs/action spaces.
-
-    With ``runtime``, also record there what a driver assumes for the env
-    (``driver_defaults``), which needs the env's autoreset mode.
-    """
     env: Any
     close: Callable[[], object]
     if served_env is not None:
@@ -361,7 +368,6 @@ def _env_spec(
         except Exception as exc:
             return _badge(exc)
     if runtime is not None:
-        # Best effort: the block is omitted when the env's autoreset mode cannot be read.
         with contextlib.suppress(Exception):
             _record_driver_defaults(runtime, env)
     try:
@@ -392,12 +398,10 @@ def _record_driver_defaults(runtime: dict[str, Any], env: object) -> None:
 
 
 def _badge(exc: BaseException) -> dict[str, str]:
-    """An ``env_spec`` error badge: the message plus the exception's type name."""
     return {"error": str(exc), "error_type": type(exc).__name__}
 
 
 def _is_vector_env(env: object) -> bool:
-    """Whether an env exposes the vector shape (``single_observation_space``)."""
     return getattr(type(env), "single_observation_space", None) is not None or (
         "single_observation_space" in getattr(env, "__dict__", {})
     )
@@ -408,7 +412,7 @@ def _build_env(
     spec: Any,
     target: Callable[..., object],
     catalog_fn: Callable[..., Any] | None,
-    branch: Mapping[str, Any] | None = None,
+    branch: Mapping[str, Any] | None,
 ) -> tuple[Any, Callable[[], object]]:
     factory = obj() if isinstance(obj, type) else obj
     prepare = getattr(factory, "prepare", None)
@@ -429,9 +433,9 @@ def _make_kwargs(
     spec: Any,
     target: Callable[..., object],
     catalog_fn: Callable[..., Any] | None,
-    branch: Mapping[str, Any] | None = None,
+    branch: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Pick ``make`` kwargs: declared defaults, else the first variant's params."""
+    """``make``'s declared defaults, else the first variant's params."""
     branch = branch or {}
     try:
         return dict(resolve(spec, target, branch))
@@ -467,17 +471,21 @@ def _collect_peer_info() -> Mapping[str, Any]:
     return collect_peer_info()
 
 
-def _wire_identity(obj: object) -> dict[str, Any]:
-    """The wire generation, wire revision and workflow edition a peer serving ``obj`` runs at."""
+def _wire_identity(obj: object, model: object) -> dict[str, Any]:
     from ._editions import edition_declared_by, resolve_workflow_edition
     from ._load_native import load_native
+    from ._models.base import ModelBase
 
     info = load_native("build_info")()
-    source = obj if isinstance(obj, type) or inspect.isroutine(obj) else type(obj)
-    edition = resolve_workflow_edition(edition_declared_by(source))
+    if _is_model_instance(model, ModelBase):
+        declared = cast("Any", model)._class_workflow_edition()
+    else:
+        declared = edition_declared_by(obj)
+    edition = resolve_workflow_edition(declared)
     return {
         "protocol_generation": str(info.protocol_generation),
         "session_wire_revision": int(load_native("SESSION_WIRE_REVISION")),
+        "pair_revision": int(load_native("PAIR_REVISION")),
         "pair_suites": list(load_native("pair_suites")()),
         "workflow_edition": edition,
     }
@@ -488,21 +496,18 @@ def _resolve_target(
 ) -> tuple[
     Any, Callable[..., object], Callable[..., Any] | None, Callable[..., Any] | None
 ]:
-    """Find (param_spec, signature target, enumerate_params, enumerate_variants)."""
     if isinstance(obj, type):
-        spec = getattr(obj, "params", None)
-        target = _signature_target(obj, method)
-        enumerate_fn = _enumerate(obj)
-        catalog_fn = _enumerate_variants(obj)
+        cls, target = obj, _signature_target(obj, method)
     else:
-        spec = getattr(type(obj), "params", None)
-        target = getattr(obj, method, None)
-        enumerate_fn = _enumerate(type(obj))
-        catalog_fn = _enumerate_variants(type(obj))
-
+        cls, target = type(obj), getattr(obj, method, None)
     if not callable(target):
         return None, _as_callable(obj), None, None
-    return spec, target, enumerate_fn, catalog_fn
+    return (
+        getattr(cls, "params", None),
+        target,
+        _optional_call(cls, "enumerate_params"),
+        _optional_call(cls, "enumerate_variants"),
+    )
 
 
 def _signature_target(cls: type, method: str) -> Callable[..., object] | None:
@@ -522,20 +527,14 @@ def _signature_target(cls: type, method: str) -> Callable[..., object] | None:
     return None
 
 
-def _enumerate(cls: type) -> Callable[..., Any] | None:
-    fn = getattr(cls, "enumerate_params", None)
-    return fn if callable(fn) else None
-
-
-def _enumerate_variants(cls: type) -> Callable[..., Any] | None:
-    fn = getattr(cls, "enumerate_variants", None)
+def _optional_call(cls: type, name: str) -> Callable[..., Any] | None:
+    fn = getattr(cls, name, None)
     return fn if callable(fn) else None
 
 
 def _catalog(
     raw: object, spec: Any, target: Callable[..., object]
 ) -> list[dict[str, object]]:
-    """Normalize ``enumerate_variants()`` to a list of catalog entries."""
     out: list[dict[str, object]] = []
     seen: set[str] = set()
     for item in cast("Iterable[object]", raw):
@@ -562,8 +561,7 @@ def _catalog(
             "metadata": dict(meta),
         }
         try:
-            # Run the same gate as a real bind but keep the author's params verbatim: resolve() fills
-            # free-dial defaults, which a variant must not advertise.
+            # resolve() fills in defaults, which a variant must not advertise: keep the author's params.
             resolve(spec, target, cast("Mapping[str, object]", params))
         except Exception as exc:
             entry["error"] = str(exc)
@@ -572,7 +570,6 @@ def _catalog(
 
 
 def _variations(raw: object) -> dict[str, list[object]]:
-    """Normalize ``enumerate_params()`` to ``{axis: [values]}``."""
     if not isinstance(raw, Mapping):
         raise TypeError("enumerate_params() must return a mapping of axis -> values")
     axes = cast("Mapping[object, Sequence[object]]", raw)
@@ -613,9 +610,9 @@ _NEVER_SOFTENED = frozenset(
         "SyntaxError",
     }
 )
-#: Exception types that mean a dependency is present only in the image.
+#: Mean a dependency that only the image has.
 _SOFTENED_TYPES = frozenset({"ImportError", "ModuleNotFoundError"})
-#: Whole-word hints (so ``egl`` does not match ``illegal``) that an error came from a GPU, driver or display.
+#: Whole words, so ``egl`` does not match ``illegal``.
 _RESOURCE_WORDS = re.compile(
     r"\b(cuda|cudnn|nvrtc|nccl|gpu|nvidia|driver|display|egl|opengl|vulkan|x11|xcb|"
     r"libgl|libcuda|no such device|shared object file)\b",
@@ -625,15 +622,10 @@ _RESOURCE_WORDS = re.compile(
 
 @dataclass
 class CheckReport:
-    """What a pre-push check found, in the buckets ``rlmesh check`` prints.
+    """What ``rlmesh check`` found.
 
-    ``failed``: the push would land as not-runnable, or the platform would
-    reject a claim. ``warnings``: a claim the platform trims, or intent it
-    cannot see. ``not_checked``: what could not be decided here (describe
-    needed a GPU or assets this machine lacks, an older envelope without
-    editions) and who decides it instead. ``passed`` is informational. The
-    JSON form (``--json``) is ``{"failed", "warnings", "not_checked",
-    "passed"}``, each a list of strings.
+    ``failed`` blocks a push. ``warnings`` are claims the platform trims or cannot see.
+    ``not_checked`` could not be decided here, on a machine without the GPU or the assets.
     """
 
     failed: list[str] = field(default_factory=lambda: [])
@@ -643,7 +635,6 @@ class CheckReport:
 
     @property
     def ok(self) -> bool:
-        """Whether nothing failed (warnings and unchecked items do not block)."""
         return not self.failed
 
     def to_dict(self) -> dict[str, list[str]]:
@@ -656,21 +647,6 @@ class CheckReport:
 
 
 def check_target(target: object, *, kind: str | None = None) -> CheckReport:
-    """Check an env/model class before it is built.
-
-    ``target`` is a ``"module:Class"`` entrypoint, a class, or an instance
-    (see :func:`describe`). Fails on: a spec/tags that does not resolve, tags
-    that do not fit the env's spaces (per contract branch), a contract branch
-    without tags, a broken ``model_spec`` / ``env_tags``, an edition
-    declaration this build cannot run, or a target that does not import. Warns
-    on an untagged env (it runs, but only against spec-less models), on a model with no class-level ``spec`` (one set in ``load()`` serves fine
-    and rides the handshake, but a baked label will not carry it;
-    ``rlmesh doctor`` needs a ``ModelSpec`` to synthesize inputs without a reference env), on ad hoc roles a
-    curated publish gate would refuse, and on best-effort badges elsewhere in
-    the envelope (variants, a non-default contract branch's spaces). ``not_checked``
-    when building the env for its spaces needed a GPU, a display, or assets
-    this machine lacks.
-    """
     report = CheckReport()
     try:
         envelope = describe(target, kind=kind)
@@ -700,16 +676,7 @@ def _declares_no_adapter(target: object) -> bool:
 
 
 def check_labels(labels: Mapping[str, str] | None) -> CheckReport:
-    """Validate a built image's rlmesh labels.
-
-    A missing ``dev.rlmesh.describe`` label is a note, not a failure:
-    ``rlmesh.serve`` also exposes describe during the handshake. Run
-    :func:`check_target` on the class for the class-level checks. A present
-    label gets the same checks as :func:`check_target`, with stricter checks
-    for a baked envelope: an ``env_spec`` / ``model_spec`` error badge fails,
-    and an ``env_tags`` badge warns. A ``dev.rlmesh.package`` label is checked for well-formed
-    checkpoints.
-    """
+    """A missing describe label is no failure: a served image describes itself when a driver connects."""
     report = CheckReport()
     labels = labels or {}
 
@@ -744,7 +711,6 @@ def _check_describe(raw: str, report: CheckReport) -> None:
 def _check_envelope(
     envelope: Mapping[str, Any], report: CheckReport, where: str, *, baked: bool
 ) -> None:
-    """The class-level checks, shared by a fresh envelope and a baked label."""
     if envelope.get("schema_version") != 1:
         report.failed.append(
             f"{where}schema_version {envelope.get('schema_version')!r} is not the "
@@ -817,9 +783,7 @@ def _check_envelope(
         elif isinstance(env_spec, Mapping):
             report.passed.append(f"{where}env_spec: spaces read")
 
-    for path, badge in _describe_badges(envelope):
-        if path in ("env_spec", "env_tags", "model_spec"):
-            continue
+    for path, badge in _nested_badges(envelope):
         report.warnings.append(f"{where}{path}: {badge}")
     _check_specs(envelope, report, where)
     _check_branches(envelope, report, where)
@@ -827,7 +791,6 @@ def _check_envelope(
 
 
 def _needs_local_resources(error_type: str, message: str) -> bool:
-    """Whether an ``env_spec`` badge means "not buildable here", not "broken"."""
     if error_type in _NEVER_SOFTENED:
         return False
     if error_type in _SOFTENED_TYPES or "cuda" in error_type.lower():
@@ -836,7 +799,6 @@ def _needs_local_resources(error_type: str, message: str) -> bool:
 
 
 def _check_specs(envelope: Mapping[str, Any], report: CheckReport, where: str) -> None:
-    """A spec/tags that does not resolve fails; ad hoc roles only warn."""
     for side, key in (("env", "env_tags"), ("model", "model_spec")):
         spec = envelope.get(key)
         if not isinstance(spec, Mapping) or "error" in spec:
@@ -895,7 +857,6 @@ def _check_join(
     report: CheckReport,
     where: str,
 ) -> None:
-    """Join tags against the spaces they claim, as ``rlmesh.serve`` does at startup."""
     if not isinstance(env_spec, Mapping) or "error" in env_spec:
         return
     spaces = cast("Mapping[str, Any]", env_spec)
@@ -947,13 +908,8 @@ def _check_runtime(
     )
 
 
-def _describe_badges(envelope: Mapping[str, Any]) -> list[tuple[str, str]]:
+def _nested_badges(envelope: Mapping[str, Any]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
-    for key in ("env_spec", "env_tags", "model_spec"):
-        value = envelope.get(key)
-        if isinstance(value, Mapping) and "error" in value:
-            badge = cast("Mapping[str, object]", value)["error"]
-            out.append((key, str(badge)))
     contracts = envelope.get("env_contracts")
     if isinstance(contracts, Mapping):
         contract_map = cast("Mapping[str, object]", contracts)
@@ -961,25 +917,23 @@ def _describe_badges(envelope: Mapping[str, Any]) -> list[tuple[str, str]]:
             out.append(("env_contracts", str(contract_map["error"])))
         branches = contract_map.get("branches")
         if isinstance(branches, list):
-            # The default branch's badges are already reported against the top-level env_spec/env_tags;
-            # only the non-default branches are added.
+            # The default branch is already reported under env_spec and env_tags.
             for branch in cast("list[object]", branches):
                 if not isinstance(branch, Mapping):
                     continue
                 branch_map = cast("Mapping[str, object]", branch)
                 if branch_map.get("default"):
                     continue
-                for key in ("env_spec",):
-                    value = branch_map.get(key)
-                    if isinstance(value, Mapping) and "error" in value:
-                        badge = cast("Mapping[str, object]", value)["error"]
-                        out.append(
-                            (
-                                f"env_contracts.branches[{branch_map.get('params')!r}]"
-                                f".{key}",
-                                str(badge),
-                            )
+                value = branch_map.get("env_spec")
+                if isinstance(value, Mapping) and "error" in value:
+                    badge = cast("Mapping[str, object]", value)["error"]
+                    out.append(
+                        (
+                            f"env_contracts.branches[{branch_map.get('params')!r}]"
+                            ".env_spec",
+                            str(badge),
                         )
+                    )
 
     variants_raw = envelope.get("variants")
     if isinstance(variants_raw, Mapping):
@@ -1082,7 +1036,7 @@ def _read_labels(source: str) -> Mapping[str, str] | None:
 
 @contextlib.contextmanager
 def _stdout_to_stderr() -> Iterator[None]:
-    """Route everything written to stdout, Python's and C libraries', to stderr."""
+    """Send what Python and C libraries write to stdout to stderr."""
     sys.stdout.flush()
     try:
         saved = os.dup(1)
@@ -1121,16 +1075,6 @@ def _print_report(report: CheckReport, subject: str, as_json: bool) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Describe a class, or run the pre-push checks, from the command line.
-
-    Modes (exactly one): ``TARGET`` / ``--env`` / ``--model`` print the
-    envelope; ``--check IMAGE`` checks a built image's labels;
-    ``--check-labels FILE`` checks labels read from a JSON file (``-`` for
-    stdin); ``--check-entrypoint MODULE:CLASS`` checks a class. Checks exit 1
-    on a failure and print ``--json`` reports for the ``rlmesh`` CLI. Whatever
-    the author's code prints while being described goes to stderr; stdout
-    carries only the payload.
-    """
     parser = argparse.ArgumentParser(prog="python -m rlmesh._describe")
     parser.add_argument(
         "target",

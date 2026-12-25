@@ -1,5 +1,3 @@
-//! Key deliveries and the issued keys they carry.
-
 use super::bound;
 use super::convert::{bad_enum, channels};
 use super::pb;
@@ -12,7 +10,6 @@ use crate::wire::error::WireError;
 use crate::wire::ids::{ChannelId, LeaseToken, ParticipantId};
 use crate::wire::key::{IssuedKey, KeyBytes, KeyDelivery, KeyPurpose, Security};
 
-/// Encodes a key delivery.
 pub fn encode_key_delivery(delivery: &KeyDelivery) -> Vec<u8> {
     pb::KeyDelivery {
         keys: delivery.keys.iter().map(key_to_pb).collect(),
@@ -25,11 +22,7 @@ pub(super) const MAX_KEYS: usize = 1024;
 pub(super) const MIN_KEY: usize = 34;
 const MAX_RETIRED: usize = 256;
 
-/// Decodes a key delivery: key by key, each capped (at most 256 parts a
-/// key), into vectors allocated once and fallibly.
-///
-/// # Errors
-/// [`WireError`]: malformed, or over a cap.
+/// At most 256 parts a key, and vectors are allocated once and fallibly.
 pub fn decode_key_delivery(buf: &[u8]) -> Result<KeyDelivery, WireError> {
     const M: &str = "key delivery";
     Ok(KeyDelivery {
@@ -46,7 +39,6 @@ pub(super) fn decode_key(buf: &[u8]) -> Result<IssuedKey, WireError> {
 pub(super) fn key_to_pb(k: &IssuedKey) -> pb::Key {
     let purpose = match k.purpose {
         KeyPurpose::Command => pb::KeyPurpose::Command,
-        KeyPurpose::LockstepReply => pb::KeyPurpose::LockstepReply,
         KeyPurpose::Stream => pb::KeyPurpose::Stream,
         KeyPurpose::Estop => pb::KeyPurpose::Estop,
     };
@@ -80,7 +72,6 @@ pub(super) fn key_to_pb(k: &IssuedKey) -> pb::Key {
 pub(super) fn key_from_pb(k: pb::Key) -> Result<IssuedKey, WireError> {
     let purpose = match pb::KeyPurpose::try_from(k.purpose) {
         Ok(pb::KeyPurpose::Command) => KeyPurpose::Command,
-        Ok(pb::KeyPurpose::LockstepReply) => KeyPurpose::LockstepReply,
         Ok(pb::KeyPurpose::Stream) => KeyPurpose::Stream,
         Ok(pb::KeyPurpose::Estop) => KeyPurpose::Estop,
         _ => return Err(bad_enum("key purpose", k.purpose)),

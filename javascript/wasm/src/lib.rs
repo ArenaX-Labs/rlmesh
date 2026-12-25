@@ -1,12 +1,9 @@
-//! The browser's session core: `rlmesh_protocol` behind wasm-bindgen, one instance per Worker of the
-//! `rlmesh` npm package. [`ControlSession`] is this participant's view of the authority, its clock and
-//! its leases; [`Streams`] decodes samples and applies the session's receive rules.
+//! The browser's session core, one instance per Worker of the `rlmesh` npm package.
 //!
 //! Times cross as `f64` ms since the UNIX epoch and are `i64` ns inside. Malformed input is a
 //! `JsError`, never a panic, which would end the instance.
 
 pub mod decl;
-pub mod frame;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -18,7 +15,7 @@ use rlmesh_protocol::stream::{SampleStats, check_sample};
 use rlmesh_protocol::wire::codec;
 use rlmesh_protocol::wire::{
     AuthoritySnapshot, ChannelId, Command, CtlReply, Epoch, Fingerprint, Health, Heartbeat, Lease,
-    LeaseToken, Mode, ParticipantId, ReasonCode, Request, StreamSpec, TimingSample,
+    LeaseToken, Mode, ParticipantId, ReasonCode, Request, StreamSpec, TimingSample, gateway,
 };
 use wasm_bindgen::prelude::*;
 
@@ -76,7 +73,6 @@ struct Stream {
     stats: SampleStats,
 }
 
-/// The samples of one data Worker.
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Streams {
@@ -93,8 +89,7 @@ impl Streams {
         Streams::default()
     }
 
-    /// Takes the host's snapshot. Returns the streams whose part was declared again, which start over
-    /// and need a new subscription.
+    /// Returns the streams whose part was declared again, which start over and need a new subscription.
     pub fn set_state(&mut self, bytes: &[u8]) -> Result<Vec<String>, JsError> {
         let snapshot = codec::decode_state(bytes).map_err(err)?;
         if self
@@ -122,7 +117,7 @@ impl Streams {
         self.offset_ns = offset_ms.is_finite().then(|| ms_to_ns(offset_ms));
     }
 
-    /// Adds the stream at `path`; its place in the order added is its subscription id.
+    /// Its place in the order added is its subscription id.
     pub fn add_stream(&mut self, path: &str) -> Result<(), JsError> {
         let spec = self
             .state
@@ -137,17 +132,17 @@ impl Streams {
         Ok(())
     }
 
-    /// The sample in a `SAMPLE` frame, or `undefined` when the receive rules refuse it.
+    /// `undefined` when the receive rules refuse the sample.
     pub fn decode(&mut self, bytes: Vec<u8>, now_ms: f64) -> Result<JsValue, JsError> {
-        if bytes.first() != Some(&frame::SAMPLE) || bytes.len() < frame::SAMPLE_HEADER {
+        if bytes.first() != Some(&gateway::SAMPLE) || bytes.len() < gateway::SAMPLE_HEADER {
             return Err(err("not a sample frame"));
         }
-        let id = frame::read_id(&bytes).ok_or_else(|| err("short frame"))?;
+        let id = gateway::read_id(&bytes).ok_or_else(|| err("short frame"))?;
         let Some(stream) = self.streams.get_mut(id as usize) else {
             return Ok(JsValue::UNDEFINED);
         };
-        let sample =
-            codec::decode_sample(Bytes::from(bytes).slice(frame::SAMPLE_HEADER..)).map_err(err)?;
+        let sample = codec::decode_sample(Bytes::from(bytes).slice(gateway::SAMPLE_HEADER..))
+            .map_err(err)?;
         let epoch = self.state.as_ref().map_or(Epoch(0), |s| s.epoch);
         if check_sample(&stream.spec, &sample).is_err()
             || !stream.stats.accept(sample.seq, sample.epoch, epoch, false)
@@ -171,13 +166,8 @@ impl Streams {
         set(&o, "ageMs", now_ms - captured);
         set(&o, "format", format);
         if format == "numbers" {
-            let mut values = Vec::new();
-            decl::unpack_f64(
-                &stream.spec.fields,
-                &stream.spec.layout,
-                &sample.payload,
-                &mut values,
-            );
+            let values =
+                decl::unpack_f64(&stream.spec.fields, &stream.spec.layout, &sample.payload);
             set(&o, "data", Float64Array::from(&values[..]));
         } else {
             set(&o, "data", Uint8Array::from(&sample.payload[..]));
@@ -196,7 +186,7 @@ impl Streams {
             set(&o, "height", height);
         }
         if let Some(applied) = sample.applied {
-            set(&o, "mode", decl::edge_mode_name(applied.mode));
+            set(&o, "mode", applied.mode.to_string());
         }
         Ok(o.into())
     }
@@ -204,7 +194,6 @@ impl Streams {
 
 const SENT: usize = 64;
 
-/// This participant: its clock, its leases and what it asks of the host.
 #[wasm_bindgen]
 pub struct ControlSession {
     me: Option<ParticipantId>,
@@ -242,11 +231,10 @@ impl ControlSession {
             request_id: u64::from(self.requests),
             command,
         });
-        let frame = frame::with_id(frame::REQUEST, self.requests, &body);
+        let frame = gateway::with_id(gateway::REQUEST, self.requests, &body);
         Ok((self.requests, frame))
     }
 
-    /// Takes a snapshot: the leases it ends, and what it shows when something changed.
     fn take_state(&mut self, snapshot: AuthoritySnapshot, now_ns: i64, event: &Object) {
         if self
             .state
@@ -276,7 +264,11 @@ impl ControlSession {
         {
             let mine = self.me.as_ref().and_then(|me| snapshot.binding(me));
             set(event, "changed", true);
-            set(event, "mode", decl::mode_name(snapshot.mode));
+            set(
+                event,
+                "mode",
+                snapshot.mode.to_string().to_ascii_lowercase(),
+            );
             set(
                 event,
                 "modeReason",
@@ -318,19 +310,18 @@ impl ControlSession {
         Ok(())
     }
 
-    /// Takes one frame of the control socket. Returns `{type, request?, error?, code?, revoked?,
-    /// changed?, again?, ...}`: the request it answers, the leases it ended, the session when it
-    /// changed, and a part to ask for again.
+    /// Returns `{type, request?, error?, code?, revoked?, changed?, again?, ...}`: the request it answers,
+    /// the leases it ended, the session when it changed, and a part to ask for again.
     pub fn on_frame(&mut self, bytes: Vec<u8>, now_ms: f64) -> Result<JsValue, JsError> {
         let now_ns = ms_to_ns(now_ms);
         let event = Object::new();
         match bytes.first() {
-            Some(&frame::STATE) => {
+            Some(&gateway::STATE) => {
                 set(&event, "type", "state");
                 let snapshot = codec::decode_state(&bytes[1..]).map_err(err)?;
                 self.take_state(snapshot, now_ns, &event);
             }
-            Some(&frame::ECHO) => {
+            Some(&gateway::ECHO) => {
                 let echo = codec::decode_echo(&bytes[1..]).map_err(err)?;
                 // The gateway's participant may have sent heartbeats of its own.
                 if self.sent.contains(&(echo.seq, echo.t1_ns)) {
@@ -343,8 +334,8 @@ impl ControlSession {
                     }
                 }
             }
-            Some(&frame::REPLY) => {
-                let id = frame::read_id(&bytes).ok_or_else(|| err("short reply"))?;
+            Some(&gateway::REPLY) => {
+                let id = gateway::read_id(&bytes).ok_or_else(|| err("short reply"))?;
                 let reply: CtlReply = codec::decode_reply(&bytes[5..]).map_err(err)?;
                 let clock = self.estimate(now_ns);
                 set(&event, "request", id);
@@ -400,7 +391,7 @@ impl ControlSession {
             chunks_accepted: 0,
             datagram: None,
         });
-        Ok(frame::tagged(frame::HEARTBEAT, &heartbeat))
+        Ok(gateway::tagged(gateway::HEARTBEAT, &heartbeat))
     }
 
     /// Session time minus this machine's, in ms (`NaN` before an estimate).
@@ -409,7 +400,6 @@ impl ControlSession {
             .map_or(f64::NAN, |e| ns_to_ms(e.offset_ns))
     }
 
-    /// The request frame that asks for the lease on `path`.
     pub fn request_lease(&mut self, path: &str, now_ms: f64) -> Result<Vec<u8>, JsError> {
         let state = self.state()?;
         let me = self.me()?.clone();
@@ -429,7 +419,7 @@ impl ControlSession {
         Ok(frame)
     }
 
-    /// Gives `path` back: the request frame, when it was held.
+    /// `None` when it was not held.
     pub fn release(&mut self, path: &str) -> Result<Option<Vec<u8>>, JsError> {
         let command = self.leases.remove(path).and_then(|mut c| c.release());
         command
@@ -497,7 +487,6 @@ impl ControlSession {
             .is_some_and(|c| matches!(c.state(ms_to_ns(now_ms)).name(), "held" | "expiring"))
     }
 
-    /// The request frame of `arm`, `disarm`, `rearm` (the robot `arg`) or `estop` (because `arg`).
     pub fn verb(&mut self, verb: &str, arg: &str) -> Result<Vec<u8>, JsError> {
         let command = match verb {
             "arm" => Command::Arm,
@@ -552,7 +541,7 @@ impl ControlSession {
                 now_ns,
             )
             .map_err(err)?;
-        let mut out = vec![frame::CHUNK];
+        let mut out = vec![gateway::CHUNK];
         for segment in &codec::encode_chunk(&chunk).map_err(err)?.segments {
             out.extend_from_slice(segment);
         }

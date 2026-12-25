@@ -1,6 +1,3 @@
-//! Per-route engine state: each route's resolved config and frame windows,
-//! the endpoint-wide held-state total, and the frame-history byte budget.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,6 +6,7 @@ use rlmesh_adapters::v1::{FrameBuffers, HistoryWindow};
 
 use crate::model::predict_fn::RouteConfig;
 use crate::model::types::EpisodeInfo;
+use crate::settings::FRAME_HISTORY_LIMIT;
 use crate::{Error, Result};
 
 pub(super) struct RouteEntry {
@@ -79,16 +77,6 @@ pub(super) struct HeldCells {
 pub(super) type Routes = Arc<Mutex<HashMap<String, Arc<Mutex<RouteEntry>>>>>;
 
 pub(super) type SpecLessHorizons = Arc<Mutex<HashMap<String, u32>>>;
-pub(super) const FRAME_HISTORY_LIMIT_ENV: &str = "RLMESH_FRAME_HISTORY_LIMIT_BYTES";
-pub(super) const FRAME_HISTORY_LIMIT_DEFAULT: u64 = 2 << 30;
-
-pub(super) fn frame_history_limit() -> u64 {
-    std::env::var(FRAME_HISTORY_LIMIT_ENV)
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(FRAME_HISTORY_LIMIT_DEFAULT)
-}
-
 pub(super) fn lane_window_bytes(windows: &[HistoryWindow]) -> u64 {
     windows
         .iter()
@@ -107,7 +95,7 @@ pub(super) fn check_history_budget(
         return Err(Error::model(format!(
             "frame windows would hold {projected} bytes across {num_envs} lane(s) ({per_lane} per \
              lane), above the {limit}-byte budget: shrink stack/size, or raise \
-             {FRAME_HISTORY_LIMIT_ENV}"
+             {FRAME_HISTORY_LIMIT}"
         )));
     }
     Ok(())
@@ -137,7 +125,7 @@ pub(super) fn admit_fresh_lanes(entry: &RouteEntry, episodes: &[EpisodeInfo]) ->
             "frame windows would hold {projected} bytes across this endpoint's live lanes \
              ({fresh} new on this route at {} per lane, {others} projected by other routes), \
              above the {}-byte budget: run fewer lanes or routes per model endpoint, shrink \
-             stack/size, or raise {FRAME_HISTORY_LIMIT_ENV}",
+             stack/size, or raise {FRAME_HISTORY_LIMIT}",
             entry.lane_bytes, entry.history_limit
         )));
     }

@@ -10,8 +10,8 @@ use crate::prelude::*;
 use alloc::collections::BTreeMap;
 
 use crate::wire::part::{
-    ChannelPriority, CommandSpec, DType, Encoding, FieldSpec, Layout, MergePolicy, PartLimits,
-    PartSpec, SMALL_SAMPLE_BYTES, SendPolicy,
+    ChannelPriority, CommandSpec, DType, Encoding, FieldSpec, Layout, PartLimits, PartSpec,
+    SMALL_SAMPLE_BYTES, SendPolicy,
 };
 use crate::wire::{ChannelId, CtlError, CtlStatus, PartPath, ParticipantId};
 use serde::Deserialize;
@@ -597,8 +597,8 @@ pub(super) fn part(
                 return Err(invalid(path, "encoded parts take no commands"));
             }
             Layout::within(&command_fields, sizes).map_err(|err| invalid(path, err))?;
-            let merge = match decl.merge.as_deref() {
-                None | Some("replace") => MergePolicy::Replace,
+            match decl.merge.as_deref() {
+                None | Some("replace") => {}
                 Some("blend" | "rtc_prefix") => {
                     return Err(CtlError::new(
                         CtlStatus::Unsupported,
@@ -606,7 +606,7 @@ pub(super) fn part(
                     ));
                 }
                 Some(other) => return Err(invalid(path, format!("merge {other:?}"))),
-            };
+            }
             let delta = mode == "delta";
             let reference = match (decl.reference.as_deref(), delta) {
                 (None, true) => "current".to_string(),
@@ -676,7 +676,6 @@ pub(super) fn part(
                         .unwrap_or(CommandSpec::DEFAULT_HOLD_MAX),
                     max_action_age,
                     max_clock_error,
-                    merge,
                     reference,
                     group: decl.group.map(|g| name(path, "group", &g)).transpose()?,
                     binary: decl.binary.unwrap_or(false),

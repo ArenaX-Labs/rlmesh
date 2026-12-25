@@ -3,13 +3,10 @@
 usage: env_step.py [--runs N] [--steps N] [--warmup N] [--workload NAME]... [--python PATH]
                    [--profile NAME [--layer rust|python]]
 
-Each workload runs as two pinned processes three ways: a raw TCP round trip of the same bytes
-(the floor), the Rust example `[bench.env-step].example`, and the Python program
-`[bench.env-step].python`. Every timing run holds `[bench.env-step].lock` exclusively, so it
-never overlaps a build that takes the lock shared. The table gives the median of the runs; a
-full run over every workload rewrites `[bench.env-step].results`. --profile records one workload
-under `perf record -g` instead and prints where each side spent its time.
-RLMESH_PAIR_PROTECTION=encrypted measures encrypted payloads.
+A timing run holds `[bench.env-step].lock` exclusively, so it never overlaps a build that takes
+the lock shared. A full run over every workload rewrites `[bench.env-step].results`; --profile
+records one workload under `perf record -g` instead. RLMESH_PAIR_PROTECTION=encrypted measures
+encrypted payloads.
 """
 
 from __future__ import annotations
@@ -80,7 +77,6 @@ def locked() -> Iterator[None]:
 
 
 def build(python: str) -> tuple[Path, Path]:
-    """The release example and the allocation counter, built under the shared lock."""
     example = CONFIG["example"]
     with open(CONFIG["lock"], "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH)
@@ -152,7 +148,6 @@ def run(
 
 
 def phase_log(path: Path) -> dict[str, float]:
-    """Average ms per phase from an RLMESH_PROFILE_PHASES summary log."""
     out: dict[str, float] = {}
     for line in path.read_text().splitlines():
         line = re.sub(r"\x1b\[[0-9;]*m", "", line)
@@ -209,8 +204,6 @@ def measure(
 
 
 def median_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Each number is the median over the runs."""
-
     def merge(values: list[Any]) -> Any:
         if isinstance(values[0], dict):
             return {k: merge([v[k] for v in values if k in v]) for k in values[0]}
@@ -299,7 +292,7 @@ def cells(row: dict[str, Any]) -> list[str]:
 
 
 def markdown(rows: list[list[str]]) -> str:
-    """A table padded the way the repo's Markdown formatter writes one."""
+    """Padded as the repo's Markdown formatter writes one."""
     widths = [max(len(r[i]) for r in [COLUMNS, *rows]) for i in range(len(COLUMNS))]
 
     def line(cells: list[str]) -> str:
@@ -432,8 +425,7 @@ SETTLE_SECONDS = 180
 
 
 def preflight(python: str, force: bool) -> tuple[float, list[str]]:
-    """Refuse, unless forced, to time a stale extension or a busy machine; the load is the
-    1-minute average, given up to SETTLE_SECONDS to fall after the build."""
+    """The load is the 1-minute average, given up to SETTLE_SECONDS to fall after the build."""
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
     ).stdout.strip()

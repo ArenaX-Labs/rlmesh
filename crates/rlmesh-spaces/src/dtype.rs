@@ -1,7 +1,3 @@
-/// Element data type for tensor values exchanged across the wire.
-///
-/// Discriminants match the `rlmesh.spaces.v1.DType` proto enum, checked at compile time in
-/// `rlmesh`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(i32)]
 pub enum DType {
@@ -51,7 +47,6 @@ impl From<DType> for i32 {
 }
 
 impl DType {
-    /// Every dtype, including `Unspecified`, in discriminant order.
     pub const ALL: [DType; 13] = [
         DType::Unspecified,
         DType::Bool,
@@ -68,7 +63,6 @@ impl DType {
         DType::Float64,
     ];
 
-    /// The canonical lowercase dtype name (for example `"float32"`).
     pub const fn name(self) -> &'static str {
         match self {
             DType::Unspecified => "unspecified",
@@ -87,7 +81,6 @@ impl DType {
         }
     }
 
-    /// Parse a canonical dtype name.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "bool" => Some(DType::Bool),
@@ -106,7 +99,6 @@ impl DType {
         }
     }
 
-    /// Whether this is an integer dtype (signed or unsigned).
     #[must_use]
     pub const fn is_integer(self) -> bool {
         matches!(
@@ -122,7 +114,6 @@ impl DType {
         )
     }
 
-    /// Whether this is a floating-point dtype.
     #[must_use]
     pub const fn is_float(self) -> bool {
         matches!(self, DType::Float16 | DType::Float32 | DType::Float64)
@@ -135,7 +126,6 @@ impl std::fmt::Display for DType {
     }
 }
 
-/// Get the byte size of a dtype.
 pub const fn dtype_size(dtype: DType) -> usize {
     match dtype {
         DType::Unspecified => 0,

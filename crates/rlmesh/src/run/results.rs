@@ -1,6 +1,3 @@
-//! A run's results: `RunResult`, `EpisodeResult`, `TelemetryRow` and the
-//! per-step `StepEvent`.
-
 use std::fmt;
 
 use crate::value::repr::{py_float, py_repr, py_str};
@@ -137,9 +134,11 @@ pub struct RunResult {
     /// Why a hook stopped the run: the reason of its [`Flow::Stop`](crate::Flow),
     /// `"stopped by a run hook"` when it gave none. `None` when the run ran to its end.
     pub stop_reason: Option<String>,
-    /// The clock the run followed, resolved against its env and model; its `Display` is the
-    /// summary `print(result.clock)` shows. `None` for a binding's result.
+    /// The clock the run followed; its `Display` is a summary. `None` for a binding's result.
     pub clock: Option<crate::clock::ClockSummary>,
+    /// What a wall-clock run counted; `None` on the stepped clock. A wall-clock run has no
+    /// episodes.
+    pub wall: Option<crate::WallRun>,
 }
 
 /// Options for [`RunResult::save`]: the labels of the one workload it writes.
@@ -178,10 +177,9 @@ pub(crate) fn success_rate_of(outcomes: impl IntoIterator<Item = Option<bool>>) 
 }
 
 impl RunResult {
-    /// Write this result as an `rlmesh.result.v1` bundle and return its path:
-    /// one workload of `options.model` on `options.env`, a folder, or a zip when
-    /// `path` ends `.zip`. The bundle keeps each episode's outcome, not its trial
-    /// ordinal or latency; the run's telemetry rows are kept beside the workload.
+    /// Write this result as an `rlmesh.result.v1` bundle (a folder, or a zip when `path` ends
+    /// `.zip`) and return its path. The bundle keeps no episode's trial ordinal or latency. A
+    /// wall-clock run has no episodes to keep and is refused.
     pub fn save(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -202,15 +200,11 @@ impl RunResult {
         written
     }
 
-    /// The result the `rlmesh.result.v1` bundle at `path` holds: a bundle (folder
-    /// or zip) of one or several workloads, or a folder of bundles read in name
-    /// order. Counted episodes come back in order, indexed afresh from 0 (one
-    /// excluded from the metrics is dropped), and telemetry is merged per series
-    /// (counts add; `avg` and percentiles are count-weighted means).
+    /// Read the bundle at `path`, or a folder of bundles in name order, as one result.
     ///
-    /// # Errors
-    ///
-    /// Workloads of several models are refused.
+    /// Episodes are indexed afresh from 0, one excluded from the metrics is dropped, and telemetry
+    /// merges per series (counts add; `avg` and percentiles are count-weighted means). Workloads of
+    /// several models are refused.
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<RunResult> {
         super::report::merge(&super::report::read_bundles([path])?)
     }
@@ -237,9 +231,8 @@ impl RunResult {
             / self.episodes.len() as f64
     }
 
-    /// The fraction of episodes the env reported a success, by the managed
-    /// success rule: an episode without the signal counts as a failure,
-    /// and the rate is `None` when no episode reported one.
+    /// The fraction of episodes the env reported a success. An episode without the signal counts as
+    /// a failure; `None` when no episode reported one.
     pub fn success_rate(&self) -> Option<f64> {
         success_rate_of(self.episodes.iter().map(|e| e.success))
     }
@@ -266,42 +259,15 @@ impl RunResult {
                 ]
             })
             .collect();
-        let widths: Vec<usize> = header
-            .iter()
-            .enumerate()
-            .map(|(i, title)| {
-                rows.iter()
-                    .map(|row| row[i].chars().count())
-                    .chain([title.chars().count()])
-                    .max()
-                    .unwrap_or(0)
-            })
-            .collect();
-        let line = |cells: &[String]| {
-            cells
-                .iter()
-                .enumerate()
-                .map(|(i, cell)| {
-                    let pad = widths[i].saturating_sub(cell.chars().count());
-                    if i < 3 {
-                        format!("{cell}{}", " ".repeat(pad))
-                    } else {
-                        format!("{}{cell}", " ".repeat(pad))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("  ")
-        };
-        let header: Vec<String> = header.iter().map(|title| title.to_string()).collect();
-        std::iter::once(line(&header))
-            .chain(rows.iter().map(|row| line(row)))
-            .collect::<Vec<_>>()
-            .join("\n")
+        super::report::align(&header, &rows, 3)
     }
 }
 
 impl fmt::Display for RunResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(wall) = &self.wall {
+            return write!(f, "RunResult({wall})");
+        }
         write!(
             f,
             "RunResult(episodes={}, mean_reward={}, total_steps={})",
@@ -391,6 +357,7 @@ pub(crate) fn from_report(report: &crate::run::runtime::RuntimeReport) -> RunRes
         telemetry: telemetry_rows(&report.telemetry),
         stop_reason: None,
         clock: report.clock.clone(),
+        wall: None,
     }
 }
 

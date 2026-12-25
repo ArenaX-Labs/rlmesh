@@ -9,14 +9,14 @@ use rlmesh_session::host::OsRng;
 use rlmesh_session::transport::{
     Transport, TransportConfig, TransportTuning, free_local_tcp_endpoints,
 };
-use rlmesh_session::wire::codec::encode_model_request;
+use rlmesh_session::wire::channel::{ChannelOp, ChannelRequest};
+use rlmesh_session::wire::codec::encode_channel_request;
 use rlmesh_session::wire::{
     ModelEpisode, ModelGroup, ModelResolve, ParticipantId, SessionId, TenantId,
 };
 use rlmesh_spaces::leaves::encode_leaf_slab;
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue,
-    Tensor, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, SpaceValue, Tensor,
 };
 use zenoh::query::ConsolidationMode;
 
@@ -30,10 +30,7 @@ fn space() -> SpaceSpec {
         shape: vec![32],
         dtype: DType::Uint8,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: 0.0,
-                high: 255.0,
-            })),
+            bounds: Some(BoxBounds::uniform(0.0, 255.0, DType::Uint8).expect("bounds")),
         })),
     }
 }
@@ -259,10 +256,7 @@ async fn a_model_request_and_its_reply_are_sealed_on_the_wire() {
         let replies = wire.ask(resolve.message, LONG).await;
         assert!(matches!(wire.last(replies), Some(Ok(Answer::Model(..)))));
 
-        let plain = encode_model_request(match &predict() {
-            Operation::Model(request) => request,
-            _ => unreachable!(),
-        });
+        let plain = encode_channel_request(&ChannelRequest::new(2, ChannelOp::Call(predict())));
         assert!(contains(&plain, MARKER));
         let ran = wire.model.requests.load(Ordering::SeqCst);
         assert!(
@@ -311,28 +305,6 @@ async fn a_model_request_and_its_reply_are_sealed_on_the_wire() {
         );
         assert_eq!(predicted(wire.last(replies)), MARKER, "{security:?}");
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_retried_predict_runs_the_model_once_and_gets_the_first_answer() {
-    let mut wire = Wire::open(Security::Mac).await;
-    let resolve = wire.core.request(resolve(), wire.now()).unwrap();
-    let replies = wire.ask(resolve.message, LONG).await;
-    wire.last(replies);
-
-    let request = wire.core.request(predict(), wire.now()).unwrap();
-    let lost = wire.ask(request.message, LONG).await;
-    assert!(!lost.is_empty(), "the first predict was answered");
-    assert_eq!(wire.predicts.load(Ordering::SeqCst), 1);
-
-    let retried = wire.core.retry(request.request_id, wire.now()).unwrap();
-    let replies = wire.ask(retried, LONG).await;
-    assert_eq!(
-        wire.predicts.load(Ordering::SeqCst),
-        1,
-        "the retry ran nothing"
-    );
-    assert_eq!(predicted(wire.last(replies)), MARKER, "the first answer");
 }
 
 fn absent_model() -> String {

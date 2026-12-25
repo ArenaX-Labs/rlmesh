@@ -41,7 +41,7 @@ fn dict_children_keep_their_own_rng_and_are_shared() {
 fn integer_bounds_are_exact_and_read_in_the_dtype_domain() {
     let opts = |dtype| BoxOptions { dtype };
     let u = Box::new(0u64, u64::MAX, [2], opts(DType::Uint64)).unwrap();
-    assert_eq!(u.bounds_kind(), Some(BoundsKind::TypedUniform));
+    assert_eq!(u.bounds_kind(), Some(BoundsKind::Uniform));
     assert_eq!(u.high(), Some(BoxBound::Uniform(Bound::Uint(u64::MAX))));
     assert_eq!(u.low(), Some(BoxBound::Uniform(Bound::Uint(0))));
     let i = Box::new(-5, 5.0, [1], opts(DType::Int32)).unwrap();
@@ -113,13 +113,13 @@ fn an_integer_wider_than_64_bits_is_never_exact() {
 }
 
 #[test]
-fn bounds_kind_follows_the_dtype() {
+fn bounds_are_read_in_the_dtype() {
     let floats = Box::new(-1.5, 1.5, [2], BoxOptions::default()).unwrap();
     assert_eq!(floats.bounds_kind(), Some(BoundsKind::Uniform));
     assert_eq!(floats.high(), Some(BoxBound::Uniform(Bound::Float(1.5))));
     let opts = |dtype| BoxOptions { dtype };
     let bytes = Box::new(0, 255, [2, 2], opts(DType::Uint8)).unwrap();
-    assert_eq!(bytes.bounds_kind(), Some(BoundsKind::TypedUniform));
+    assert_eq!(bytes.bounds_kind(), Some(BoundsKind::Uniform));
     assert_eq!(bytes.low(), Some(BoxBound::Uniform(Bound::Uint(0))));
     assert_eq!(bytes.high(), Some(BoxBound::Uniform(Bound::Uint(255))));
     let whole = Box::new(0.0, 10.0, [1], opts(DType::Int64)).unwrap();
@@ -223,10 +223,7 @@ fn contains_detail_explains_a_refusal() {
 #[test]
 fn kind_spellings_match_python() {
     assert_eq!(SpaceKind::MultiBinary.as_str(), "multi_binary");
-    assert_eq!(
-        BoundsKind::TypedElementwise.to_string(),
-        "typed_elementwise"
-    );
+    assert_eq!(BoundsKind::Elementwise.to_string(), "elementwise");
 }
 
 #[test]
@@ -312,9 +309,18 @@ fn contains_takes_the_values_python_accepts() {
     assert!(!id.contains(&Value::from("2")));
 
     let obs = Dict::new([("id", SpaceSpec::from(&id))]).unwrap();
-    let extra: crate::Metadata = [("id", Value::Int(1)), ("other", Value::None)]
-        .into_iter()
-        .collect();
-    assert!(obs.contains(&Value::Dict(extra)));
-    assert!(!obs.contains(&Value::Dict(crate::Metadata::new())));
+    let dict = |items: &[(&str, Value)]| {
+        let items = items.iter().map(|(key, value)| (*key, value.clone()));
+        Value::Dict(items.collect::<crate::Metadata>())
+    };
+    let exact = dict(&[("id", Value::Int(1))]);
+    let extra = dict(&[("id", Value::Int(1)), ("other", Value::None)]);
+    let tuple = rlmesh_spaces::spaces::TupleSpaceBuilder::new();
+    let tuple = tuple.with(SpaceSpec::from(&obs).wire().clone());
+    let deep = Dict::new([("in", SpaceSpec::from_wire(tuple.build().unwrap()))]).unwrap();
+    let inside = |value: &Value| dict(&[("in", Value::Tuple(vec![value.clone()]))]);
+    assert!(obs.contains(&exact) && deep.contains(&inside(&exact)));
+    assert!(!obs.contains(&extra) && !obs.contains(&dict(&[])));
+    let why = deep.contains_detail(&inside(&extra)).unwrap_err();
+    assert_eq!(why.to_string(), "$.in[0]: unexpected key 'other'");
 }

@@ -1,6 +1,4 @@
-//! NTP-style clock offset estimation with an error bound,
-//! sans-IO.
-
+// `ceil` without `std`; unused where `std` is in the graph.
 #[allow(unused_imports)]
 use crate::prelude::*;
 
@@ -8,13 +6,11 @@ use alloc::collections::VecDeque;
 
 use crate::wire::{ClockMapping, ParticipantId, TimingSample};
 
-/// How offsets are filtered.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OffsetEstimatorConfig {
-    /// Samples kept; the estimate comes from the best of them.
     pub window: usize,
-    /// Assumed worst-case relative drift between two monotonic clocks. Defaults to 500 ppm, the
-    /// most Linux slews `CLOCK_MONOTONIC`; free-running crystals are typically within ±50 ppm.
+    /// The most Linux slews `CLOCK_MONOTONIC` is 500 ppm; free-running crystals are within about
+    /// 50.
     pub drift_bound_ppm: f64,
 }
 
@@ -27,22 +23,18 @@ impl Default for OffsetEstimatorConfig {
     }
 }
 
-/// The current mapping of one participant's clock onto the session clock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OffsetEstimate {
-    /// session_ns = participant_ns + offset_ns.
+    /// `session_ns = participant_ns + offset_ns`.
     pub offset_ns: i64,
-    /// |true offset − offset_ns| ≤ error_ns, provided drift stays within the
-    /// configured bound.
+    /// `|true offset − offset_ns| ≤ error_ns` while drift stays within the bound.
     pub error_ns: u64,
-    /// δ of the sample the estimate came from.
     pub rtt_ns: u64,
-    /// Host clock (t3) of that sample.
+    /// On the host's clock (t3).
     pub sample_ns: i64,
 }
 
 impl OffsetEstimate {
-    /// The published mapping of `participant`'s clock.
     pub fn mapping(&self, participant: ParticipantId, drift_bound_ppm: f64) -> ClockMapping {
         ClockMapping {
             participant,
@@ -54,7 +46,6 @@ impl OffsetEstimate {
         }
     }
 
-    /// The estimate a published mapping carries.
     pub fn from_mapping(mapping: &ClockMapping) -> Self {
         Self {
             offset_ns: mapping.offset_ns,
@@ -65,23 +56,17 @@ impl OffsetEstimate {
     }
 }
 
-/// Minimum-δ filter (NTP clock-filter style) over a window of exchanges.
-///
-/// The error bound is ε = ⌈δ/2⌉ + 1 + ⌈drift × (age + δ)⌉: half the round trip, one nanosecond of
-/// flooring, and the drift accumulated since the sample. The best sample is the one with the
-/// smallest bound now, kept even past the window until a fresher one beats it, so a burst of slow
-/// exchanges cannot empty the window of every good sample.
+/// Minimum-δ filter: ε = ⌈δ/2⌉ + 1 + ⌈drift × (age + δ)⌉, the 1 for flooring. The best sample is
+/// kept past the window until a fresher one beats it, so a burst of slow exchanges cannot empty it.
 // TODO: a participant declaring `ptp_synced` should take ε from PTP instead.
 #[derive(Clone, Debug)]
 pub struct OffsetEstimator {
     config: OffsetEstimatorConfig,
     window: VecDeque<TimingSample>,
-    /// The best sample the window let go of, while none in it is better.
     held: Option<TimingSample>,
 }
 
 impl OffsetEstimator {
-    /// An empty estimator.
     pub fn new(config: OffsetEstimatorConfig) -> Self {
         Self {
             config,
@@ -90,13 +75,11 @@ impl OffsetEstimator {
         }
     }
 
-    /// Its configuration.
     pub fn config(&self) -> OffsetEstimatorConfig {
         self.config
     }
 
-    /// Adds an exchange. Returns false (and ignores it) when it is invalid or
-    /// a duplicate of the newest sample.
+    /// False for an invalid exchange or a duplicate of the newest.
     pub fn add(&mut self, sample: TimingSample) -> bool {
         if !sample.is_valid()
             || self
@@ -124,16 +107,6 @@ impl OffsetEstimator {
         true
     }
 
-    /// Samples in the window.
-    pub fn len(&self) -> usize {
-        self.window.len()
-    }
-
-    /// Whether no sample has arrived.
-    pub fn is_empty(&self) -> bool {
-        self.window.is_empty()
-    }
-
     fn bound_ns(&self, sample: &TimingSample, now_ns: i64) -> u64 {
         let rtt = sample.rtt_ns().max(0).unsigned_abs();
         let age = now_ns.saturating_sub(sample.t3_ns).max(0).unsigned_abs();
@@ -143,7 +116,6 @@ impl OffsetEstimator {
             .saturating_add(drift as u64)
     }
 
-    /// The best estimate at host time `now_ns`, if any sample has arrived.
     pub fn estimate(&self, now_ns: i64) -> Option<OffsetEstimate> {
         let best = self
             .window
@@ -311,6 +283,6 @@ mod tests {
         let mut backwards = exchange(4, 0, 0, 10, 0, 10);
         backwards.t4_ns = backwards.t1_ns - 1;
         assert!(!est.add(backwards));
-        assert_eq!(est.len(), 1);
+        assert_eq!(est.window.len(), 1);
     }
 }

@@ -1,5 +1,3 @@
-//! `Binding<'a>`: a model bound to one env and stepped by hand.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -91,7 +89,6 @@ impl Track<'_> {
         Ok(replaced)
     }
 
-    /// Notes a hook's `flow`: a stop's reason, and the first ask to end the episode.
     fn ask(&mut self, flow: super::Flow) {
         if let super::Flow::Stop(_) = &flow
             && self.stop_reason.is_none()
@@ -103,7 +100,6 @@ impl Track<'_> {
         }
     }
 
-    /// Why a hook asked to end the episode since the last call, taken.
     fn ended(&mut self) -> Option<String> {
         std::mem::take(&mut self.asked).hook_reason()
     }
@@ -174,17 +170,11 @@ impl<'a> Binding<'a> {
                 shared.check_not_reentrant("bind()")?;
                 shared.admit()?;
                 let execution_horizon = decide(shared.decl.cadence(), None)?;
-                crate::editions::resolve_workflow_edition(shared.decl.workflow_edition.as_deref())?;
-                if execution_horizon.is_some_and(|horizon| horizon > 1) && !shared.decl.has_chunk()
+                crate::editions::resolve_workflow_edition(shared.decl.edition.as_deref())?;
+                if let Some(horizon) = execution_horizon.filter(|&horizon| horizon > 1)
+                    && !shared.decl.has_chunk()
                 {
-                    crate::warnings::warn(
-                        crate::WarningCategory::UserWarning,
-                        format!(
-                            "replan_every={} was requested but the model defines no \
-                             predict_chunk(); running un-chunked.",
-                            execution_horizon.unwrap_or(1)
-                        ),
-                    )?;
+                    crate::clock::unchunked_warning(horizon)?;
                 }
                 let handler = crate::model::bridge::engine_handler_configured(
                     Arc::clone(shared),
@@ -195,13 +185,8 @@ impl<'a> Binding<'a> {
                 (Box::new(handler), execution_horizon)
             }
             ModelKind::Remote(model) => {
-                if !crate::address::is_v2(model.address()) {
-                    return Err(Error::invalid_argument(format!(
-                        "bind: {:?} is a v1 model endpoint, which rlmesh 0.2 no longer dials; \
-                         reach a served model by its participant address (e.g. \
-                         'lab:7447/openpi')",
-                        model.address()
-                    )));
+                if let Some(why) = crate::address::refusal(model.address(), "policy") {
+                    return Err(Error::invalid_argument(format!("bind: {why}")));
                 }
                 let timeout = model
                     .connect_timeout()
@@ -216,12 +201,7 @@ impl<'a> Binding<'a> {
                 if let Some(horizon) = horizon.filter(|&horizon| horizon > 1)
                     && model.has_chunk == Some(false)
                 {
-                    crate::warnings::warn(
-                        crate::WarningCategory::UserWarning,
-                        format!(
-                            "replan_every={horizon} was requested but the model defines no predict_chunk(); running un-chunked."
-                        ),
-                    )?;
+                    crate::clock::unchunked_warning(horizon)?;
                 }
                 (model.handler, horizon)
             }
@@ -416,9 +396,8 @@ impl<'a> Binding<'a> {
         self.inner.take().ok_or_else(closed_error)
     }
 
-    /// Ends the live episode, if any, and starts the next: seeded with
-    /// `seed`, with the model's reset options under `options`. Returns its
-    /// first observation and the reset's info.
+    /// Ends any live episode and starts the next. Returns its first observation and the reset's
+    /// info.
     pub fn reset(
         &mut self,
         seed: Option<i64>,
@@ -505,7 +484,7 @@ impl<'a> Binding<'a> {
         }
         let action = action
             .map(|action| {
-                space_codec::value_to_space(self.contract().action_space().wire(), &action)
+                space_codec::action_to_space(self.contract().action_space().wire(), &action)
             })
             .transpose()?;
         let mut inner = self.engine()?;
@@ -593,8 +572,6 @@ impl<'a> Binding<'a> {
         Ok((observation, step.reward, step.terminated, truncated, info))
     }
 
-    /// The hooks' observation in place of `observation`, which the model's
-    /// next predict then sees.
     fn transform_observation(&mut self, observation: Value) -> Result<Value> {
         let Some(track) = &mut self.track else {
             return Ok(observation);
@@ -624,8 +601,6 @@ impl<'a> Binding<'a> {
         replaced.map_err(|error| self.abort(error))
     }
 
-    /// The hooks' action in place of `action`, and, with hooks, that action
-    /// as they see it.
     fn transform_action(
         &mut self,
         action: rlmesh_spaces::SpaceValue,
@@ -652,7 +627,6 @@ impl<'a> Binding<'a> {
         replaced.map_err(|error| self.abort(error))
     }
 
-    /// Ends the live episode without a result, as a failed hook ends a run's.
     fn abort(&mut self, error: Error) -> Error {
         if !self.done.swap(true, std::sync::atomic::Ordering::AcqRel)
             && let Ok(mut inner) = self.engine()
@@ -781,11 +755,12 @@ impl<'a> Binding<'a> {
         self.context.close();
         let mut result = ended.and(self.drive(inner.close()));
         self.queue = caller_channel().1;
+        let mut let_go = Ok(());
         if let Some(server) = self.loopback.take() {
-            result = result.and(server.shutdown());
+            let_go = server.shutdown();
         }
         if let Some(server) = self.shutdown.take() {
-            result = result.and(server.shutdown());
+            let_go = let_go.and(server.shutdown());
         }
         let closed = match self.local.take() {
             Some(Local::Made(mut made)) => {
@@ -800,9 +775,9 @@ impl<'a> Binding<'a> {
             Some(Local::Borrowed(LocalEnv::Vector(env))) if self.close_env => env.close(),
             _ => Ok(()),
         };
-        let mut result = result.and(closed);
+        let_go = let_go.and(closed);
         if let Some(mut target) = self.adapted.take() {
-            result = result.and(target.release());
+            let_go = let_go.and(target.release());
         }
         if let Some(mut track) = self.track.take() {
             let episodes = track.episodes;
@@ -816,6 +791,7 @@ impl<'a> Binding<'a> {
             }));
         }
         self.context.set_presentation(None);
+        super::native::keep_results(let_go);
         result
     }
 }
@@ -837,7 +813,6 @@ impl Drop for Binding<'_> {
     }
 }
 
-/// The viewer's word for how a step ended its episode (`""` while it runs).
 pub(crate) fn outcome_word(
     terminated: bool,
     truncated: bool,

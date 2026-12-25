@@ -10,28 +10,19 @@ use crate::wire::part::PartSpec;
 use crate::spec::controller::{Allow, Allows, Entry, RunOptions};
 use crate::spec::kinds::Kind;
 
-/// A binder diagnostic code (lowercase; wire statuses are uppercase and
-/// never share a name).
+/// Lowercase: the wire's statuses are uppercase and share no name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Code {
-    /// A required entry has no candidate.
     Unbound,
-    /// An entry has several candidates.
     Ambiguous,
-    /// Several capture assignments bind every required entry.
     AmbiguousCapture,
-    /// A conversion exists but is not allowed.
     NotAllowed,
-    /// No conversion exists.
     Incompatible,
-    /// Two actions target one part or one command group.
     DuplicateTarget,
-    /// The captures allow more than 4096 assignments.
     PatternTooBroad,
 }
 
 impl Code {
-    /// Its name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Unbound => "unbound",
@@ -58,14 +49,10 @@ pub(crate) struct NamesClash {
     pub(crate) robot: Vec<String>,
 }
 
-/// One refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// Its code.
     pub code: Code,
-    /// The entry's direction.
     pub dir: Dir,
-    /// The entry.
     pub entry: String,
     pub(crate) head: String,
     pub(crate) body: Vec<String>,
@@ -74,28 +61,19 @@ pub struct Problem {
     pub(crate) subject: String,
 }
 
-/// A refused binding: every problem found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refusal {
-    /// The controller.
     pub controller: String,
-    /// The robot.
     pub robot: ParticipantId,
-    /// The scope.
     pub under: Option<String>,
-    /// The captures given.
     pub captures: Vec<(String, String)>,
-    /// The problems, in entry order.
     pub problems: Vec<Problem>,
     pub(crate) run: RunCall,
 }
 
-/// Why nothing was bound.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BindError {
-    /// The run options do not fit the session or the controller.
     Options(String),
-    /// Bound and refused, with every problem.
     Refused(Box<Refusal>),
 }
 
@@ -111,9 +89,8 @@ impl fmt::Display for BindError {
 impl core::error::Error for BindError {}
 
 impl BindError {
-    /// What this refusal is waiting for, in words: `Some` when every
-    /// problem comes from robots that have not appeared yet, so the binding
-    /// may stand once they declare; `None` when the refusal is final.
+    /// `Some` while every problem is a robot that has not appeared yet, so the binding may still
+    /// stand; `None` when the refusal is final.
     pub fn waiting_for(&self) -> Option<String> {
         let Self::Refused(refusal) = self else {
             return None;

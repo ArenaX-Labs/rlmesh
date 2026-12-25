@@ -10,7 +10,7 @@ from ._value_conversion import tree_map
 if TYPE_CHECKING:
     from ._value_conversion import ValueBridge
 
-# Other array-like obs leaves still work but are slower and may diverge from the numpy path, so they warn once.
+# Other array leaves work, but slower and maybe not byte for byte as the numpy path: warn once.
 _PRIMITIVE_LEAF = (bool, int, float, str, bytes)
 
 
@@ -24,7 +24,7 @@ def _tuple_subspaces(space: object) -> Sequence[object] | None:
 def _obs_info_split(
     result: object, observation_space: object = None
 ) -> tuple[Any, Any] | None:
-    """Split a gym ``(obs, info)`` reset (info is always a Mapping) from a bare obs."""
+    """Split a gym ``(obs, info)`` reset from a bare observation that is itself a pair."""
     if isinstance(result, tuple):
         items = cast("tuple[Any, ...]", result)
         if len(items) == 2 and isinstance(items[1], Mapping):
@@ -40,22 +40,7 @@ def _obs_info_split(
 
 
 class BridgedEnv:
-    """Wrap an env so its obs/action seam speaks one array framework.
-
-    Only ``reset``/``step`` are bridged. ``render()`` (like every other
-    attribute) delegates raw to the wrapped env, and the native layer imports
-    CPU arrays only -- so a framework env should return numpy/CPU frames from
-    ``render()``.
-
-    Args:
-        env: The wrapped env (scalar or vector). All attributes other than
-            ``reset``/``step`` delegate to it, so the native server's contract
-            parse and scalar-vs-vector detection see the real env.
-        bridge: The framework :class:`~rlmesh._value_conversion.ValueBridge`.
-        device: Optional device for the *incoming* action; framework tensor
-            leaves are moved onto it before ``step`` (a no-op for ``None`` or a
-            non-tensor leaf such as a Discrete action's int).
-    """
+    """``render()`` passes through as it is: the native layer imports CPU arrays only."""
 
     def __init__(
         self, env: Any, bridge: ValueBridge, device: object | None = None
@@ -68,8 +53,7 @@ class BridgedEnv:
         self._foreign_scan_settled = False
 
     def reset(self, **kwargs: Any) -> object:
-        """Reset the wrapped env and encode only its observation (info stays raw)."""
-        # Encode only the observation: info is freeform metadata read via .tolist(), which a native Tensor lacks.
+        # info is read via .tolist(), which a native Tensor lacks.
         result = self._env.reset(**kwargs)
         split = _obs_info_split(result, getattr(self._env, "observation_space", None))
         if split is not None:
@@ -78,11 +62,9 @@ class BridgedEnv:
         return self._bridge.encode(result)
 
     def step(self, action: Any) -> object:
-        """Decode the action onto the env's framework, step, and encode the observation."""
         decoded = self._bridge.decode(action)
         if self._device is not None:
             decoded = self._bridge.to_device(decoded, self._device)
-        # Accept the gymnasium 5-tuple and legacy 4-tuple (done = terminated, truncated False); native always gets a 5-tuple.
         result = self._env.step(decoded)
         if len(result) == 5:
             obs, reward, terminated, truncated, info = result
@@ -134,8 +116,7 @@ class BridgedEnv:
             self._foreign_scan_settled = True
 
     def __getattr__(self, name: str) -> Any:
-        # An underscore name raises AttributeError without touching self._env, so probing _env before
-        # __init__ (pickle/copy) cannot recurse.
+        # Without this, probing _env before __init__ (pickle, copy) would recurse.
         if name.startswith("_"):
             raise AttributeError(name)
         return getattr(self._env, name)

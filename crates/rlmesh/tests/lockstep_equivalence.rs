@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{CATALOG_MODEL_SPEC, CatalogEnv, Trace, fnv, golden, mix};
+use common::{CATALOG_MODEL_SPEC, CatalogEnv, fnv, golden, mix};
 use rlmesh::adapters::{ModelSpec, SpecMetadata};
 use rlmesh::prelude::*;
 use rlmesh::{
@@ -115,7 +115,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn serve(rt: &tokio::runtime::Runtime, env: CatalogEnv) -> String {
     let binding = rt
-        .block_on(rlmesh::lockstep::bind_env(":0/catalog", false))
+        .block_on(rlmesh::lockstep::bind_env(":0/catalog"))
         .unwrap();
     let address = binding.address();
     rt.spawn(binding.serve(
@@ -124,10 +124,6 @@ fn serve(rt: &tokio::runtime::Runtime, env: CatalogEnv) -> String {
         tokio_util::sync::CancellationToken::new(),
     ));
     address
-}
-
-fn options(env: &CatalogEnv) -> Trace {
-    env.trace.clone()
 }
 
 struct Shape {
@@ -144,7 +140,7 @@ struct Shape {
 fn run_once(shape: &Shape) -> Traces {
     let rt = runtime();
     let env = CatalogEnv::new(shape.num_envs, shape.autoreset, shape.lanes);
-    let trace = options(&env);
+    let trace = env.trace.clone();
     let address = serve(&rt, env);
     let log = Arc::new(Mutex::new(Vec::new()));
     let model = Model::new(
@@ -331,7 +327,7 @@ async fn drive_managed(
 fn run_managed() -> Traces {
     let rt = runtime();
     let env = CatalogEnv::new(4, AutoresetMode::NextStep, false);
-    let trace = options(&env);
+    let trace = env.trace.clone();
     let env_address = serve(&rt, env);
     let log = Arc::new(Mutex::new(Vec::new()));
     let model = Model::new(
@@ -384,7 +380,7 @@ fn run_managed() -> Traces {
 }
 
 #[test]
-fn a_model_served_on_a_session_drives_a_lockstep_env_unchanged() {
+fn a_served_model_drives_a_served_env_unchanged() {
     let traces = run_managed();
     assert!(!traces.model.is_empty() && traces.episodes.len() >= 9);
     assert_traces("served_model", &traces);

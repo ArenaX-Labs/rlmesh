@@ -1,4 +1,4 @@
-use super::native::{Acted, RelayState, take_acted};
+use super::native::{PendingAction, RelayState, take_pending};
 use crate::Value;
 use crate::run::runtime::hooks::{ActionReceivedEvent, RuntimeEnvContext};
 use crate::run::runtime::{NoopRuntimeHooks, RuntimeHooks, StreamNeeds};
@@ -19,8 +19,8 @@ fn event(episode: &str, step: i64) -> ActionReceivedEvent {
     }
 }
 
-fn acted(episode: &str, step: i64) -> Acted {
-    Acted {
+fn pending(episode: &str, step: i64) -> PendingAction {
+    PendingAction {
         episode_ids: vec![episode.into()],
         step,
         actions: vec![Value::Int(step)],
@@ -30,21 +30,21 @@ fn acted(episode: &str, step: i64) -> Acted {
 #[test]
 fn transforms_run_ahead_pair_each_action_with_its_own_tick() {
     let mut state = RelayState::default();
-    state
-        .acted
-        .entry(0)
-        .or_default()
-        .extend([acted("a", 1), acted("a", 2), acted("a", 3)]);
+    state.pending_actions.entry(0).or_default().extend([
+        pending("a", 1),
+        pending("a", 2),
+        pending("a", 3),
+    ]);
     assert_eq!(
-        take_acted(&mut state, &event("a", 1)),
+        take_pending(&mut state, &event("a", 1)),
         Some(vec![Value::Int(1)])
     );
     assert_eq!(
-        take_acted(&mut state, &event("a", 2)),
+        take_pending(&mut state, &event("a", 2)),
         Some(vec![Value::Int(2)])
     );
-    assert_eq!(take_acted(&mut state, &event("b", 1)), None);
-    assert!(state.acted[&0].is_empty());
+    assert_eq!(take_pending(&mut state, &event("b", 1)), None);
+    assert!(state.pending_actions[&0].is_empty());
 }
 
 #[test]

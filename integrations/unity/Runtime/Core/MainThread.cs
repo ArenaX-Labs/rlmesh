@@ -17,18 +17,25 @@ namespace RLMesh.Unity
         internal static int Waiting { get { lock (calls) return calls.Count; } }
         internal static void Claim() { id = Thread.CurrentThread.ManagedThreadId; }
 
-        /// <summary>Waits until <see cref="Pump"/> has run the call.</summary>
-        internal static T Run<T>(Func<T> call)
+        /// <summary>What the library calls a refusal of a server that was told to stop.</summary>
+        private const string Stopped = "the env stopped serving";
+
+        /// <summary>
+        /// Waits until <see cref="Pump"/> has run the call. It is dropped when its server was told to stop by then, unless it is
+        /// the <paramref name="last"/>.
+        /// </summary>
+        internal static T Run<T>(Env env, Func<T> call, bool last = false)
         {
             if (Thread.CurrentThread.ManagedThreadId == id) return call();
             var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (calls) calls.Enqueue(() =>
             {
                 // Stopping a server from here would wait for this call, as it would on RLMesh's thread.
-                Callbacks.Inside = true;
-                try { done.SetResult(call()); }
+                var outer = Callbacks.Lent;
+                Callbacks.Lent = env;
+                try { done.SetResult(env.Stopping == null || last ? call() : throw new RLMeshException(Stopped)); }
                 catch (Exception error) { done.SetException(error); }
-                finally { Callbacks.Inside = false; }
+                finally { Callbacks.Lent = outer; }
             });
             return done.Task.GetAwaiter().GetResult();
         }
@@ -50,6 +57,8 @@ namespace RLMesh.Unity
         internal static bool Stop(EnvServer server)
         {
             if (Callbacks.Inside) { server.Shutdown(); return false; }
+            // Before the pump below, so that it drops the call that waits.
+            server.Ask();
             if (!PumpUntilDone(() =>
             {
                 try { server.Shutdown(); }
@@ -58,6 +67,14 @@ namespace RLMesh.Unity
             }, StopTimeout))
                 throw new TimeoutException("the server did not stop: an environment call has not returned");
             return true;
+        }
+
+        /// <summary>Stops every server. False when one did not stop in time.</summary>
+        internal static bool StopAll()
+        {
+            // Before the pump below, so that it drops the calls that wait.
+            EnvServer.ShutdownAll(TimeSpan.Zero);
+            return PumpUntilDone(() => EnvServer.ShutdownAll(StopTimeout), StopTimeout);
         }
 
         /// <summary>Does work that waits for environments, such as stopping a server, and runs their calls meanwhile.</summary>

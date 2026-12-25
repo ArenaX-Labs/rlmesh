@@ -1,9 +1,7 @@
-//! [`resolve`]: an env's tags and spaces bound to a model's spec.
-
+use crate::binder;
 use crate::error::{AdapterResolutionError, ErrorCode};
 use crate::join::{JoinError, join};
 use crate::plans::Binding as ResolvedAdapter;
-use crate::role;
 use crate::space_view::SpaceView;
 use crate::spec::{EnvTags, ModelSpec};
 
@@ -11,12 +9,6 @@ fn err(code: ErrorCode, message: String) -> AdapterResolutionError {
     AdapterResolutionError::new(code, message)
 }
 
-/// Derive the binding of an env/model pair.
-///
-/// The env side is its [`EnvTags`] tree over its observation and action spaces; [`join`] derives
-/// the keyed env features (with widths and ranges) they imply, and the binder matches each model
-/// input leaf to an env feature by role. A model role may be reused across leaves (one camera
-/// feeding several input slots).
 pub fn resolve(
     env_tags: &EnvTags,
     observation_space: &SpaceView,
@@ -24,8 +16,7 @@ pub fn resolve(
     model_spec: &ModelSpec,
     trust_entrypoints: bool,
 ) -> Result<ResolvedAdapter, AdapterResolutionError> {
-    // A bare unknown field on a recognized kind is must-understand: an old core silently
-    // applying its own default for a modifier it never parsed is worse than failing.
+    // Applying a default for a modifier this build never read is worse than refusing.
     crate::spec::reject_bare_fields_env(env_tags).map_err(|message| {
         err(
             ErrorCode::UnsupportedKind,
@@ -44,7 +35,7 @@ pub fn resolve(
             ),
         )
     })?;
-    let model = role::declare(model_spec)?;
+    let model = binder::declare(model_spec)?;
     let features = join(env_tags, observation_space, action_space).map_err(|error| {
         let code = match error {
             JoinError::ActionRoleOnObservation { .. } => ErrorCode::ActionRoleOnObservation,
@@ -52,7 +43,7 @@ pub fn resolve(
         };
         err(code, error.to_string())
     })?;
-    role::bind(&model, &features, trust_entrypoints)
+    binder::bind(&model, &features, trust_entrypoints)
 }
 
 #[cfg(test)]

@@ -11,12 +11,9 @@ use crate::spec::canonical;
 use crate::spec::controller::ChunkStart;
 use crate::spec::plan::{Delivery, Plan};
 
-/// An entry's direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dir {
-    /// An input.
     In,
-    /// An action.
     Out,
 }
 
@@ -28,7 +25,6 @@ impl Dir {
         }
     }
 
-    /// `in` or `out`, as tables show it.
     pub fn short_name(self) -> &'static str {
         match self {
             Self::In => "in",
@@ -37,21 +33,15 @@ impl Dir {
     }
 }
 
-/// A row's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// Bound by the controller's own selector.
     Bound,
-    /// Bound through a run-time override (`at=`, `names=`).
     Override,
-    /// An absent optional input bound to a constant.
     Blank,
-    /// An absent optional action, discarded.
     Dropped,
 }
 
 impl Status {
-    /// Its name.
     pub fn name(self) -> &'static str {
         match self {
             Self::Bound => "bound",
@@ -62,99 +52,63 @@ impl Status {
     }
 }
 
-/// A bound input.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputRow {
-    /// The entry.
     pub entry: String,
-    /// Its kind.
     pub kind: String,
-    /// The part it reads (`None`: blank).
+    /// `None`: blank.
     pub part: Option<PartSpec>,
-    /// The stream: the part's, or its applied stream's.
     pub channel: Option<ChannelId>,
-    /// Reading the applied stream.
     pub applied: bool,
-    /// Its status.
     pub status: Status,
-    /// What is done to each sample.
     pub plan: Plan,
-    /// What `predict` receives.
     pub delivers: Delivery,
-    /// The window (1: none).
     pub history: u32,
-    /// The source rate S.
     pub source_hz: f64,
-    /// The freshness bound at the controller tick (`None`: events and blanks).
     pub max_age: Option<Duration>,
-    /// Whether it was declared rather than derived.
     pub max_age_explicit: bool,
-    /// A required input (not `optional`).
     pub required: bool,
-    /// `allow: hold`.
     pub hold: bool,
-    /// `allow: warmup`.
     pub warmup: bool,
 }
 
-/// A bound action.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionRow {
-    /// The entry.
     pub entry: String,
-    /// Its kind.
     pub kind: String,
-    /// The part it commands (`None`: dropped).
+    /// `None`: dropped.
     pub part: Option<PartSpec>,
-    /// Its status.
     pub status: Status,
-    /// What is done to each action.
     pub plan: Plan,
-    /// What `predict` returns.
     pub delivers: Delivery,
-    /// The action grid rate A.
+    /// The replan rate unless `grid_declared`.
     pub grid_hz: f64,
-    /// Whether A was declared (else the replan rate).
     pub grid_declared: bool,
-    /// `1 / A`.
     pub dt: Duration,
-    /// Actions per chunk.
     pub chunk: u32,
-    /// The chunk's life: `min(chunk × dt, ttl)`.
+    /// `min(chunk × dt, ttl)`.
     pub valid: Duration,
-    /// When a chunk starts.
     pub t0: ChunkStart,
 }
 
-/// A binding table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
-    /// The controller.
     pub controller: String,
-    /// The robot its actions target, or the view (`scene`).
+    /// `scene` when it bound against the view.
     pub robot: ParticipantId,
-    /// The place table of the view it bound against (empty: one robot).
+    /// Empty: one robot.
     pub places: Vec<Place>,
-    /// The scope.
     pub under: Option<String>,
-    /// Capture values, given or inferred.
     pub captures: Vec<(String, String)>,
-    /// The replan rate R.
     pub replan_hz: f64,
-    /// Inputs, in controller order.
     pub inputs: Vec<InputRow>,
-    /// Actions, in controller order.
     pub actions: Vec<ActionRow>,
-    /// One delivery contract per bound input stream.
     pub contracts: Vec<StreamContract>,
-    /// Accepted with a warning (a chunk past the edge's action-age cap).
     pub warnings: Vec<String>,
-    /// The fingerprint of [`Self::table_json`].
     pub fingerprint: Fingerprint,
 }
 
 impl Binding {
-    /// The commandable parts it leases, in action order.
     pub fn channels(&self) -> Vec<ChannelId> {
         self.actions
             .iter()
@@ -162,7 +116,6 @@ impl Binding {
             .collect()
     }
 
-    /// The action grid per commanded part.
     pub fn grids(&self) -> Vec<ActionGrid> {
         self.actions
             .iter()
@@ -176,23 +129,19 @@ impl Binding {
             .collect()
     }
 
-    /// The input bound to `entry`.
     pub fn input(&self, entry: &str) -> Option<&InputRow> {
         self.inputs.iter().find(|r| r.entry == entry)
     }
 
-    /// The action bound to `entry`.
     pub fn action(&self, entry: &str) -> Option<&ActionRow> {
         self.actions.iter().find(|r| r.entry == entry)
     }
 
-    /// The machine-readable table: what `DeclareBinding.table_json` carries
-    /// and the fingerprint is taken over (canonical JSON).
+    /// What `DeclareBinding` carries and the fingerprint is taken over.
     pub fn table_json(&self) -> Value {
         table_value(self)
     }
 
-    /// [`Self::table_json`] as RFC 8785 text.
     pub fn table_text(&self) -> String {
         canonical::to_string(&self.table_json())
     }

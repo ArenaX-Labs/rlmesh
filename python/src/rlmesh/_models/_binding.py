@@ -1,15 +1,13 @@
-"""Idiomatic Python values over the Rust facade's manual binding."""
-
 from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Generic, cast
 
+from .._exit import bindings
 from .._value_conversion import ValueBridge
 from ._eval import ActT, ObsT, RunHooks
 from ._read import Reader, resolve_read_adapter
-from ._serving import _bindings  # pyright: ignore[reportPrivateUsage]
 from ._view import FrameSources, ViewerDriver, discover_frame_sources, resolve_view
 
 if TYPE_CHECKING:
@@ -21,9 +19,7 @@ __all__ = ["Binding"]
 class Binding(Generic[ObsT, ActT]):
     """A model bound to one env, stepped by hand: :meth:`Model.bind` returns one.
 
-    ``reset`` starts an episode; ``step()`` uses the model's action and
-    ``step(action)`` uses yours. The shared Rust facade owns episode state,
-    hooks, results and resource release. Closing leaves the model reusable.
+    ``step()`` takes the model's action and ``step(action)`` yours. Closing it leaves the model usable.
     """
 
     _native: PyBinding
@@ -68,7 +64,7 @@ class Binding(Generic[ObsT, ActT]):
             with contextlib.suppress(BaseException):
                 native.close()
             raise
-        _bindings.add(self)
+        bindings.add(self)
         return self
 
     @contextlib.contextmanager
@@ -105,9 +101,11 @@ class Binding(Generic[ObsT, ActT]):
     def render(self) -> object:
         """The env's rendered frame, or ``None``."""
         self._require_open()
-        if self._dispatching and self._target.client is not None:
+        # An env in this process runs on this thread, which cannot wait for itself.
+        if self._target.client is not None:
             return self._target.client.render()
-        return self._native.render()
+        frame = self._native.render()
+        return None if frame is None else self._decode(frame)
 
     def read(self, observation: object, item: object) -> Any:
         """One role (or model-input leaf) read off ``observation``."""
@@ -133,8 +131,7 @@ class Binding(Generic[ObsT, ActT]):
     ) -> tuple[ObsT, Mapping[str, Any]]:
         """Start the next episode: its first observation and the reset's info.
 
-        ``options`` reach the env's ``reset(options=...)`` over the model's own
-        :meth:`~rlmesh.Model.reset_options`.
+        ``options`` win over the model's own :meth:`~rlmesh.Model.reset_options`.
         """
         self._require_open()
         with self._failing():
@@ -160,7 +157,7 @@ class Binding(Generic[ObsT, ActT]):
         )
 
     def close(self) -> None:
-        """End the episode, release the env, and fire ``on_run_end`` (idempotent)."""
+        """End the episode, release the env, and fire ``on_run_end``, once."""
         if self._closed:
             return
         try:
@@ -181,8 +178,10 @@ class Binding(Generic[ObsT, ActT]):
     def _failing(self) -> Iterator[None]:
         try:
             yield
-        except BaseException:
+        except BaseException as exc:
             self._failed = True
+            if isinstance(exc, Exception):
+                self._target.explain(exc)
             raise
 
     def _require_open(self) -> None:

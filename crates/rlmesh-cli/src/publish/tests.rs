@@ -1,5 +1,3 @@
-//! Tests of `rlmesh registry publish`.
-
 use super::testing::*;
 use super::*;
 use serde_json::json;
@@ -188,7 +186,7 @@ fn a_failed_check_after_the_push_moves_only_target_and_says_how_to_recover() {
     publish.channel = Some("latest".to_owned());
     publish.index_package = Some(version_json(&dir, r#"{"checkpoints":[]}"#));
 
-    registry.mangle.set(Some(|index| {
+    registry.lose_on_store.set(Some(|index| {
         index.as_object_mut().unwrap().remove("annotations");
     }));
     let (result, _) = run(&registry, &publish);
@@ -211,7 +209,7 @@ fn a_failed_check_after_the_push_moves_only_target_and_says_how_to_recover() {
         assert!(registry.manifest(tag).is_err(), "{tag} did not move");
     }
 
-    registry.mangle.set(None);
+    registry.lose_on_store.set(None);
     let error = format!("{:#}", run(&registry, &publish).0.unwrap_err());
     assert!(
         error.contains(&format!("{target} already points at {stored}")),
@@ -229,7 +227,7 @@ fn a_failed_check_after_the_push_moves_only_target_and_says_how_to_recover() {
     let pushed: Value = serde_json::from_str(&registry.raw(target).unwrap()).unwrap();
     assert!(pushed["annotations"][PACKAGE_LABEL].is_string(), "{pushed}");
 
-    registry.mangle.set(Some(|index| {
+    registry.lose_on_store.set(Some(|index| {
         index["manifests"].as_array_mut().unwrap().reverse();
     }));
     let mut over = args(target, &SOURCES[..2]);
@@ -562,7 +560,7 @@ fn a_manifest_publish_stopped_after_target_finishes_on_a_rerun_without_rebuildin
     );
     publish.tags = vec!["v3.0".to_owned()];
     publish.channel = Some("latest".to_owned());
-    registry.failing.borrow_mut().push(extra.to_owned());
+    registry.failing_tags.borrow_mut().push(extra.to_owned());
     let (result, _) = run_with(&registry, &builder, &publish);
     land_builds(&registry, target);
     let error = format!("{:#}", result.unwrap_err());
@@ -581,7 +579,7 @@ fn a_manifest_publish_stopped_after_target_finishes_on_a_rerun_without_rebuildin
     }
     assert_eq!(builder.builds.borrow().len(), 2);
 
-    registry.failing.borrow_mut().clear();
+    registry.failing_tags.borrow_mut().clear();
     let pushes = registry.pushes();
     let (result, out) = run_with(&registry, &builder, &publish);
     assert_eq!(result.unwrap(), 0, "{out}");

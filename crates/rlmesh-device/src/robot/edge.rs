@@ -12,13 +12,10 @@ use super::datagram::DownRoute;
 use super::publish::{Published, send};
 use super::{Action, Dropped, Received, Robot, SUB_COMMANDS, class_of, ns};
 
-/// One control tick of a part's command group: `rlmesh-protocol`'s [`EdgeTick`], with the part it
-/// concerns as an index into the map.
 #[derive(Debug, Clone)]
 pub struct Tick {
-    /// The edge's tick, its action's value ending at the command's last field.
+    /// Its action's value ends at the command's last field, without the wire's padding.
     pub tick: EdgeTick,
-    /// The part the tick concerns (the active or last-driven member).
     pub part: Option<usize>,
 }
 
@@ -53,7 +50,6 @@ fn apply_latch(edge: &mut Edge, latch: Latch) {
 }
 
 impl Robot {
-    /// Latches this robot's e-stop for its own stop (`ESTOP_LOCAL`): an e-stop pin.
     pub fn estop(&mut self, reason: &str, now_us: u64) {
         self.latch(Reason {
             code: ReasonCode::EstopLocal,
@@ -64,8 +60,8 @@ impl Robot {
         });
     }
 
-    /// Clears the e-stop latch: the only way to, since no wire path clears it. The host is told
-    /// too when only it is still stopped: a latch cleared while the robot was away.
+    /// The only way to clear the latch: nothing on the wire does. The host is told too when only it
+    /// is still stopped, by a latch cleared while the robot was away.
     pub fn clear_estop(&mut self) {
         let stopped = self.view.as_ref().is_some_and(|v| v.mode == Mode::Estop);
         if self.estop.take().is_some() {
@@ -75,30 +71,26 @@ impl Robot {
         }
     }
 
-    /// Why the e-stop is latched, while it is.
     pub fn estop_reason(&self) -> Option<&Reason> {
         self.estop.as_ref()
     }
 
-    /// Chunks the edges accepted, over every attach.
+    /// Over every attach.
     pub fn chunks_accepted(&self) -> u64 {
         self.accepted
     }
 
-    /// How part `part`'s chunks arrived this attach: `None` for a part that takes no
-    /// commands, or before the robot runs.
     pub fn chunk_timing(&self, part: usize) -> Option<ChunkTiming> {
         let channel = self.parts.get(part)?.channel;
         let edge = self.edges.get((*self.edge_of.get(part)?)?)?;
         edge.core.timing().find(|t| t.channel == channel).copied()
     }
 
-    /// Chunks the edges refused, this attach.
+    /// In this attach.
     pub fn chunks_refused(&self) -> u64 {
         self.edges.iter().map(|e| e.refused).sum()
     }
 
-    /// Why the most recent chunk refused this attach was.
     pub fn last_refusal(&self) -> Option<Rejection> {
         self.edges
             .iter()
@@ -107,12 +99,10 @@ impl Robot {
             .map(|(reason, _)| reason)
     }
 
-    /// Chunks refused this attach for `reason`.
     pub fn refusals(&self, reason: Rejection) -> u64 {
         self.edges.iter().map(|e| e.core.rejected(reason)).sum()
     }
 
-    /// Chunks refused for `reason` over every attach, this one included.
     pub fn refusals_total(&self, reason: Rejection) -> u64 {
         self.refused_before
             .get(reason.index())
@@ -121,7 +111,6 @@ impl Robot {
             + self.refusals(reason)
     }
 
-    /// Chunks the edges refused over every attach, this one included.
     pub fn chunks_refused_total(&self) -> u64 {
         self.refused_before.iter().sum::<u64>() + self.chunks_refused()
     }
@@ -140,12 +129,9 @@ impl Robot {
         }
     }
 
-    /// One control tick of part `part`'s command group at `now_us`: what to dispatch, hold,
-    /// or the safe behaviour to run. Out of a session no edge can say, so a group that has
-    /// applied a command answers its safe behaviour until the robot joins again, and its first
-    /// tick after that is the safe behaviour too ([`EdgeCore::owe_safe`]). A latched e-stop is
-    /// answered in every state. `None` is only for a part that takes no commands, or one
-    /// nothing has driven yet while the robot isn't running.
+    /// Out of a session, and on the first tick after it joins again, a part that was driven answers
+    /// its safe behaviour. A latched e-stop is answered in every state. `None` is only for a part
+    /// that takes no commands, or one nothing has driven yet while the robot isn't running.
     pub fn tick(&mut self, part: usize, now_us: u64) -> Option<Tick> {
         if let Some(at) = self.ticked.get_mut(part) {
             *at = Some(now_us);
@@ -226,7 +212,6 @@ impl Robot {
         Some(Tick { tick, part })
     }
 
-    /// The robot finished the handover of `part`'s group: it may dispatch again.
     pub fn handover_done(&mut self, part: usize) {
         if let Some(Some(index)) = self.edge_of.get(part)
             && let Some(edge) = self.edges.get_mut(*index)
@@ -313,8 +298,7 @@ impl Robot {
         self.latches += 1;
     }
 
-    /// Has every edge take in the latch as it stands, a stop set and cleared since its last
-    /// tick included.
+    /// A stop set and cleared since an edge's last tick counts too.
     pub(super) fn see_latch(&mut self) {
         let latch = self.latch_now();
         for edge in &mut self.edges {

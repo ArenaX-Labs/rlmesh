@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -12,26 +11,16 @@ from typing import Any
 
 import numpy as np
 import pytest
-from live_support import wait_until
+from live_support import ServedProcess, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX processes")
 
 _HERE = Path(__file__).parent
 
 
-class Served:
-    def __init__(self, proc: subprocess.Popen[str], address: str, log: Path) -> None:
-        self.proc = proc
-        self.address = address
-        self.log = log
-
-    def output(self) -> str:
-        return self.log.read_text()
-
-
 @pytest.fixture
 def serve(tmp_path: Path) -> Iterator[Any]:
-    started: list[Served] = []
+    started: list[ServedProcess] = []
     temp = tmp_path / "temp"
     temp.mkdir()
 
@@ -41,54 +30,22 @@ def serve(tmp_path: Path) -> Iterator[Any]:
         target: str = "Factory",
         extra: dict[str, str] | None = None,
         **make: object,
-    ) -> Served:
-        ready = tmp_path / f"ready-{len(started)}.json"
-        log = tmp_path / f"serve-{len(started)}.log"
-        from rlmesh.launch import launch_identity, launched_address
-
-        identity, _ = launch_identity()
-        env = (
-            {k: v for k, v in os.environ.items() if not k.startswith("RLMESH_")}
-            | {
-                "PYTHONPATH": os.pathsep.join([str(_HERE), *sys.path]),
-                "RLMESH_HOST_IDENTITY": identity,
-                "RLMESH_ADDRESS": "127.0.0.1:0",
-                "RLMESH_READY_FILE": str(ready),
-                "RLMESH_NUM_ENVS": str(lanes),
-                "RLMESH_MAKE_KWARGS": json.dumps(make),
-                "TMPDIR": str(temp),
-            }
-            | (extra or {})
-        )
-        if mode is not None:
-            env["RLMESH_LANE_MODE"] = mode
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "rlmesh.serve", "--env", f"lane_toy:{target}"],
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=log.open("w"),
-            text=True,
-        )
-        served = Served(proc, "", log)
-        started.append(served)
-        wait_until(
-            "the server to be ready or exit",
-            lambda: ready.exists() or proc.poll() is not None,
-            served.output,
-            timeout=60,
-            interval=0.05,
-        )
-        if not ready.exists():
-            return served
-        port = json.loads(ready.read_text())["port"]
-        served.address = launched_address(identity, f"127.0.0.1:{port}", "env")
-        return served
+    ) -> ServedProcess:
+        env = {
+            **{k: v for k, v in os.environ.items() if not k.startswith("RLMESH_")},
+            "PYTHONPATH": os.pathsep.join([str(_HERE), *sys.path]),
+            "RLMESH_NUM_ENVS": str(lanes),
+            "RLMESH_MAKE_KWARGS": json.dumps(make),
+            "TMPDIR": str(temp),
+            **({} if mode is None else {"RLMESH_LANE_MODE": mode}),
+            **(extra or {}),
+        }
+        started.append(ServedProcess(tmp_path, "--env", f"lane_toy:{target}", env=env))
+        return started[-1]
 
     yield start
     for served in started:
-        if served.proc.poll() is None:
-            served.proc.kill()
-        served.proc.wait()
+        served.kill()
 
 
 def _client(address: str) -> Any:
@@ -118,7 +75,7 @@ def _wait_gone(pids: list[int]) -> None:
     )
 
 
-def _observe(served: Served) -> dict[str, Any]:
+def _observe(served: ServedProcess) -> dict[str, Any]:
     client = _client(served.address)
     seen: dict[str, Any] = {
         "contract": client.env_contract.to_dict(),
@@ -158,9 +115,9 @@ def test_process_lanes_serve_what_thread_lanes_serve_in_parallel(serve: Any) -> 
         {"seed": 11, "options": {"trial_index": 4}},
         {"seed": 12, "options": {"trial_index": 4}},
     ]
-    assert set(on_threads["reset_pids"]) == {threads.proc.pid}
+    assert set(on_threads["reset_pids"]) == {threads.process.pid}
     assert len(set(on_processes["reset_pids"])) == 2
-    assert processes.proc.pid not in on_processes["reset_pids"]
+    assert processes.process.pid not in on_processes["reset_pids"]
 
     (a_start, a_end), (b_start, b_end) = on_processes["spans"]
     assert a_start < b_end and b_start < a_end, "process lanes stepped in turn"
@@ -173,10 +130,10 @@ def test_process_lanes_run_a_driver_to_completion(serve: Any) -> None:
     import rlmesh.numpy as rlmesh_numpy
 
     served = serve(2, "process", work=1000)
-    result = rlmesh_numpy.Model(lambda _obs: 0)._run_local_for_episodes(
+    result = rlmesh_numpy.Model(lambda _obs: 0).run(
         served.address, episodes=4, seeds=[11, 12, 13, 14]
     )
-    assert len(result["episodes"]) == 4
+    assert len(result.episodes) == 4
 
 
 def test_a_lane_whose_process_dies_stops_the_endpoint(serve: Any) -> None:
@@ -191,7 +148,7 @@ def test_a_lane_whose_process_dies_stops_the_endpoint(serve: Any) -> None:
         Exception, match="lane 1: its environment process was killed by signal 9"
     ):
         client.step(np.array([0, 0]))
-    assert served.proc.wait(30) == 1
+    assert served.process.wait(30) == 1
     assert time.monotonic() - started < 30
     assert "RLMesh stopped: lane 1" in served.output()
     _wait_gone(pids)
@@ -203,8 +160,8 @@ def test_no_lane_process_outlives_the_server(
 ) -> None:
     served = serve(2, "process", work=1000)
     pids = _lane_pids(_client(served.address))
-    served.proc.send_signal(ending)
-    served.proc.wait(30)
+    served.process.send_signal(ending)
+    served.process.wait(30)
     _wait_gone(pids)
     if ending == signal.SIGTERM or not sys.platform.startswith("linux"):
         assert not list((tmp_path / "temp").glob("rlmesh-lanes-*"))
@@ -212,7 +169,7 @@ def test_no_lane_process_outlives_the_server(
 
 def test_a_lane_that_fails_to_start_fails_the_server(serve: Any) -> None:
     served = serve(2, "process", fail=True)
-    assert served.proc.wait(60) == 1
+    assert served.process.wait(60) == 1
     output = served.output()
     assert "make was told to fail" in output
     assert "before the server was ready" in output
@@ -226,7 +183,7 @@ def test_a_lane_that_dies_before_the_server_listens_is_the_error(
     served = serve(
         2, "process", "DiesBeforeServing", extra={"LANE_TOY_ALIVE": str(alive)}
     )
-    assert served.proc.wait(60) == 1
+    assert served.process.wait(60) == 1
     output = served.output()
     assert output.splitlines()[-1].endswith(
         "its environment process was killed by signal 9, as the kernel does when "
@@ -240,7 +197,7 @@ def test_one_lane_serves_in_this_process(serve: Any) -> None:
 
     served = serve(1, "process")
     _, info = rlmesh_numpy.RemoteEnv(served.address).reset(seed=1)
-    assert info["pid"] == served.proc.pid
+    assert info["pid"] == served.process.pid
     assert "lanes" not in served.output()
 
 
@@ -251,7 +208,7 @@ def test_an_undeclared_env_runs_its_lanes_in_processes_and_2026_10_is_refused(
     assert len(set(_lane_pids(_client(undeclared.address)))) == 2
     assert "2 lanes in 2 processes" in undeclared.output()
     renamed = serve(2, None, "DeclaresProvisionalName")
-    assert renamed.proc.wait(60) != 0
+    assert renamed.process.wait(60) != 0
     assert "declare 2026.12" in renamed.output()
 
 
@@ -262,17 +219,17 @@ def test_prepare_finishes_once_before_any_lane_process_runs_its_own(
     served = serve(2, "process", extra={"LANE_TOY_PREPARE_LOG": str(log)}, work=1000)
     pids = _lane_pids(_client(served.address))
     calls = [line.split() for line in log.read_text().splitlines()]
-    assert [int(pid) for pid, _, _ in calls].count(served.proc.pid) == 1
+    assert [int(pid) for pid, _, _ in calls].count(served.process.pid) == 1
     assert sorted(
-        int(pid) for pid, _, _ in calls if int(pid) != served.proc.pid
+        int(pid) for pid, _, _ in calls if int(pid) != served.process.pid
     ) == sorted(pids)
     parent_end = next(
-        float(end) for pid, _, end in calls if int(pid) == served.proc.pid
+        float(end) for pid, _, end in calls if int(pid) == served.process.pid
     )
     assert all(
         float(start) >= parent_end
         for pid, start, _ in calls
-        if int(pid) != served.proc.pid
+        if int(pid) != served.process.pid
     )
 
 
@@ -286,7 +243,7 @@ def test_an_env_error_from_a_live_lane_returns_promptly(serve: Any) -> None:
     assert time.monotonic() - started < 10, "before the 15 s lane finalize wait"
 
 
-def _raised(served: Served, actions: list[int]) -> tuple[list[str], str]:
+def _raised(served: ServedProcess, actions: list[int]) -> tuple[list[str], str]:
     client = _client(served.address)
     client.reset(seed=[1, 2])
     with pytest.raises(Exception) as raised:
@@ -315,8 +272,8 @@ def test_a_supervisor_stopping_the_server_and_its_lanes_is_a_clean_stop(
     for pid in pids:
         os.kill(pid, signal.SIGTERM)
     _wait_gone(pids)
-    served.proc.send_signal(signal.SIGTERM)
-    assert served.proc.wait(30) == 0, served.output()
+    served.process.send_signal(signal.SIGTERM)
+    assert served.process.wait(30) == 0, served.output()
     assert "RLMesh stopped" not in served.output()
 
 

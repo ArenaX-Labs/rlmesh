@@ -51,13 +51,6 @@ fn display_and_debug_leave_the_key_out() {
     let shown = [
         ("ConnectAddress", format!("{connect} {connect:?}")),
         (
-            "RunLocalOptions",
-            format!(
-                "{:?}",
-                crate::model::RunLocalOptions::parse(&address).unwrap()
-            ),
-        ),
-        (
             "RemoteEnvOptions",
             format!("{:?}", RemoteEnvOptions::default().address(&address)),
         ),

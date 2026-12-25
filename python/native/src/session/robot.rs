@@ -18,17 +18,16 @@ use super::stats::{health_dict, held_list};
 use super::values::{part_dict, tensor_to_py};
 use super::{block_on, place, runtime, timeout};
 
-/// A robot: its map declared, a publisher per part and an edge per command
-/// group.
+/// A robot in a session: a publisher per part and an edge per command group.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Robot", frozen)]
 pub struct PyRobot {
     name: String,
-    /// The robot now: a rejoin swaps it ([`sdk::keep_joined`]).
+    /// A rejoin swaps it ([`sdk::keep_joined`]).
     robot: sdk::RobotSlot,
     /// The safe behaviours its closing left for the control loop to run.
     parting: sdk::Parting,
-    /// Joins it again when the host drops it.
+    /// Joins again when the host drops it.
     keeper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     session: EmbeddedHost,
 }
@@ -47,10 +46,8 @@ impl PyRobot {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyRobot {
-    /// Attaches as `name` (the robot's participant id), declares
-    /// `robot_json` (the authored map) and starts its publishers and
-    /// edges. When the host drops it (a network gap past its presence
-    /// grace) it joins again on its own.
+    /// Declare the map ``robot_json`` as ``name``, and start its publishers and edges. When the
+    /// host drops it, it joins again on its own.
     #[new]
     #[pyo3(signature = (address, name, robot_json, timeout_s=10.0))]
     fn new(
@@ -86,13 +83,13 @@ impl PyRobot {
         })
     }
 
-    /// The robot's participant id.
+    /// Its participant id.
     #[getter]
     fn name(&self) -> &str {
         &self.name
     }
 
-    /// The robot's participant address, `{ip}:{port}[/{session}]#{key}/{name}`.
+    /// Its participant address, key included.
     #[getter]
     fn address(&self) -> String {
         self.session.address().participant_invite(&self.name)
@@ -110,12 +107,9 @@ impl PyRobot {
         PyList::new(py, parts)
     }
 
-    /// Publishes one sample of `path` from its fields' values in declaration
-    /// order (a `str` for text; an array for any other field, cast to its
-    /// dtype when NumPy's `same_kind` rule allows), captured at `capture_ns`
-    /// (`time.monotonic_ns()`; now by default). The values are copied before
-    /// this returns. Returns the sample's seq, or `None` when coalesced (or
-    /// handed to an image encoder).
+    /// Publish one sample of ``path``: its fields' values in declaration order, copied before
+    /// this returns. Returns the sample's seq, or ``None`` when coalesced or handed to an image
+    /// encoder.
     #[pyo3(signature = (path, fields, capture_ns=None))]
     fn publish(
         &self,
@@ -138,10 +132,8 @@ impl PyRobot {
             .map_err(session_err)
     }
 
-    /// Publishes one frame of the camera `path` already encoded as JPEG
-    /// (a C-contiguous bytes-like), sent as it is: for a part declared
-    /// `encoding: jpeg`, at its declared size. Captured at `capture_ns`
-    /// (now by default); copied before this returns.
+    /// Publish a frame already encoded as JPEG, for a part declared ``encoding: jpeg``, at its
+    /// declared size. Copied before this returns.
     #[pyo3(signature = (path, jpeg, capture_ns=None))]
     fn publish_jpeg(
         &self,
@@ -161,10 +153,9 @@ impl PyRobot {
             .map_err(session_err)
     }
 
-    /// One control tick of the edge serving `path` and its command group:
-    /// what to dispatch now, or `None`. Call it once per tick per group. A
-    /// group a command drove answers with its safe behaviour first after the
-    /// robot joined again, and once after `close`.
+    /// What the command group of ``path`` does this control tick: call it once per tick per group.
+    /// A group a command drove answers with its safe behaviour first after the robot joined again,
+    /// and once after ``close``.
     fn due(&self, py: Python<'_>, path: &str) -> PyResult<Option<PyDue>> {
         let robot = match self.robot() {
             Ok(robot) => robot,
@@ -177,23 +168,70 @@ impl PyRobot {
         due.map(|due| PyDue::new(py, &robot, due)).transpose()
     }
 
-    /// The parts whose last command still stands: no safe behaviour has
-    /// followed it, on a closed robot too.
+    /// What a control loop has to make safe: the parts whose last command
+    /// still stands, on a closed robot too, and in an e-stop, after
+    /// `reports_safe(True)`, each whose safe function has not worked since.
     fn standing(&self) -> Vec<String> {
         self.robot()
             .map_or_else(|_| self.parting.standing(), |robot| robot.standing())
     }
 
-    /// The robot switched control modes after a handover of `path`'s
-    /// group: the group may dispatch again. Nothing on a closed robot.
+    /// Whether the command of the last `due` for the group of `path` may
+    /// still go to its motor: no stop has come since, and its lease stands.
+    fn counts(&self, path: &str) -> PyResult<bool> {
+        match &*sdk::current(&self.robot) {
+            Some(robot) => robot.counts(path).map_err(session_err),
+            None => Ok(false),
+        }
+    }
+
+    /// The command of the last `due` for the group of `path` did not go to
+    /// its motor. A hold then repeats the one before it.
+    fn take_back(&self, path: &str) -> PyResult<()> {
+        let robot = sdk::current(&self.robot);
+        let robot = robot.as_ref();
+        robot.map_or(Ok(()), |robot| robot.take_back(path).map_err(session_err))
+    }
+
+    /// A control loop begins or ends that says with `made_safe` whether each
+    /// part's safe function worked, which an e-stop then waits for.
+    fn reports_safe(&self, reports: bool) {
+        if let Some(robot) = &*sdk::current(&self.robot) {
+            robot.reports_safe(reports);
+        }
+    }
+
+    /// What a control loop has to make safe as it begins and as it ends:
+    /// `standing`, also for an e-stop that no `due` has seen yet, and what
+    /// this robot left unsafe before it was back.
+    fn owed(&self, py: Python<'_>) -> Vec<String> {
+        match self.robot() {
+            Ok(robot) => py.detach(|| robot.owed()),
+            Err(_) => self.parting.standing(),
+        }
+    }
+
+    /// The safe function of `path` returned: it `worked`, or the part may
+    /// still move. Nothing on a closed robot.
+    fn made_safe(&self, py: Python<'_>, path: &str, worked: bool) -> PyResult<()> {
+        py.detach(|| {
+            let robot = sdk::current(&self.robot);
+            let robot = robot.as_ref();
+            robot.map_or(Ok(()), |robot| robot.made_safe(path, worked))
+        })
+        .map_err(session_err)
+    }
+
+    /// The robot has switched control modes after a handover: the group may dispatch again.
+    /// Nothing once closed.
     fn handover_done(&self, path: &str) -> PyResult<()> {
         self.robot().map_or(Ok(()), |robot| {
             robot.handover_done(path).map_err(session_err)
         })
     }
 
-    /// DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already
-    /// armed. It clears no robot's hold.
+    /// DISARMED or SAFE to ARMED, in a fresh epoch; nothing when already armed. It clears no
+    /// robot's hold.
     fn arm(&self, py: Python<'_>) -> PyResult<()> {
         let robot = self.robot()?;
         block_on(py, async move {
@@ -206,8 +244,7 @@ impl PyRobot {
         })
     }
 
-    /// Lets `robot`, stopped on its own, take leases again, in a session
-    /// already armed.
+    /// Let ``robot``, stopped on its own, take leases again in an armed session.
     fn rearm(&self, py: Python<'_>, robot: &str) -> PyResult<()> {
         let id = ParticipantId::new(robot).map_err(|err| session_err(SessionError::from(err)))?;
         let handle = self.robot()?;
@@ -234,8 +271,7 @@ impl PyRobot {
         })
     }
 
-    /// Asks the host to keep its recent recording as an incident named
-    /// `label`.
+    /// Ask the host to keep its recent recording as an incident named ``label``.
     fn keep(&self, py: Python<'_>, label: String) -> PyResult<()> {
         let robot = self.robot()?;
         block_on(py, async move {
@@ -243,19 +279,17 @@ impl PyRobot {
         })
     }
 
-    /// Emergency stop, latched locally with no network (any thread): the
-    /// next `due` purges every queue and returns `estop`, and the host is
-    /// told in the background. Latched until `clear_estop`, then disarm and
-    /// arm.
+    /// Emergency stop, latched here with no network, from any thread: the next ``due`` purges
+    /// every queue and returns ``estop``, and the host is told in the background. It lasts until
+    /// ``clear_estop``, then disarm and arm.
     fn estop(&self, reason: String) -> PyResult<()> {
         self.robot()?.estop(reason);
         Ok(())
     }
 
-    /// Clears the local e-stop latch and tells the host `Clear` (after any
-    /// unsent e-stop): the session stays ESTOP, unlatched, until disarm and
-    /// arm. Waits up to `timeout_s` for the host's answer: true when it
-    /// cleared, false when it has not answered; a refusal raises.
+    /// Clear the latch here and tell the host, after any e-stop not sent yet: the session stays
+    /// ESTOP until disarm and arm. ``False`` when the host has not answered within ``timeout_s``;
+    /// a refusal raises.
     #[pyo3(signature = (timeout_s=2.0))]
     fn clear_estop(&self, py: Python<'_>, timeout_s: f64) -> PyResult<bool> {
         let wait = timeout(timeout_s)?;
@@ -269,8 +303,7 @@ impl PyRobot {
         })
     }
 
-    /// Tells the host the robot fell back on its own account (a device
-    /// watchdog fired): the session goes SAFE. Never blocks.
+    /// Tell the host a device watchdog fired: the session goes SAFE. Never blocks.
     fn report_safe(&self, reason: String) -> PyResult<()> {
         let robot = self.robot()?;
         let participant = robot.participant();
@@ -282,8 +315,7 @@ impl PyRobot {
         Ok(())
     }
 
-    /// The session mode this robot sees (`disarmed`, `armed`, `active`,
-    /// `safe`, `estop`).
+    /// The session mode: ``disarmed``, ``armed``, ``active``, ``safe`` or ``estop``.
     #[getter]
     fn mode(&self) -> PyResult<String> {
         Ok(self
@@ -293,8 +325,7 @@ impl PyRobot {
             .map_or_else(|| "disarmed".into(), |v| v.mode.to_string().to_lowercase()))
     }
 
-    /// Why the session mode is what it is (`robot_lost`, `estop_local`, ...;
-    /// `unspecified` before any change).
+    /// Why it is in that mode; ``unspecified`` before any change.
     #[getter]
     fn mode_reason(&self) -> PyResult<String> {
         Ok(sdk::reason_name(
@@ -305,29 +336,27 @@ impl PyRobot {
         ))
     }
 
-    /// Every robot held until re-armed by name, as dicts with `robot`,
-    /// `reason`, `detail`, `at_ns` (session time) and `message`.
+    /// Every robot held until re-armed by name; ``at_ns`` is session time.
     #[getter]
     #[gen_stub(override_return_type(type_repr = "builtins.list[builtins.dict[builtins.str, typing.Any]]", imports = ("builtins", "typing")))]
     fn held<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         held_list(py, self.robot()?.participant().authority().as_ref())
     }
 
-    /// Now on this robot's clock (`time.monotonic_ns()`).
+    /// Now on this robot's clock (``time.monotonic_ns()``).
     fn now_ns(&self) -> PyResult<i64> {
         Ok(self.robot()?.participant().clock().now_ns())
     }
 
-    /// The session's live link health as the host last published it (once
-    /// a second); with `wait`, the next publication. The first call
-    /// subscribes and waits for one. See `Robot.health` for the fields.
-    #[pyo3(signature = (wait=false, timeout_s=Some(10.0)))]
+    /// The session's link health as the host last published it (once a second); with ``wait``,
+    /// the next publication. The first call waits for one.
+    #[pyo3(signature = (wait=false, timeout_s=10.0))]
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, typing.Any]", imports = ("builtins", "typing")))]
     fn health<'py>(
         &self,
         py: Python<'py>,
         wait: bool,
-        timeout_s: Option<f64>,
+        timeout_s: f64,
     ) -> PyResult<Bound<'py, PyDict>> {
         let robot = self.robot()?;
         health_dict(py, robot.participant(), wait, timeout_s)
@@ -386,7 +415,7 @@ impl PyRobot {
         Ok(d)
     }
 
-    /// Detaches: the edges and publishers go, the host drops the parts.
+    /// Detach: the host drops the parts.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         let keeper = self.keeper.lock().ok().and_then(|mut k| k.take());
         let taken = self.parting.close(&self.robot);
@@ -408,36 +437,35 @@ impl PyRobot {
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Due", frozen)]
 pub struct PyDue {
-    /// The part the tick concerns.
+    /// The part it concerns.
     #[pyo3(get)]
     path: String,
     /// `driving`, `hold`, `safe`, `estop` or `idle`.
     #[pyo3(get)]
     mode: &'static str,
     fields: Option<Py<PyDict>>,
-    /// The declared safe behaviour to run now, or `None`.
+    /// The safe behaviour to run now, if any.
     #[pyo3(get)]
     safe: Option<String>,
-    /// `(group, from_path, to_path)` on the tick a handover starts.
+    /// ``(group, from_path, to_path)`` on the tick a handover starts.
     #[pyo3(get)]
     handover: Option<(String, String, String)>,
-    /// The lease token of the chunk the command came from.
+    /// The lease token of the command's chunk.
     #[pyo3(get)]
     lease_token: Option<u64>,
-    /// That chunk's seq under its token.
+    /// That chunk's seq.
     #[pyo3(get)]
     chunk_seq: Option<u64>,
     /// The command's index in that chunk.
     #[pyo3(get)]
     index: Option<u32>,
-    /// When the edge received the chunk (this robot's clock).
+    /// When the edge received the chunk, on this robot's clock.
     #[pyo3(get)]
     received_ns: Option<i64>,
-    /// When this command's slot starts (this robot's clock).
+    /// When this command's slot starts, on this robot's clock.
     #[pyo3(get)]
     slot_ns: Option<i64>,
-    /// The inputs the chunk was computed from: `(path, seq_first,
-    /// seq_last)`, with this robot's paths.
+    /// The inputs the chunk came from: ``(path, seq_first, seq_last)``.
     #[pyo3(get)]
     based_on: Vec<(String, u64, u64)>,
 }
@@ -446,7 +474,7 @@ pub struct PyDue {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyDue {
-    /// The command fields by name (validated and clamped), or `None`.
+    /// The command by field, validated and clamped.
     #[getter]
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, Tensor] | None", imports = ("builtins")))]
     fn fields(&self, py: Python<'_>) -> Option<Py<PyDict>> {

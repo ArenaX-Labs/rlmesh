@@ -1,29 +1,4 @@
-//! The session side of the gateway: real `rlmesh-session` participants on
-//! the real v2 keyspace.
-//!
-//! - The [`Gateway`] attaches one observer participant of its own, with the session address's
-//!   key, for the declarations and to watch the host, and relays the host's authority updates
-//!   (`host/state`) once their signature verifies; the browser gets the plain snapshot and holds
-//!   no keys.
-//! - Every browser socket is a participant attached with its token's credential ([`Bearer`]): a
-//!   paired browser's own device key, so the host applies that device's cap, parts and verbs, or
-//!   the gateway's for this machine's page token. The gateway seals and opens for it.
-//! - Every browser control connection is a [`BrowserLink`]: a controller at the class the
-//!   browser asked for (capped by `--max-priority`, and by the host at its device's cap), or an
-//!   observer. The host is the only authority; its replies come back as `CtlReply`s.
-//! - **Heartbeats are the browser's own**, sealed and forwarded by the participant, so the host
-//!   renews leases only while the browser itself is alive, maps the browser's clock, and lapses
-//!   the lease when the browser stops.
-//! - **Chunks are the browser's own**, sealed under the participant's `k_cmd` and forwarded to
-//!   the part's command key; the edge fences them. The gateway refuses a chunk that names another
-//!   source or a part that is not commandable, and reports (but still forwards) one the current
-//!   snapshot would fence.
-//! - Every data connection reads through an observer of its own ([`Gateway::reader`]), so it
-//!   gets only the stream keys its device may read; samples are opened and forwarded plain.
-//!
-//! Dropping a link drops its participant: its heartbeats stop, so the host ends its leases (the
-//! edge holds, then goes safe), and a reconnect attaches a new participant that resumes nothing.
-//! A participant the host detaches closes its socket ([`detached`]).
+//! A browser's heartbeats are its own, so its leases end with it.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -50,31 +25,22 @@ use zenoh::Wait;
 use crate::gateway::frame;
 use crate::gateway::security::Bearer;
 
-/// What goes out on a browser socket.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
-    /// A binary frame (a tag and a v2 message).
     Binary(Bytes),
-    /// A gateway JSON message.
     Text(String),
-    /// Close the socket with this code and reason (the session ended).
     Close(u16, String),
 }
 
-/// How long the host may be gone before the gateway calls its session
-/// ended (a blip, such as a host restart in place, is not an end).
+/// A shorter absence, such as a host restarted in place, is no end.
 pub const HOST_GONE_GRACE: Duration = Duration::from_secs(2);
 
-/// Forwarding counters, by socket.
 #[derive(Debug, Default)]
 pub struct Counters {
-    /// Frames queued for a browser.
     pub forwarded: AtomicU64,
-    /// Frames dropped because a browser's queue was full.
     pub dropped: AtomicU64,
 }
 
-/// The gateway's session end: see the module docs.
 pub struct Gateway {
     transport: Transport,
     keys: SessionKeys,
@@ -84,12 +50,10 @@ pub struct Gateway {
     observer: Participant,
     state: broadcast::Sender<Bytes>,
     max_priority: PriorityClass,
-    /// `state` and `bulk` socket counters.
+    /// `state`, then `bulk`.
     pub data: [Counters; 2],
-    /// Control socket counters.
     pub control: Counters,
     _state: zenoh::pubsub::Subscriber<()>,
-    /// Set once the session host has been gone for [`HOST_GONE_GRACE`].
     ended: watch::Receiver<bool>,
 }
 
@@ -112,8 +76,6 @@ async fn watch_host(mut present: watch::Receiver<bool>, end: watch::Sender<bool>
     let _ = end.send(true);
 }
 
-/// The class a data socket carries: `state` (control, realtime and data
-/// priorities) or `bulk`.
 pub fn socket_of(priority: ChannelPriority) -> &'static str {
     match priority {
         ChannelPriority::Bulk => "bulk",
@@ -122,8 +84,6 @@ pub fn socket_of(priority: ChannelPriority) -> &'static str {
 }
 
 impl Gateway {
-    /// Attaches the gateway's observer to the session on `transport`, with
-    /// `credential` (the session address's key).
     pub async fn open(
         transport: Transport,
         tenant: TenantId,
@@ -182,18 +142,14 @@ impl Gateway {
         }))
     }
 
-    /// Becomes true once the session ended: its host has been gone for
-    /// [`HOST_GONE_GRACE`]. This gateway serves one session, so it is done.
     pub fn ended(&self) -> watch::Receiver<bool> {
         self.ended.clone()
     }
 
-    /// The session.
     pub fn session(&self) -> SessionId {
         self.session
     }
 
-    /// The highest class a browser may attach at.
     pub fn max_priority(&self) -> PriorityClass {
         self.max_priority
     }
@@ -205,7 +161,7 @@ impl Gateway {
         }
     }
 
-    /// Attaches the observer a data connection of `bearer`'s reads through.
+    /// An observer of its own, so it gets only the stream keys its device may read.
     pub async fn reader(&self, bearer: &Bearer) -> Result<Participant, SessionError> {
         let mut config = ParticipantConfig::new(
             self.tenant.clone(),
@@ -219,11 +175,7 @@ impl Gateway {
         Participant::attach(self.transport.clone(), config).await
     }
 
-    /// Subscribes `sink` to the stream at `path` (`{robot}/{part}` or
-    /// `{robot}/{part}/_applied`) for a `socket` (`state` or `bulk`) connection
-    /// reading through `reader`, as [`frame::SAMPLE`] frames for subscription
-    /// `id`. A full sink drops the frame, and a stream `reader` holds no key for
-    /// sends none.
+    /// A full sink drops the frame.
     pub async fn subscribe(
         self: &Arc<Self>,
         reader: &Participant,
@@ -288,14 +240,6 @@ impl Gateway {
         Ok((subscriber, spec.channel))
     }
 
-    /// Attaches a browser control connection of `bearer`'s as a participant
-    /// of its own: a controller at `priority`, or an observer (`None`);
-    /// `out` carries its echoes.
-    ///
-    /// # Errors
-    /// The host's refusal: `UNAUTHENTICATED` for a key it doesn't know (a
-    /// revoked token), `NOT_AUTHORIZED` above the device's cap (or this
-    /// gateway's `--max-priority`).
     pub async fn attach(
         self: &Arc<Self>,
         bearer: &Bearer,
@@ -322,17 +266,17 @@ impl Gateway {
             ParticipantConfig::new(self.tenant.clone(), self.session, id.clone(), roles, class);
         config.name = format!("browser via {}", self.observer.id());
         config.credential = Some(self.credential_of(bearer));
-        // The participant's own heartbeats would renew leases on the gateway's account; it relays the
-        // browser's instead.
+        // Its own would renew leases for a dead browser: it relays the browser's instead.
         config.heartbeat_period = Duration::from_secs(3600);
         config.clock = MonotonicClock::new().shared();
         let participant = Participant::attach(self.transport.clone(), config).await?;
         let (echoes, mut opened) = mpsc::unbounded_channel();
         participant.relay_heartbeats(echoes);
+        let echo_out = out.clone();
         let relay = tokio::spawn(async move {
             while let Some(echo) = opened.recv().await {
                 let frame = frame::tagged(frame::ECHO, &codec::encode_echo(&echo));
-                let _ = out.try_send(Outbound::Binary(Bytes::from(frame)));
+                let _ = echo_out.try_send(Outbound::Binary(Bytes::from(frame)));
             }
         });
         let link = BrowserLink {
@@ -340,6 +284,7 @@ impl Gateway {
             participant: Arc::new(participant),
             id,
             controller: priority.is_some(),
+            out,
             chunks: Mutex::new(BTreeMap::new()),
             bound: Arc::new(Mutex::new(Vec::new())),
             tasks: vec![relay],
@@ -348,8 +293,6 @@ impl Gateway {
     }
 }
 
-/// Resolves once the host detached `participant`: its view no longer lists
-/// it (its device revoked, or its entry changed).
 pub async fn detached(participant: &Participant) {
     let id = participant.id().clone();
     let mut view = participant.watch();
@@ -362,12 +305,12 @@ pub async fn detached(participant: &Participant) {
     }
 }
 
-/// One browser control connection's participant: see the module docs.
 pub struct BrowserLink {
     gw: Arc<Gateway>,
     participant: Arc<Participant>,
     id: ParticipantId,
     controller: bool,
+    out: mpsc::Sender<Outbound>,
     chunks: Mutex<BTreeMap<ChannelId, zenoh::pubsub::Publisher<'static>>>,
     bound: Arc<Mutex<Vec<ChannelId>>>,
     tasks: Vec<JoinHandle<()>>,
@@ -422,22 +365,22 @@ async fn rebind(
 fn refusal(err: &SessionError) -> CtlError {
     match err.refusal() {
         Some(refusal) => refusal.clone(),
+        None if matches!(err, SessionError::NotStopped { .. }) => {
+            CtlError::new(CtlStatus::InvalidRequest, err.to_string())
+        }
         None => CtlError::new(CtlStatus::InvalidRequest, format!("gateway: {err}")),
     }
 }
 
 impl BrowserLink {
-    /// This browser's participant id.
     pub fn id(&self) -> &ParticipantId {
         &self.id
     }
 
-    /// Resolves once the host detached this browser ([`detached`]).
     pub async fn detached(&self) {
         detached(&self.participant).await;
     }
 
-    /// The hello the gateway answers with (JSON).
     pub fn hello(&self, priority: &str) -> String {
         json!({
             "type": "hello",
@@ -451,9 +394,6 @@ impl BrowserLink {
         .to_string()
     }
 
-    /// The current snapshot as a [`frame::STATE`] frame (encoded from the
-    /// participant's view: the first one a browser sees; later ones are the
-    /// host's own bytes).
     pub fn state_frame(&self) -> Option<Bytes> {
         let view = self.participant.authority()?;
         Some(Bytes::from(frame::tagged(
@@ -462,9 +402,6 @@ impl BrowserLink {
         )))
     }
 
-    /// Binds the browser's participant now and again whenever the
-    /// commandable parts change, and relays the host's authority updates to
-    /// `out`.
     pub async fn start(&mut self, out: mpsc::Sender<Outbound>) -> Result<(), SessionError> {
         if self.controller {
             rebind(&self.participant, &self.bound).await?;
@@ -504,8 +441,6 @@ impl BrowserLink {
         Ok(())
     }
 
-    /// Handles one binary frame from the browser; returns what to send back
-    /// (a reply, or a JSON report).
     pub async fn on_frame(&self, frame_bytes: Bytes) -> Option<Outbound> {
         let (&tag, _) = frame_bytes.split_first()?;
         match tag {
@@ -513,7 +448,7 @@ impl BrowserLink {
             frame::CHUNK => self.on_chunk(frame_bytes.slice(1..)).await,
             frame::REQUEST => {
                 let id = frame::read_id(&frame_bytes)?;
-                Some(self.on_request(id, &frame_bytes[5..]).await)
+                self.on_request(id, &frame_bytes[5..]).await
             }
             other => Some(report("error", format!("unexpected frame 0x{other:02x}"))),
         }
@@ -556,6 +491,7 @@ impl BrowserLink {
                 format!("{} is not a commandable part", chunk.channel),
             ));
         };
+        // Only the edge fences: a chunk this snapshot would refuse is reported and still forwarded.
         let verdict = view
             .check_fence(chunk.channel, chunk.lease_token, chunk.epoch)
             .err();
@@ -613,10 +549,10 @@ impl BrowserLink {
         Ok(())
     }
 
-    async fn on_request(&self, id: u32, body: &[u8]) -> Outbound {
+    async fn on_request(&self, id: u32, body: &[u8]) -> Option<Outbound> {
         let request = match codec::decode_request(body) {
             Ok(request) => request,
-            Err(err) => return report("error", format!("request: {err}")),
+            Err(err) => return Some(report("error", format!("request: {err}"))),
         };
         let p = &self.participant;
         let result: Result<Vec<crate::wire::Lease>, CtlError> = if request.from != self.id {
@@ -659,37 +595,49 @@ impl BrowserLink {
                     .await
                     .map(|_| Vec::new())
                     .map_err(|e| refusal(&e)),
-                Command::Estop { reason, .. } => p
-                    .estop(reason)
-                    .await
-                    .map(|_| Vec::new())
-                    .map_err(|e| refusal(&e)),
+                Command::Estop { reason, .. } => match p.start_estop(reason).await {
+                    Ok(stopping) => {
+                        // The browser's next frames do not wait for the robots.
+                        let (p, out) = (p.clone(), self.out.clone());
+                        tokio::spawn(async move {
+                            let stopped = stopping.applied().await.map(|()| Vec::new());
+                            let stopped = stopped.map_err(|e| refusal(&e));
+                            let _ = out.send(answer(&p, id, stopped)).await;
+                        });
+                        return None;
+                    }
+                    Err(err) => Err(refusal(&err)),
+                },
                 other => Err(CtlError::new(
                     CtlStatus::Forbidden,
                     format!("the gateway does not forward {}", verb_name(&other)),
                 )),
             }
         };
-        let Some(state) = p.authority() else {
-            return report("error", "no authority snapshot");
-        };
-        let (result, leases) = match result {
-            Ok(leases) => (Ok(()), leases),
-            Err(err) => (Err(err), Vec::new()),
-        };
-        let reply = CtlReply {
-            request_id: 0,
-            result,
-            state,
-            leases,
-            keys: Vec::new(),
-        };
-        Outbound::Binary(Bytes::from(frame::with_id(
-            frame::REPLY,
-            id,
-            &codec::encode_reply(&reply),
-        )))
+        Some(answer(p, id, result))
     }
+}
+
+fn answer(p: &Participant, id: u32, result: Result<Vec<crate::wire::Lease>, CtlError>) -> Outbound {
+    let Some(state) = p.authority() else {
+        return report("error", "no authority snapshot");
+    };
+    let (result, leases) = match result {
+        Ok(leases) => (Ok(()), leases),
+        Err(err) => (Err(err), Vec::new()),
+    };
+    let reply = CtlReply {
+        request_id: 0,
+        result,
+        state,
+        leases,
+        keys: Vec::new(),
+    };
+    Outbound::Binary(Bytes::from(frame::with_id(
+        frame::REPLY,
+        id,
+        &codec::encode_reply(&reply),
+    )))
 }
 
 impl Drop for BrowserLink {
@@ -704,7 +652,7 @@ impl Drop for BrowserLink {
 fn verb_name(command: &Command) -> &'static str {
     match command {
         Command::Attach { .. } => "attach",
-        Command::Detach => "detach",
+        Command::Detach { .. } => "detach",
         Command::DeclareParts { .. } => "declare_parts",
         Command::DeclareBinding { .. } => "declare_binding",
         Command::DemandAck { .. } => "demand_ack",
@@ -715,7 +663,6 @@ fn verb_name(command: &Command) -> &'static str {
     }
 }
 
-/// A gateway JSON report.
 pub fn report(kind: &str, message: impl Into<String>) -> Outbound {
     Outbound::Text(json!({"type": kind, "message": message.into()}).to_string())
 }

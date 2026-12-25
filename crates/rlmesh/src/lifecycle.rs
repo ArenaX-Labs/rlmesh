@@ -1,4 +1,3 @@
-//! Shutdown and bounded-close helpers shared by session servers.
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

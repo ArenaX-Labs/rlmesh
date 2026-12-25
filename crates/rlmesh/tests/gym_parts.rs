@@ -1,9 +1,9 @@
-//! What a Gym env describes as parts on the pair, and how a step's leaves lay out as part slabs,
-//! frozen for a set of env contracts shaped like the catalog's envs and the examples.
+//! What a Gym env describes as parts on the pair, frozen for env contracts shaped like the
+//! catalog's envs and the examples.
 //!
-//! A driver rebuilds an env's part map from its contract and refuses any difference, so these
-//! bytes are part of the pair in effect, though no proto field carries them. A change to this
-//! fixture is a wire change: it needs a feature the two sides negotiate, never a rewrite.
+//! A driver rebuilds an env's part map from its contract and refuses any difference, so these bytes
+//! are part of the pair in effect, though no proto field carries them. A change to this fixture is
+//! a wire change: it needs a feature the two sides negotiate, never a rewrite.
 
 mod common;
 
@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use bytes::Bytes;
+use common::{bounded, dict, native, text};
 use rlmesh::binding::Edition;
 use rlmesh::binding::runtime::DriverDefaults;
 use rlmesh::lockstep::map::{self, GymEnvInfo, GymMap, Leaf};
@@ -20,42 +21,19 @@ use rlmesh_session::wire::{
     Answer, ChannelBody, ChannelReply, FieldSpec, Layout, PartSpec, ParticipantId,
 };
 use rlmesh_spaces::{
-    AutoresetMode, BoxBounds, BoxSpec, DType, DictSpec, DiscreteSpec, ElementwiseBounds,
-    EnvContract, MetaMap, MetaValue, MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec,
-    Tensor, TextSpec, TupleSpec, TypedElementwiseBounds, TypedUniformBounds, UniformBounds,
+    AutoresetMode, BoxBounds, BoxSpec, DType, DiscreteSpec, EnvContract, MetaMap, MetaValue,
+    MultiBinarySpec, MultiDiscreteSpec, SpaceKind, SpaceSpec, Tensor, TextSpec, TupleSpec,
 };
 use serde_json::json;
 
 const FIXTURE: &str = "../rlmesh-protocol/tests/vectors/gym_parts.txt";
 
-fn boxed(dtype: DType, shape: &[i64], low: f64, high: f64) -> SpaceSpec {
-    SpaceSpec {
-        shape: shape.to_vec(),
-        dtype,
-        spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds { low, high })),
-        })),
-    }
-}
-
 fn image() -> SpaceSpec {
-    boxed(DType::Uint8, &[4, 6, 3], 0.0, 255.0)
+    bounded(DType::Uint8, &[4, 6, 3], 0.0, 255.0)
 }
 
 fn floats(dtype: DType, n: i64) -> SpaceSpec {
-    boxed(dtype, &[n], -1.0, 1.0)
-}
-
-fn text() -> SpaceSpec {
-    SpaceSpec {
-        shape: Vec::new(),
-        dtype: DType::Uint8,
-        spec: Some(SpaceKind::Text(TextSpec {
-            min_length: 0,
-            max_length: 64,
-            charset: String::new(),
-        })),
-    }
+    bounded(dtype, &[n], -1.0, 1.0)
 }
 
 fn discrete(n: i64) -> SpaceSpec {
@@ -63,35 +41,6 @@ fn discrete(n: i64) -> SpaceSpec {
         shape: Vec::new(),
         dtype: DType::Int64,
         spec: Some(SpaceKind::Discrete(DiscreteSpec { n, start: 0 })),
-    }
-}
-
-fn dict(items: Vec<(&str, SpaceSpec)>) -> SpaceSpec {
-    SpaceSpec {
-        shape: Vec::new(),
-        dtype: DType::Unspecified,
-        spec: Some(SpaceKind::Dict(DictSpec {
-            keys: items.iter().map(|(k, _)| (*k).to_string()).collect(),
-            spaces: items.into_iter().map(|(_, s)| s).collect(),
-        })),
-    }
-}
-
-fn native(value: &serde_json::Value) -> MetaValue {
-    match value {
-        serde_json::Value::Null => MetaValue::Null,
-        serde_json::Value::Bool(b) => MetaValue::Bool(*b),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => MetaValue::Int(i),
-            None => MetaValue::Float(n.as_f64().unwrap_or(0.0)),
-        },
-        serde_json::Value::String(s) => MetaValue::String(s.clone()),
-        serde_json::Value::Array(items) => MetaValue::List(items.iter().map(native).collect()),
-        serde_json::Value::Object(map) => MetaValue::Map(
-            map.iter()
-                .map(|(k, v)| (k.clone(), native(v)))
-                .collect::<MetaMap>(),
-        ),
     }
 }
 
@@ -105,7 +54,7 @@ fn contract(
     let metadata = tags.map(|tags| {
         let mut metadata = MetaMap::new();
         metadata.insert(
-            rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+            rlmesh::adapters::ENV_METADATA_KEY.to_string(),
             native(&tags),
         );
         metadata
@@ -166,7 +115,7 @@ fn bounds(dtype: DType, shape: &[i64], bounds: BoxBounds) -> SpaceSpec {
         spec: Some(SpaceKind::Box(BoxSpec {
             bounds: Some(bounds),
         })),
-        ..boxed(dtype, shape, 0.0, 0.0)
+        ..bounded(dtype, shape, 0.0, 0.0)
     }
 }
 
@@ -182,19 +131,17 @@ fn untagged(id: &str, observation: SpaceSpec, action: SpaceSpec) -> EnvContract 
     contract(id, observation, action, None, 1)
 }
 
-/// The manipulation env, its tags changed.
 fn retagged(edit: impl FnOnce(&mut serde_json::Value)) -> EnvContract {
     let mut env = manipulation(1);
     let mut tags = manipulation_tags();
     edit(&mut tags);
     env.metadata = Some(MetaMap::from_iter([(
-        rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+        rlmesh::adapters::ENV_METADATA_KEY.to_string(),
         native(&tags),
     )]));
     env
 }
 
-/// What the table does off the usual path.
 fn corner_cases() -> Vec<(&'static str, EnvContract)> {
     let one = || floats(DType::Float32, 1);
     let every_number = [
@@ -214,10 +161,10 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                 "Numbers-v0",
                 dict(
                     every_number
-                        .map(|(k, d)| (k, boxed(d, &[3], 0.0, 1.0)))
+                        .map(|(k, d)| (k, bounded(d, &[3], 0.0, 1.0)))
                         .into(),
                 ),
-                boxed(DType::Uint8, &[2], 0.0, 9.0),
+                bounded(DType::Uint8, &[2], 0.0, 9.0),
             ),
         ),
         (
@@ -227,17 +174,19 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                 dict(vec![
                     (
                         "unbounded",
-                        bounds(DType::Float32, &[2], BoxBounds::Unbounded(true)),
+                        bounds(DType::Float32, &[2], BoxBounds::Unbounded),
                     ),
                     (
                         "each",
                         bounds(
                             DType::Float64,
                             &[2],
-                            BoxBounds::Elementwise(ElementwiseBounds {
-                                low: vec![-1.0, f64::NEG_INFINITY],
-                                high: vec![0.5, 2.0],
-                            }),
+                            BoxBounds::elementwise(
+                                &[-1.0, f64::NEG_INFINITY],
+                                &[0.5, 2.0],
+                                DType::Float64,
+                            )
+                            .expect("bounds"),
                         ),
                     ),
                     (
@@ -245,10 +194,10 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                         bounds(
                             DType::Int64,
                             &[2],
-                            BoxBounds::TypedUniform(TypedUniformBounds {
+                            BoxBounds::Uniform {
                                 low: i64::MIN.to_le_bytes().into(),
                                 high: i64::MAX.to_le_bytes().into(),
-                            }),
+                            },
                         ),
                     ),
                     (
@@ -256,10 +205,10 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                         bounds(
                             DType::Int16,
                             &[2],
-                            BoxBounds::TypedElementwise(TypedElementwiseBounds {
+                            BoxBounds::Elementwise {
                                 low: vec![0, 0, 1, 0],
                                 high: vec![2, 0, 3, 1],
-                            }),
+                            },
                         ),
                     ),
                 ]),
@@ -271,14 +220,14 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
             untagged(
                 "Shapes-v0",
                 dict(vec![
-                    ("scalar", boxed(DType::Float32, &[], 0.0, 1.0)),
-                    ("four", boxed(DType::Uint8, &[2, 1, 2, 3], 0.0, 255.0)),
+                    ("scalar", bounded(DType::Float32, &[], 0.0, 1.0)),
+                    ("four", bounded(DType::Uint8, &[2, 1, 2, 3], 0.0, 255.0)),
                     (
                         "eight",
-                        boxed(DType::Float32, &[1, 2, 1, 2, 1, 2, 1, 2], 0.0, 1.0),
+                        bounded(DType::Float32, &[1, 2, 1, 2, 1, 2, 1, 2], 0.0, 1.0),
                     ),
                 ]),
-                boxed(DType::Float32, &[2, 3], -1.0, 1.0),
+                bounded(DType::Float32, &[2, 3], -1.0, 1.0),
             ),
         ),
         (
@@ -370,8 +319,8 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
                 dict(vec![
                     ("cam", image()),
                     ("same_role", image()),
-                    ("chw", boxed(DType::Uint8, &[3, 4, 6], 0.0, 255.0)),
-                    ("gray", boxed(DType::Uint8, &[4, 6], 0.0, 255.0)),
+                    ("chw", bounded(DType::Uint8, &[3, 4, 6], 0.0, 255.0)),
+                    ("gray", bounded(DType::Uint8, &[4, 6], 0.0, 255.0)),
                     ("other_role", image()),
                     ("q", floats(DType::Float32, 2)),
                     ("dq", floats(DType::Float32, 3)),
@@ -422,11 +371,10 @@ fn corner_cases() -> Vec<(&'static str, EnvContract)> {
 }
 
 fn each(dtype: DType, shape: &[i64], low: Vec<f64>, high: Vec<f64>) -> SpaceSpec {
-    let elementwise = ElementwiseBounds { low, high };
-    bounds(dtype, shape, BoxBounds::Elementwise(elementwise))
+    let declared = BoxBounds::elementwise(&low, &high, dtype).expect("bounds");
+    bounds(dtype, shape, declared)
 }
 
-/// Bounds by the axis they vary along, and one space as each language declares it.
 fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
     let along = |shape: &[i64], axis: usize| -> Vec<f64> {
         let step: i64 = shape[axis + 1..].iter().product();
@@ -441,11 +389,11 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
     };
     let int64 = |values: [i64; 6]| rlmesh_spaces::encode_i64_scalars(&values, DType::Int64);
     let ints = |low, high| {
-        let typed = TypedElementwiseBounds {
+        let declared = BoxBounds::Elementwise {
             low: int64(low).expect("integers"),
             high: int64(high).expect("integers"),
         };
-        bounds(DType::Int64, &[2, 3], BoxBounds::TypedElementwise(typed))
+        bounds(DType::Int64, &[2, 3], declared)
     };
     let same = |dtype, declared: Vec<BoxBounds>| {
         let spaces = declared.into_iter().map(|b| bounds(dtype, &[2], b));
@@ -456,24 +404,17 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
             ..dict(Vec::new())
         }
     };
-    let uniform = |low, high| BoxBounds::Uniform(UniformBounds { low, high });
-    let elementwise = |low: [f64; 2], high: [f64; 2]| {
-        BoxBounds::Elementwise(ElementwiseBounds {
-            low: low.into(),
-            high: high.into(),
-        })
+    let uniform = |low, high, dtype| BoxBounds::uniform(low, high, dtype).expect("bounds");
+    let elementwise = |low: [f64; 2], high: [f64; 2], dtype| {
+        BoxBounds::elementwise(&low, &high, dtype).expect("bounds")
     };
-    let typed = |low: u8, high: u8| {
-        BoxBounds::TypedUniform(TypedUniformBounds {
-            low: vec![low],
-            high: vec![high],
-        })
+    let typed = |low: u8, high: u8| BoxBounds::Uniform {
+        low: vec![low],
+        high: vec![high],
     };
-    let typed_each = |low: u8, high: u8| {
-        BoxBounds::TypedElementwise(TypedElementwiseBounds {
-            low: vec![low; 2],
-            high: vec![high; 2],
-        })
+    let typed_each = |low: u8, high: u8| BoxBounds::Elementwise {
+        low: vec![low; 2],
+        high: vec![high; 2],
     };
     let (inf, tenth) = (f64::INFINITY, f64::from(0.1_f32));
     vec![
@@ -508,9 +449,9 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Float32,
                             vec![
-                                BoxBounds::Unbounded(true),
-                                uniform(-inf, inf),
-                                elementwise([-inf; 2], [inf; 2]),
+                                BoxBounds::Unbounded,
+                                uniform(-inf, inf, DType::Float32),
+                                elementwise([-inf; 2], [inf; 2], DType::Float32),
                             ],
                         ),
                     ),
@@ -519,9 +460,9 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Float32,
                             vec![
-                                uniform(0.0, 0.1),
-                                uniform(0.0, tenth),
-                                elementwise([0.0; 2], [tenth, 0.1]),
+                                uniform(0.0, 0.1, DType::Float32),
+                                uniform(0.0, tenth, DType::Float32),
+                                elementwise([0.0; 2], [tenth, 0.1], DType::Float32),
                             ],
                         ),
                     ),
@@ -530,9 +471,9 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Uint8,
                             vec![
-                                BoxBounds::Unbounded(true),
-                                uniform(0.0, 255.0),
-                                elementwise([0.0; 2], [255.0; 2]),
+                                BoxBounds::Unbounded,
+                                uniform(0.0, 255.0, DType::Uint8),
+                                elementwise([0.0; 2], [255.0; 2], DType::Uint8),
                                 typed(0, 255),
                                 typed_each(0, 255),
                             ],
@@ -543,8 +484,8 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Bool,
                             vec![
-                                BoxBounds::Unbounded(true),
-                                uniform(0.0, 1.0),
+                                BoxBounds::Unbounded,
+                                uniform(0.0, 1.0, DType::Bool),
                                 typed(0, 1),
                                 typed_each(0, 1),
                             ],
@@ -555,16 +496,13 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
                         same(
                             DType::Int8,
                             vec![
-                                BoxBounds::Unbounded(true),
-                                uniform(-128.0, 127.0),
+                                BoxBounds::Unbounded,
+                                uniform(-128.0, 127.0, DType::Int8),
                                 typed(0x80, 0x7f),
                             ],
                         ),
                     ),
-                    (
-                        "beyond",
-                        same(DType::Uint64, vec![BoxBounds::Unbounded(true)]),
-                    ),
+                    ("beyond", same(DType::Uint64, vec![BoxBounds::Unbounded])),
                 ]),
                 floats(DType::Float32, 1),
             ),
@@ -572,7 +510,6 @@ fn bounded_cases() -> Vec<(&'static str, EnvContract)> {
     ]
 }
 
-/// A state tag with `role`, and the fields of `more`.
 fn state(role: &str, more: serde_json::Value) -> serde_json::Value {
     let mut tag = json!({"type": "state", "role": role});
     let object = tag.as_object_mut().expect("an object");
@@ -580,7 +517,6 @@ fn state(role: &str, more: serde_json::Value) -> serde_json::Value {
     tag
 }
 
-/// An env of `entries`: each observation's key, space and tag.
 fn tagged(
     id: &str,
     entries: Vec<(&str, SpaceSpec, serde_json::Value)>,
@@ -604,7 +540,6 @@ fn tagged(
     )
 }
 
-/// Each way a tag makes a part, or does not.
 fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
     let f32s = |n| floats(DType::Float32, n);
     let f64s = |n| floats(DType::Float64, n);
@@ -702,10 +637,10 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
                 vec![
                     ("q", f32s(2), state(pos, json!({}))),
                     ("dq", f64s(2), state(vel, json!({}))),
-                    ("q_flat", boxed(DType::Float32, &[1, 2], 0.0, 1.0), {
+                    ("q_flat", bounded(DType::Float32, &[1, 2], 0.0, 1.0), {
                         state(pos, json!({"part": "flat"}))
                     }),
-                    ("q_int", boxed(DType::Int32, &[2], 0.0, 1.0), {
+                    ("q_int", bounded(DType::Int32, &[2], 0.0, 1.0), {
                         state(pos, json!({"part": "int"}))
                     }),
                     (
@@ -756,12 +691,12 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
                     }),
                     (
                         "floats",
-                        boxed(DType::Float32, &[4, 6, 3], 0.0, 1.0),
+                        bounded(DType::Float32, &[4, 6, 3], 0.0, 1.0),
                         camera("image/secondary"),
                     ),
                     (
                         "rgba",
-                        boxed(DType::Uint8, &[4, 6, 4], 0.0, 255.0),
+                        bounded(DType::Uint8, &[4, 6, 4], 0.0, 255.0),
                         camera("image/secondary"),
                     ),
                     (
@@ -844,7 +779,7 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
             });
             env.action_space = Some(f32s(3));
             env.metadata = Some(MetaMap::from_iter([(
-                rlmesh::lockstep::adapters::ENV_METADATA_KEY.to_string(),
+                rlmesh::adapters::ENV_METADATA_KEY.to_string(),
                 native(&tags),
             )]));
             env
@@ -854,8 +789,8 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
             untagged(
                 "Large-v0",
                 dict(vec![
-                    ("small", boxed(DType::Uint8, &[4096], 0.0, 1.0)),
-                    ("large", boxed(DType::Uint8, &[4097], 0.0, 1.0)),
+                    ("small", bounded(DType::Uint8, &[4096], 0.0, 1.0)),
+                    ("large", bounded(DType::Uint8, &[4097], 0.0, 1.0)),
                 ]),
                 f32s(1),
             ),
@@ -878,7 +813,6 @@ fn tagged_cases() -> Vec<(&'static str, EnvContract)> {
     ]
 }
 
-/// What the table does with shapes, bounds and tags that no case above holds.
 fn further_cases() -> Vec<(&'static str, EnvContract)> {
     let f32s = |n| floats(DType::Float32, n);
     let f64s =
@@ -890,11 +824,11 @@ fn further_cases() -> Vec<(&'static str, EnvContract)> {
     };
     let typed = |dtype, shape: &[i64], low: &[i64], high: &[i64]| {
         let bytes = |edge| rlmesh_spaces::encode_i64_scalars(edge, dtype).expect("integers");
-        let each = TypedElementwiseBounds {
+        let each = BoxBounds::Elementwise {
             low: bytes(low),
             high: bytes(high),
         };
-        bounds(dtype, shape, BoxBounds::TypedElementwise(each))
+        bounds(dtype, shape, each)
     };
     let by = |f: fn(i64) -> f64, count| (0..count).map(f).collect::<Vec<_>>();
     let eight = [1, 2, 1, 2, 1, 2, 1, 2];
@@ -951,8 +885,8 @@ fn further_cases() -> Vec<(&'static str, EnvContract)> {
             untagged(
                 "Ends-v0",
                 dict(vec![
-                    ("half", boxed(DType::Float16, &[2], -0.1, 0.1)),
-                    ("wide", boxed(DType::Int64, &[2], -9.3e18, 9.3e18)),
+                    ("half", bounded(DType::Float16, &[2], -0.1, 0.1)),
+                    ("wide", bounded(DType::Int64, &[2], -9.3e18, 9.3e18)),
                     (
                         "large",
                         typed(DType::Uint64, &[3], &[0, 1, i64::MIN], &[-1, -2, -3]),
@@ -1016,7 +950,7 @@ fn further_cases() -> Vec<(&'static str, EnvContract)> {
                     ),
                     (
                         "column",
-                        boxed(DType::Float32, &[2, 1], -1.0, 1.0),
+                        bounded(DType::Float32, &[2, 1], -1.0, 1.0),
                         state("proprio/joint_pos", json!({"part": "left"})),
                     ),
                     (
@@ -1046,7 +980,6 @@ fn publishing(mode: AutoresetMode) -> GymEnvInfo {
     info
 }
 
-/// What an env publishes beside its spaces and tags.
 fn published() -> GymEnvInfo {
     let mut env = contract("Told-v1", floats(DType::Float32, 1), discrete(2), None, 4);
     env.render_mode = "rgb_array".into();
@@ -1161,8 +1094,8 @@ fn cases() -> Vec<(&'static str, EnvContract)> {
                             dtype: DType::Unspecified,
                             spec: Some(SpaceKind::Tuple(TupleSpec {
                                 spaces: vec![
-                                    boxed(DType::Int8, &[3], -4.0, 4.0),
-                                    boxed(DType::Uint64, &[2], 0.0, 9.0),
+                                    bounded(DType::Int8, &[3], -4.0, 4.0),
+                                    bounded(DType::Uint64, &[2], 0.0, 9.0),
                                 ],
                             })),
                         },
@@ -1193,10 +1126,10 @@ fn cases() -> Vec<(&'static str, EnvContract)> {
             contract(
                 "Valve-v0",
                 dict(vec![
-                    ("grip", boxed(DType::Float64, &[], 0.0, 1.0)),
-                    ("count", boxed(DType::Uint8, &[], 0.0, 9.0)),
+                    ("grip", bounded(DType::Float64, &[], 0.0, 1.0)),
+                    ("count", bounded(DType::Uint8, &[], 0.0, 9.0)),
                 ]),
-                boxed(DType::Float32, &[], -1.0, 1.0),
+                bounded(DType::Float32, &[], -1.0, 1.0),
                 Some(json!({
                     "observation": {"grip": {"type": "state", "role": "proprio/gripper"}},
                     "action": {"components": [{"role": "action/gripper", "dim": 1}]},

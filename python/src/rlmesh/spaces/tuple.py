@@ -9,16 +9,16 @@ from .._rlmesh import tuple_space_spec
 from .._value_conversion import ValueBridge
 from ..specs import SpaceSpec
 from ..types import Value
-from ._base import NewOutputT, Space
+from ._base import NewOutputT, Space, native_space
 from ._internals import require_spec_kind, spec_details
 
 
 @final
 class Tuple(Space[Value]):
-    """Ordered tuple of child spaces.
+    """Child spaces in order.
 
     Args:
-        spaces: Iterable of child spaces, or an existing native ``SpaceSpec``.
+        spaces: The children, or a native spec.
     """
 
     __slots__ = ("spaces",)
@@ -33,7 +33,7 @@ class Tuple(Space[Value]):
         super().__init__(spec)
         details = spec_details(spec)
         raw_spaces = cast(list[SpaceSpec], details.get("spaces", []))
-        self.spaces = tuple(_space_from_spec(child) for child in raw_spaces)
+        self.spaces = tuple(native_space(child) for child in raw_spaces)
 
     def _with_bridge(self, bridge: ValueBridge) -> Space[NewOutputT]:
         super()._with_bridge(bridge)
@@ -41,9 +41,3 @@ class Tuple(Space[Value]):
             cast(Space[Value], child._with_bridge(bridge)) for child in self.spaces
         )
         return cast(Space[NewOutputT], self)
-
-
-def _space_from_spec(spec: SpaceSpec) -> Space[Value]:
-    from ._registry import space_from_spec
-
-    return space_from_spec(spec)

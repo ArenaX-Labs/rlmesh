@@ -1,11 +1,3 @@
-//! The controller's input cache and history windows, sans-IO.
-//!
-//! [`InputCache`] keeps one slot per bound stream plus a ring as deep as the deepest window on
-//! it, fed sample by sample and snapshotted at each controller start. Every time is passed in
-//! (`now_ns`, session time). The freshness, window and epoch rules are documented on
-//! `rlmesh_session::cache`.
-
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -15,20 +7,14 @@ use crate::spec::Binding;
 use crate::wire::{Applied, ChannelId, Epoch, InputRange};
 use bytes::Bytes;
 
-/// One sample as the cache keeps it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cached {
-    /// Its seq.
     pub seq: u64,
-    /// Its capture time in session time; `None` without a clock mapping
-    /// for its publisher (never fresh).
+    /// `None` without a clock mapping for its publisher: never fresh.
     pub capture_ns: Option<i64>,
-    /// The publisher's mapping error ε_pub.
     pub error_ns: u64,
-    /// The packed value (empty for an applied tick that dispatched
-    /// nothing).
+    /// Empty for an applied tick that dispatched nothing.
     pub payload: Bytes,
-    /// Applied metadata, on an applied stream.
     pub applied: Option<Applied>,
 }
 
@@ -53,12 +39,11 @@ struct EntryRule {
 struct Ring {
     epoch: Epoch,
     depth: usize,
-    /// An event stream: its last value survives a new epoch.
+    /// Its last value survives a new epoch.
     event: bool,
     /// In seq order.
     samples: VecDeque<Cached>,
-    /// The newest sample carrying a value (an applied stream's last
-    /// dispatched value outlives the ring).
+    /// An applied stream's last dispatched value outlives the ring.
     held: Option<(u64, Bytes)>,
 }
 
@@ -90,58 +75,45 @@ impl Ring {
     }
 }
 
-/// One input in a snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputSnapshot {
-    /// The entry.
     pub entry: String,
-    /// Its samples, oldest first: one, or the window (empty when blank).
+    /// Oldest first; empty when blank.
     pub samples: Vec<Cached>,
-    /// The newest sample's conservative age (`None`: blank, or unmapped).
+    /// `None`: blank, or unmapped.
     pub age_ns: Option<i64>,
-    /// Older than its bound, unmapped or from the future (delivered only
-    /// under `allow: hold`).
+    /// Delivered only under `allow: hold`.
     pub stale: bool,
-    /// Stamped in the future beyond the error bounds.
-    pub future: bool,
-    /// Window slots filled by repeating the first sample (`allow: warmup`).
+    /// Window slots filled by repeating the first sample.
     pub padded: u32,
-    /// Bound to a constant (an absent optional part).
+    /// Bound to a constant: an absent optional part.
     pub blank: bool,
 }
 
-/// What one controller start sees (`obs` and `obs.meta`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
-    /// Every input, in controller order.
     pub inputs: Vec<InputSnapshot>,
-    /// The newest capture minus the oldest, over the inputs' newest samples.
+    /// Over the inputs' newest samples.
     pub skew_ns: i64,
-    /// Per stream, the seq range used: a chunk's `based_on`.
     pub based_on: Vec<InputRange>,
 }
 
 impl Snapshot {
-    /// The input of `entry`.
     pub fn input(&self, entry: &str) -> Option<&InputSnapshot> {
         self.inputs.iter().find(|i| i.entry == entry)
     }
 }
 
-/// Why a start is skipped, by entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Skip {
-    /// Never received in this epoch, or a window not yet full
-    /// (`waiting_for`).
+    /// Never received in this epoch, or a window not yet full.
     pub waiting: Vec<String>,
-    /// Stale without `allow: hold` (`stale_input`).
     pub stale: Vec<String>,
-    /// A seq gap inside the window (`window_gap`).
     pub gaps: Vec<String>,
 }
 
 impl Skip {
-    /// The reason the start counts under, most specific first.
+    /// The most specific first.
     pub fn reason(&self) -> crate::schedule::SkipReason {
         use crate::schedule::SkipReason;
         if !self.gaps.is_empty() {
@@ -158,7 +130,6 @@ impl Skip {
     }
 }
 
-/// The sans-IO cache of one binding's inputs.
 #[derive(Debug)]
 pub struct InputCache {
     rules: Vec<EntryRule>,
@@ -166,7 +137,6 @@ pub struct InputCache {
 }
 
 impl InputCache {
-    /// The cache for `binding`'s inputs.
     pub fn new(binding: &Binding) -> Self {
         let rules: Vec<EntryRule> = binding
             .inputs
@@ -192,18 +162,15 @@ impl InputCache {
         Self { rules, rings }
     }
 
-    /// The bound streams.
     pub fn channels(&self) -> impl Iterator<Item = ChannelId> + '_ {
         self.rings.keys().copied()
     }
 
-    /// The deepest window on `channel` (its ring depth).
     pub fn depth(&self, channel: ChannelId) -> usize {
         self.rings.get(&channel).map_or(0, |r| r.depth)
     }
 
-    /// The session moved to `epoch`: state streams start empty, event
-    /// streams keep their last value; older samples are dropped from now on.
+    /// State streams start empty, event streams keep their last value.
     pub fn advance(&mut self, epoch: Epoch) {
         for ring in self.rings.values_mut() {
             if ring.epoch < epoch {
@@ -216,15 +183,13 @@ impl InputCache {
         }
     }
 
-    /// Takes one sample of `channel` from `epoch`.
     pub fn push(&mut self, channel: ChannelId, epoch: Epoch, sample: Cached) {
         if let Some(ring) = self.rings.get_mut(&channel) {
             ring.push(epoch, sample);
         }
     }
 
-    /// The seqs a window on `channel` misses: `(after, until)` of the first
-    /// gap among the newest `depth` samples, for a history query.
+    /// `(after, until)` of the first gap among the newest `depth` samples, for a history query.
     pub fn gap(&self, channel: ChannelId) -> Option<(Epoch, u64, u64)> {
         let ring = self.rings.get(&channel)?;
         let tail: Vec<&Cached> = ring.samples.iter().rev().take(ring.depth).collect();
@@ -233,9 +198,6 @@ impl InputCache {
             .map(|w| (ring.epoch, w[1].seq, w[0].seq - 1))
     }
 
-    /// The snapshot at a controller start at session time `now_ns`, with this
-    /// controller's mapping error `self_error_ns`: every input, or why the start is
-    /// skipped.
     pub fn snapshot(&self, now_ns: i64, self_error_ns: u64) -> Result<Snapshot, Skip> {
         let mut skip = Skip::default();
         let mut inputs = Vec::with_capacity(self.rules.len());
@@ -247,7 +209,6 @@ impl InputCache {
                     samples: Vec::new(),
                     age_ns: None,
                     stale: false,
-                    future: false,
                     padded: 0,
                     blank: true,
                 });
@@ -342,7 +303,6 @@ impl InputCache {
                 samples: window,
                 age_ns,
                 stale,
-                future,
                 padded,
                 blank: false,
             });

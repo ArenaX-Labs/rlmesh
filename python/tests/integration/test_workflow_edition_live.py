@@ -21,13 +21,11 @@ class CountEnv:
         self.resets = 0
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-        _ = seed, options
         self._t = 0
         self.resets += 1
         return np.zeros(2, np.float32), {}
 
     def step(self, action: Any) -> tuple[Any, Any, Any, Any, Any]:
-        _ = action
         self._t += 1
         return np.zeros(2, np.float32), 1.0, self._t >= 2, False, {}
 
@@ -45,7 +43,7 @@ def test_a_model_declaring_an_unknown_edition_is_refused_before_it_runs() -> Non
     from rlmesh.numpy import Model
 
     class Future(Model):
-        workflow_edition = UNKNOWN_EDITION
+        edition = UNKNOWN_EDITION
 
         def predict(self, obs: Any) -> Any:
             return np.zeros(2, np.float32)
@@ -60,7 +58,7 @@ REFUSAL = f'workflow edition "{RETIRED_EDITION}" is unknown to this rlmesh build
 
 
 class RetiredFactory(rlmesh.EnvFactory):
-    workflow_edition = RETIRED_EDITION
+    edition = RETIRED_EDITION
 
     def __init__(self) -> None:
         self.made = 0
@@ -71,7 +69,7 @@ class RetiredFactory(rlmesh.EnvFactory):
 
 
 class RetiredEnv(CountEnv):
-    workflow_edition = RETIRED_EDITION
+    edition = RETIRED_EDITION
 
 
 def retired_vector_env() -> Any:
@@ -82,7 +80,7 @@ def retired_vector_env() -> Any:
             CountEnv.__init__(self)
 
     class RetiredVectorEnv(gym.vector.SyncVectorEnv):
-        workflow_edition = RETIRED_EDITION
+        edition = RETIRED_EDITION
 
     return RetiredVectorEnv([GymCountEnv, GymCountEnv])
 
@@ -139,7 +137,7 @@ def test_a_local_run_drives_a_factory_declaring_this_builds_edition(path: str) -
     made: list[CountEnv] = []
 
     class CurrentFactory(rlmesh.EnvFactory):
-        workflow_edition = current_workflow_edition()
+        edition = current_workflow_edition()
 
         def make(self) -> Any:
             made.append(CountEnv())

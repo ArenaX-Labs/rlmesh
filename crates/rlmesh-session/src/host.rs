@@ -1,28 +1,4 @@
-//! The session host: the single writer of authority state.
-//!
-//! One task owns the [`Authority`](crate::authority::Authority) and serialises handshakes, `ctl` queries, heartbeats,
-//! liveliness changes and the expiry tick. Presence is heartbeats only: a liveliness delete
-//! only makes the host check a participant's heartbeats sooner. Heartbeat echoes are sent from
-//! the Zenoh callback, off the task, so queueing cannot inflate the measured round trip.
-//!
-//! **Who is speaking**: a participant attaches through the Noise IK handshake on `hs`, which
-//! gives each process (a generation) its own `k_up` and `k_down`. Every `ctl` request and
-//! heartbeat must be sealed under the `k_up` of the generation in effect, and every reply and
-//! echo is sealed under its `k_down`; anything else is `UNAUTHENTICATED`. A newer generation
-//! supersedes the older one. Request ids and a per-generation reply cache make a retried verb
-//! idempotent. `host/state`, `host/view/*` and `host/health` are signed with the host's Ed25519
-//! key.
-//!
-//! **Keys**: the host draws every other key, delivers it on `p/{participant}/keys` sealed under
-//! the recipient's `k_down`, and retries until the recipient's `KeysAck`. A grant that mints a
-//! token is applied only once every robot acknowledged its `k_cmd` and `k_obs`; the holder gets
-//! its keys in the reply, and a retry of the pending request joins it.
-//!
-//! **Slow peers**: the host task never makes a send that could block on a link that stopped
-//! reading. What it publishes is dropped for a congested link and sent again. The listening [`Transport`] cuts a link whose peer stopped reading.
-//!
-//! The host is a library ([`SessionHost::start`] on any [`Transport`]); `rlmesh host` runs one
-//! in the foreground.
+//! The host task never makes a send that could block on a link that stopped reading.
 
 mod actor;
 mod config;
@@ -47,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::authority::{AuthorityEvent, DeviceAccess};
+use crate::authority::{AuthorityEvent, DeviceAccess, Kept};
 use crate::error::SessionError;
 use crate::host::actor::{HostActor, Periods, Ports, Routes};
 use crate::host::history::{HistoryStore, HistorySync};
@@ -60,8 +36,6 @@ const HEARTBEAT_QUEUE: usize = 4096;
 const REPORT_QUEUE: usize = 4096;
 const PRESENCE_QUERY: Duration = Duration::from_millis(500);
 
-/// The operating system's RNG: host keys, handshake ephemerals and
-/// pairing nonces.
 pub struct OsRng;
 
 impl Rng for OsRng {
@@ -79,8 +53,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// A running session host. Dropping it stops the host task; prefer
-/// [`SessionHost::shutdown`], which waits for it.
 pub struct SessionHost {
     keys: SessionKeys,
     identity: Arc<HostIdentity>,
@@ -89,27 +61,20 @@ pub struct SessionHost {
     events: broadcast::Sender<AuthorityEvent>,
     access: mpsc::UnboundedSender<AccessChange>,
     cancel: CancellationToken,
-    task: Option<JoinHandle<()>>,
+    task: Option<JoinHandle<Kept>>,
 }
 
 type AccessChange = (Change, oneshot::Sender<Result<(), SessionError>>);
 
 #[derive(Debug)]
 enum Change {
-    /// A device's new entry.
     Access(String, DeviceAccess),
-    /// A device it accepts from now on.
     Admit(Device),
-    /// A device it no longer accepts.
     Revoke(String),
-    /// A robot name's new pin, or none.
     Pin(ParticipantId, Option<Pin>),
 }
 
 impl SessionHost {
-    /// Declares the host's queryables, subscribers and liveliness token, and
-    /// starts its task. The authority snapshot is queryable once this
-    /// returns.
     pub async fn start(transport: Transport, config: HostConfig) -> Result<Self, SessionError> {
         Self::start_with_rng(transport, config, Box::new(OsRng)).await
     }
@@ -189,8 +154,7 @@ impl SessionHost {
                 move |query| store.serve(&keys, &query)
             })
             .await?;
-        // Declared last: once a participant sees the token, every queryable above is reachable
-        // (Zenoh keeps declaration order per link).
+        // Last: Zenoh keeps the order on a link, so whoever sees it reaches every queryable.
         let token = control
             .liveliness()
             .declare_token(keys.host_liveliness())
@@ -272,6 +236,7 @@ impl SessionHost {
                     history.stop().await;
                 }
                 actor.store.clear();
+                actor.state.end(actor.clock.now_ns())
             }
         });
 
@@ -287,50 +252,22 @@ impl SessionHost {
         })
     }
 
-    /// Changes `device`'s entry at runtime: its
-    /// participants that embody a robot lose every lease they hold, the
-    /// others are detached (`ACCESS_CHANGED`) and re-attach under the new
-    /// entry, and every stream key it can no longer read rotates.
-    ///
-    /// # Errors
-    /// [`SessionError::Config`] for a device the host doesn't know (or
-    /// `local`, which may do everything); [`SessionError::Closed`] once the
-    /// host stopped.
+    /// Its robots lose their leases; its other participants are detached and attach again.
     pub async fn set_access(&self, device: &str, access: DeviceAccess) -> Result<(), SessionError> {
         self.change(Change::Access(device.to_string(), access))
             .await
     }
 
-    /// Accepts `device` from now on, with its entry: a device enrolled
-    /// while the host runs.
-    ///
-    /// # Errors
-    /// [`SessionError::Config`] for `local` or a device it knows already
-    /// (change that one with [`Self::set_access`]); [`SessionError::Closed`]
-    /// once the host stopped.
     pub async fn admit(&self, device: Device) -> Result<(), SessionError> {
         self.change(Change::Admit(device)).await
     }
 
-    /// Revokes `device`: its handshakes are refused from
-    /// now on, every participant of it is detached (`REVOKED`), robots it
-    /// embodies too, and every stream key it could read rotates. The names
-    /// it is bound to stay bound.
-    ///
-    /// # Errors
-    /// As [`Self::set_access`].
+    /// Detaches its participants, robots too. The names it is bound to stay bound.
     pub async fn revoke(&self, device: &str) -> Result<(), SessionError> {
         self.change(Change::Revoke(device.to_string())).await
     }
 
-    /// Pins robot name `robot`, or unpins it (`None`): its device is checked
-    /// at every handshake and its board at every declare. A moved or removed pin
-    /// detaches the robot's current
-    /// embodiment as lost (`ROBOT_LOST`: an ACTIVE session goes SAFE); a
-    /// first pin to the device that embodies it changes nothing.
-    ///
-    /// # Errors
-    /// [`SessionError::Closed`] once the host stopped.
+    /// A moved or removed pin loses the robot: an ACTIVE session goes SAFE.
     pub async fn pin(&self, robot: &ParticipantId, pin: Option<Pin>) -> Result<(), SessionError> {
         self.change(Change::Pin(robot.clone(), pin)).await
     }
@@ -343,50 +280,49 @@ impl SessionHost {
         applied.await.map_err(|_| SessionError::Closed)?
     }
 
-    /// The session's keys.
     pub fn keys(&self) -> &SessionKeys {
         &self.keys
     }
 
-    /// The credential of a participant holding this host's address (device
-    /// `local`).
     pub fn credential(&self) -> Credential {
         self.identity.local_credential()
     }
 
-    /// The latest authority snapshot.
     pub fn snapshot(&self) -> AuthoritySnapshot {
         self.snapshot.borrow().clone()
     }
 
-    /// Every new snapshot.
     pub fn watch(&self) -> watch::Receiver<AuthoritySnapshot> {
         self.snapshot.clone()
     }
 
-    /// Per-participant link health, as of the last health interval.
     pub fn health(&self) -> Vec<ParticipantHealth> {
         self.health.borrow().clone()
     }
 
-    /// Every health interval.
     pub fn watch_health(&self) -> watch::Receiver<Vec<ParticipantHealth>> {
         self.health.clone()
     }
 
-    /// Every authority event from now on.
     pub fn events(&self) -> broadcast::Receiver<AuthorityEvent> {
         self.events.subscribe()
     }
 
     /// Stops the host task and undeclares everything it declared.
-    pub async fn shutdown(mut self) {
+    pub async fn shutdown(self) {
+        self.end().await;
+    }
+
+    /// [`Self::shutdown`], with what outlives the session.
+    pub(crate) async fn end(mut self) -> Kept {
         self.cancel.cancel();
-        if let Some(task) = self.task.take()
-            && let Err(err) = task.await
-        {
+        let Some(task) = self.task.take() else {
+            return Kept::default();
+        };
+        task.await.unwrap_or_else(|err| {
             warn!(%err, "session host task failed");
-        }
+            Kept::default()
+        })
     }
 }
 
@@ -415,6 +351,7 @@ fn settings(config: &HostConfig) -> Settings {
         keep: config.keep.is_some(),
         datagram: config.datagram.as_ref().map(|relay| relay.offer()),
         datagram_strict: config.datagram_strict,
+        kept: config.kept.clone(),
     }
 }
 

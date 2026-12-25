@@ -2,10 +2,9 @@ mod conversion;
 pub mod py_env_server;
 pub mod py_environment;
 
-pub use py_env_server::{PyEnvServer, PyVectorEnvServer};
+pub use py_env_server::PyEnvServer;
 
-/// The autoreset mode an env is served with: a natively vectorized env's own, else
-/// disabled, as every lane is served.
+/// Lanes never reset themselves.
 pub(crate) fn served_autoreset_mode(
     env: &pyo3::Bound<'_, pyo3::PyAny>,
 ) -> pyo3::PyResult<rlmesh_spaces::AutoresetMode> {

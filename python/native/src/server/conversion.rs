@@ -3,7 +3,7 @@ use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
-use rlmesh_spaces::spaces::SpaceSpec;
+use rlmesh_spaces::spaces::{SpaceKind, SpaceSpec};
 use rlmesh_spaces::{AutoresetMode, MetaMap};
 
 use crate::spaces::{ValueBackend, py_any_to_meta_map, py_any_to_space_value_with_backend};
@@ -24,8 +24,6 @@ fn extract_optional_meta_attr(
     Ok(Some(py_any_to_meta_map(&value)?))
 }
 
-/// The contract metadata key a Gymnasium env's `EnvSpec` travels under, as
-/// `EnvSpec.to_json()` (a client strips it from the metadata it reports).
 pub(super) const GYM_SPEC_KEY: &str = "rlmesh.gym.spec";
 
 const SPEC_JSON: &std::ffi::CStr = cr#"
@@ -48,7 +46,6 @@ def spec_json(env):
         ).to_json()
 "#;
 
-/// `obj.metadata` with its `EnvSpec` (if it has one) under [`GYM_SPEC_KEY`].
 pub(super) fn extract_metadata(obj: &Bound<'_, PyAny>) -> PyResult<Option<MetaMap>> {
     let mut metadata = extract_optional_meta_attr(obj, "metadata")?;
     let py = obj.py();
@@ -56,12 +53,9 @@ pub(super) fn extract_metadata(obj: &Bound<'_, PyAny>) -> PyResult<Option<MetaMa
     py.run(SPEC_JSON, Some(&globals), None)?;
     let spec = globals
         .get_item("spec_json")?
-        .map(|f| f.call1((obj,)))
-        .transpose()
-        .ok()
-        .flatten()
-        .and_then(|text| text.extract::<String>().ok());
-    if let Some(spec) = spec {
+        .map(|f| f.call1((obj,))?.extract::<String>())
+        .transpose();
+    if let Some(spec) = crate::types::if_there(py, spec)?.flatten() {
         metadata
             .get_or_insert_with(MetaMap::new)
             .insert(GYM_SPEC_KEY.into(), rlmesh_spaces::MetaValue::String(spec));
@@ -82,8 +76,6 @@ pub(super) fn extract_render_mode(obj: &Bound<'_, PyAny>) -> PyResult<String> {
     value.extract::<String>()
 }
 
-/// Derive the per-lane autoreset convention from the env's `metadata["autoreset_mode"]`: a
-/// gymnasium `AutoresetMode` enum (`NextStep`/`SameStep`/`Disabled`) or that plain string.
 pub(super) fn derive_autoreset_mode(obj: &Bound<'_, PyAny>) -> PyResult<AutoresetMode> {
     if !obj.hasattr("metadata")? {
         return Ok(AutoresetMode::Disabled);
@@ -151,14 +143,25 @@ pub(super) fn normalize_reset_result<'py>(
         let info = tuple.get_item(1)?;
         if info.is_none() || info.cast::<PyDict>().is_ok() {
             let obs = tuple.get_item(0)?;
-            // A Tuple space's observation may itself be a pair that ends in a dict.
+            // A Tuple space's observation may itself be a pair that ends in a dict. Any other is not
+            // tried: NumPy 2.2 drops a Ctrl-C that comes while it refuses what is no array.
+            let ends_in_a_dict = matches!(
+                observation_space.spec.as_ref(),
+                Some(SpaceKind::Tuple(spec)) if spec.spaces.len() == 2
+                    && matches!(spec.spaces[1].spec, Some(SpaceKind::Dict(_)))
+            );
             let fits_whole = || {
+                if !ends_in_a_dict {
+                    return PyResult::Ok(false);
+                }
                 let auto = ValueBackend::Auto;
-                py_any_to_space_value_with_backend(py, &result, observation_space, auto).is_ok()
+                let whole =
+                    py_any_to_space_value_with_backend(py, &result, observation_space, auto);
+                Ok(crate::types::if_there(py, whole)?.is_some())
             };
             if !is_tuple_space(observation_space)
                 || ((obs.is_instance_of::<PyTuple>() || obs.is_instance_of::<PyList>())
-                    && !fits_whole())
+                    && !fits_whole()?)
             {
                 return Ok((obs, info));
             }
@@ -169,10 +172,7 @@ pub(super) fn normalize_reset_result<'py>(
 }
 
 pub(super) fn is_tuple_space(space: &SpaceSpec) -> bool {
-    matches!(
-        space.spec.as_ref(),
-        Some(rlmesh_spaces::spaces::SpaceKind::Tuple(_))
-    )
+    matches!(space.spec.as_ref(), Some(SpaceKind::Tuple(_)))
 }
 
 pub(super) fn normalize_single_step_result<'py>(
@@ -270,20 +270,19 @@ pub(super) fn legacy_vector_truncated(
     Ok(vec![false; num_envs])
 }
 
-/// `lane`'s frame of what the `render()` of a vector env of `lanes` returned: its item of the
-/// frames, one per lane, that Gymnasium's vector envs return. One frame of the whole vector is
-/// lane 0's.
+/// One frame of the whole vector is lane 0's.
 pub(super) fn lane_frame<'py>(
     rendered: &Bound<'py, PyAny>,
     lane: usize,
     lanes: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let listed = (rendered.is_instance_of::<PyTuple>() || rendered.is_instance_of::<PyList>())
-        && rendered
-            .try_iter()?
-            .next()
-            .transpose()?
-            .is_none_or(|frame| frame.is_none() || frame.hasattr("shape").unwrap_or(false));
+        && match rendered.try_iter()?.next().transpose()? {
+            Some(frame) if !frame.is_none() => {
+                crate::types::if_there(rendered.py(), frame.hasattr("shape"))?.unwrap_or(false)
+            }
+            _ => true,
+        };
     let shape: Vec<usize> = if listed {
         Vec::new()
     } else {

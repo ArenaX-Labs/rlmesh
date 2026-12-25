@@ -42,12 +42,16 @@ where
     ) {
         let width = groups[gid].width();
         let slots = if groups[gid].lane_group {
-            state.claim_slots(width, true).unwrap_or_default()
+            state.claim_slots(width).unwrap_or_default()
         } else {
             state.claim_slots_upto(width)
         };
         if slots.is_empty() {
             Self::go_idle(&mut groups[gid]);
+            return;
+        }
+        if self.env_gone {
+            Self::cut_short(&mut groups[gid]);
             return;
         }
         let seeds = self.seeds_for(&groups[gid], &slots);
@@ -182,8 +186,7 @@ where
                 continue;
             }
             if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
-                self.end_by_hooks(gid, groups, state, env_ops, ended, None)
-                    .await;
+                self.end_by_hooks(gid, groups, state, env_ops, ended).await;
                 continue;
             }
             let model_action = if groups[gid].per_lane.is_empty() {
@@ -236,8 +239,7 @@ where
                 action_event.raw_action = action_event.action.replace(action);
             }
             if let Some(ended) = self.hook_flow(state, &groups[gid], &[]) {
-                self.end_by_hooks(gid, groups, state, env_ops, ended, None)
-                    .await;
+                self.end_by_hooks(gid, groups, state, env_ops, ended).await;
                 continue;
             }
             let action = action_event.action.clone().unwrap_or_default();
@@ -612,7 +614,7 @@ where
                 .map(|lane| {
                     pending_roll
                         .contains(lane)
-                        .then(|| state.claim_slots(1, true))
+                        .then(|| state.claim_slots(1))
                         .flatten()
                         .and_then(|slots| slots.first().copied())
                 })
@@ -712,6 +714,8 @@ where
             }
         }
 
+        let observed_infos = if rolled { response.infos.clone() } else { None };
+        groups[gid].last_infos = response.infos;
         if !observed {
             return Ok(());
         }
@@ -724,7 +728,7 @@ where
             state,
             telemetry,
             Some(response.observation),
-            if rolled { response.infos } else { None },
+            observed_infos,
             RequestPhase::StepObservation,
             false,
             renders,
@@ -801,13 +805,22 @@ where
         if lanes.is_empty() {
             return Ok(Vec::new());
         }
+        let mut aux = AuxCalls::default();
+        if self.env_gone {
+            let error = self.gone_with.as_ref().map(ToString::to_string);
+            let error = error.unwrap_or_else(super::went_away);
+            for (lane, id, step) in lanes {
+                aux.miss(lane, &id, step, error.clone());
+            }
+            self.record_aux(state, telemetry, aux).await;
+            return Ok(Vec::new());
+        }
         let Some(mut env) = group.env.take() else {
             return Err(RuntimeError::Protocol(
                 "a render after a reset found the env still held by a play".into(),
             ));
         };
         let timeout = self.spec.limits.env_step_timeout;
-        let mut aux = AuxCalls::default();
         let rendered = {
             let rendering = async {
                 let mut renders = Vec::new();
@@ -840,21 +853,33 @@ where
     E: RuntimeEnv + Clone + 'static,
     M: ModelHandler,
 {
-    /// Records `aux`, warning once per episode about a frame the env failed to render, in the
-    /// log and to the observer's [`RuntimeHooks::log`](crate::run::runtime::RuntimeHooks::log).
+    /// Records `aux` and whether it found the env gone, warning once per episode about a frame
+    /// the env failed to render, and always about one it was gone for, in the log and to the
+    /// observer's
+    /// [`RuntimeHooks::log`](crate::run::runtime::RuntimeHooks::log).
     pub(super) async fn record_aux(
         &mut self,
         state: &RouteState,
         telemetry: &Mutex<Aggregator>,
         mut aux: AuxCalls,
     ) {
+        if let Some(gone) = aux.gone.take() {
+            self.env_gone = true;
+            self.gone_with.get_or_insert(gone);
+        }
         for missed in std::mem::take(&mut aux.missed) {
-            if !self.missed_frames.insert(missed.episode_id.clone()) {
+            if !self.missed_frames.insert(missed.episode_id.clone()) && !self.env_gone {
                 continue;
             }
+            let (what, then) = match self.env_gone {
+                true => ("did not", "The step is kept without that frame."),
+                false => (
+                    "failed to",
+                    "The run goes on without that frame and does not warn again for this episode.",
+                ),
+            };
             let message = format!(
-                "the environment failed to render lane {} at tick {} of episode {}: {}. The run \
-                 goes on without that frame and does not warn again for this episode.",
+                "the environment {what} render lane {} at tick {} of episode {}: {}. {then}",
                 missed.lane, missed.step, missed.episode_id, missed.error
             );
             tracing::warn!(

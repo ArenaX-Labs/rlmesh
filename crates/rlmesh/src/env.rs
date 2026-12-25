@@ -7,6 +7,7 @@ pub(crate) mod envelope;
 pub(crate) mod error;
 pub(crate) mod factory;
 pub(crate) mod lanes;
+pub(crate) mod request;
 pub(crate) mod served;
 pub(crate) mod server;
 pub(crate) mod signals;
@@ -14,7 +15,7 @@ mod single_lane;
 pub(crate) mod sync_wire;
 pub(crate) mod traits;
 mod trial;
-pub(crate) mod types;
+pub(crate) mod vector_request;
 pub(crate) mod wire;
 
 use std::sync::{Arc, Mutex};
@@ -72,8 +73,7 @@ pub trait Env {
         Ok(None)
     }
 
-    /// Release the env's resources. The default does nothing, as
-    /// `gymnasium.Env.close` does.
+    /// Release the env's resources. The default does nothing.
     fn close(&mut self) -> Result<()> {
         Ok(())
     }

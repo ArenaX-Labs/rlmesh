@@ -12,10 +12,7 @@ pub enum MetaValue {
     Bytes(Vec<u8>),
     List(Vec<MetaValue>),
     Map(MetaMap),
-    /// A numeric or bool array (a NumPy array; shape `[]` a NumPy scalar).
     Tensor(Tensor),
-    /// An array of other elements (a NumPy object array): its shape and its
-    /// elements, row-major.
     Array {
         shape: Vec<i64>,
         items: Vec<MetaValue>,
@@ -25,9 +22,6 @@ pub enum MetaValue {
 pub type MetaMap = BTreeMap<String, MetaValue>;
 
 impl MetaValue {
-    /// This value with every array as nested lists by shape (a shape-`[]` array as
-    /// its bare element), for a reader that carries no arrays (the v1 wire, the
-    /// Rust facade's `Value`).
     pub fn lowered(&self) -> MetaValue {
         match self {
             Self::Tensor(tensor) => {

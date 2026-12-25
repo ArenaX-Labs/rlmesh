@@ -1,19 +1,7 @@
-//! Rotation conversions for hosts, through the codec the adapters use.
-
 use rlmesh_protocol::spec::rotation::{self, Rotation};
 
-/// Re-encodes `values`, a whole number of rotations in the encoding named `from`, into the one
-/// named `to`, with the codec the adapters use (see [`rotation::convert`] for its sign
-/// conventions). Names are the spec's (`quat_xyzw`, `rot6d`, ...), plus `matrix`: a row-major
-/// 3×3 as nine values. `axis_angle` to a quaternion is the exception: it is
-/// [`rotation::axis_angle_to_quat`], whose result converts back to the same rotation vector.
-///
-/// # Errors
-///
-/// A name this build does not know, `gravity_xyz` as the source (it discards yaw), a length
-/// that is not a whole number of `from` rotations, or a `matrix` that is not a rotation: the
-/// `post_rotate` check, `|M^T M - I|` and `|det - 1|` within 1e-4. A matrix is used as given,
-/// not re-orthonormalised.
+/// `axis_angle` to a quaternion does not go through the matrix, unlike in an adapter, so an angle
+/// past pi comes back unchanged. A `matrix` is nine row-major values, used as given.
 pub fn convert_rotation(values: &[f64], from: &str, to: &str) -> Result<Vec<f64>, String> {
     let parse = |name: &str| {
         Rotation::from_name(name).ok_or_else(|| {

@@ -1,7 +1,3 @@
-//! The session's robots on the host's datagram path: which routes they get, kept in step with
-//! their parts and bindings, and the fallbacks either end makes. The routes themselves are the
-//! IO half's ([`Paths`]); this side keeps what it asked for.
-
 mod fallback;
 
 use core::time::Duration;
@@ -22,21 +18,15 @@ use fallback::{Fall, Fallback, Seen, Verdict};
 
 const HEALTHY: Duration = Duration::from_millis(300);
 
-/// The datagram relay's routes for this session's robots, as the IO half keeps them.
 pub(in crate::host) trait Paths {
-    /// The relay's UDP port.
     fn port(&self) -> u16;
 
-    /// Puts `robot` on the path with its probe route; `None` when no route is free.
     fn add_robot(&mut self, robot: &ParticipantId, seal: PeerSeal) -> Option<u16>;
 
-    /// Takes `robot` and every route of it off the path.
     fn remove_robot(&mut self, robot: &ParticipantId);
 
-    /// A route carrying the chunks published on `key` down to `robot`.
     fn add_down(&mut self, robot: &ParticipantId, channel: ChannelId, key: String) -> Option<u16>;
 
-    /// A route carrying `robot`'s samples of `stream` up, published on `key`.
     fn add_up(
         &mut self,
         robot: &ParticipantId,
@@ -47,36 +37,29 @@ pub(in crate::host) trait Paths {
 
     fn remove_route(&mut self, robot: &ParticipantId, route: u16);
 
-    /// The path stops carrying `robot`'s parts.
     fn fall_back(&mut self, robot: &ParticipantId);
 
-    /// The path carries `robot`'s parts again.
     fn reactivate(&mut self, robot: &ParticipantId);
 
-    /// The relay's counters for `robot`.
     fn seen(&self, robot: &ParticipantId) -> Option<PathSeen>;
 }
 
-/// What the relay counted of one robot's path.
 #[derive(Clone, Debug)]
 pub(in crate::host) struct PathSeen {
     pub(in crate::host) counts: PathCounts,
     pub(in crate::host) stats: DatagramStats,
     pub(in crate::host) relay: RelayTiming,
-    /// How long ago its newest probe arrived.
     pub(in crate::host) probe_age: Option<Duration>,
-    /// Down routes a chunk too large for a datagram arrived on, with its size.
+    /// Route and size of a chunk too large for a datagram.
     pub(in crate::host) oversize: Vec<(u16, usize)>,
 }
 
 pub(super) struct Robot {
     generation: u32,
     probe: u16,
-    /// The path carries its realtime parts.
     active: bool,
     downs: Vec<(u16, ChannelId)>,
     ups: Vec<(u16, ChannelId)>,
-    /// The realtime parts the routes were made for, by channel.
     parts: Vec<ChannelId>,
     fallback: Fallback,
 }

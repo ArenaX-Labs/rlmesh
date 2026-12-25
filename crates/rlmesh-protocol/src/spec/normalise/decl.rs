@@ -8,6 +8,7 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 
 use crate::spec::kinds::Kind;
 
+/// A part's fields are its payload order, so their order is kept and a duplicate is refused.
 pub(crate) struct Ordered<T>(pub(crate) Vec<(String, T)>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Ordered<T> {
@@ -41,9 +42,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Ordered<T> {
 pub(crate) struct FieldDecl(pub(crate) String, pub(crate) Vec<u32>);
 
 pub(crate) enum FieldsDecl {
-    /// Core kinds: which optional fields are published.
     Names(Vec<String>),
-    /// Custom kinds: the schema.
     Schema(Ordered<FieldDecl>),
 }
 
@@ -76,9 +75,7 @@ impl<'de> Deserialize<'de> for FieldsDecl {
 }
 
 pub(super) enum RangeDecl {
-    /// The bounds of the part's one field.
     Bounds([f64; 2]),
-    /// The bounds of each named field.
     Fields(Ordered<[f64; 2]>),
 }
 

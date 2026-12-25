@@ -1,6 +1,3 @@
-//! The adapter work around a model call: assembling each lane's model input
-//! (and ingesting history rows), and applying the returned action frames.
-
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,11 +9,11 @@ use rlmesh_adapters::v1::{
 };
 
 use super::route::{RouteEntry, admit_fresh_lanes};
-use crate::binding::spaces::{SpaceKind, SpaceValue};
 use crate::model::handler::PredictFrames;
 use crate::model::predict_fn::RouteConfig;
 use crate::model::types::{EpisodeInfo, ModelObservation};
 use crate::{Error, Result};
+use rlmesh_spaces::{SpaceKind, SpaceValue};
 
 fn obs_keys(config: &RouteConfig) -> BTreeSet<String> {
     let referenced = config.adapter.referenced_obs_keys();

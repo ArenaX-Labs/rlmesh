@@ -20,34 +20,15 @@ class _Env:
     def reset(
         self, *, seed: object = None, options: object = None
     ) -> tuple[int, dict[str, Any]]:
-        _ = (seed, options)
         self._t = 0
         return 0, {}
 
     def step(self, action: object) -> tuple[int, float, bool, bool, dict[str, Any]]:
-        _ = action
         self._t += 1
         return self._t, 1.0, self._t >= 3, False, {}
 
     def close(self) -> None:
         pass
-
-
-def test_an_authored_close_runs_at_most_once() -> None:
-    calls: list[str] = []
-
-    class M(rlmesh.Model):
-        def predict(self, observation: Any) -> Any:
-            return 0
-
-        def close(self) -> None:
-            calls.append("close")
-            super().close()
-
-    model = M()
-    model.close()
-    model.close()
-    assert calls == ["close"]
 
 
 def test_an_authored_close_in_a_subclass_chain_runs_each_body_once() -> None:
@@ -296,7 +277,7 @@ def test_a_wrapped_policy_declarations_are_the_models() -> None:
     class Policy:
         native_chunk = 2
         allow_fusion = False
-        workflow_edition = "2026.01"
+        edition = "2026.01"
 
         def predict(self, observation: Any) -> Any:
             return 0
@@ -307,9 +288,9 @@ def test_a_wrapped_policy_declarations_are_the_models() -> None:
     model = rlmesh.Model(Policy())
     assert model.native_chunk == 2
     assert model.allow_fusion is False
-    assert model.workflow_edition == "2026.01"
+    assert model.edition == "2026.01"
     bare = rlmesh.Model(lambda obs: 0)
-    assert (bare.native_chunk, bare.allow_fusion, bare.workflow_edition) == (
+    assert (bare.native_chunk, bare.allow_fusion, bare.edition) == (
         None,
         True,
         None,

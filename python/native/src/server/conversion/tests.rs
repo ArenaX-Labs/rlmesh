@@ -1,5 +1,5 @@
 use super::*;
-use rlmesh_spaces::spaces::{DiscreteBuilder, TupleSpaceBuilder};
+use rlmesh_spaces::spaces::{DictSpaceBuilder, DiscreteBuilder, TupleSpaceBuilder};
 
 fn discrete_space() -> SpaceSpec {
     DiscreteBuilder::new(8).build().unwrap()
@@ -15,7 +15,7 @@ fn tuple_two_space() -> SpaceSpec {
 
 #[test]
 fn legacy_reset_obs_only_gets_empty_info() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let result = 7i64.into_pyobject(py).unwrap().into_any();
         let (obs, info) = normalize_reset_result(py, result, &discrete_space()).unwrap();
 
@@ -26,7 +26,7 @@ fn legacy_reset_obs_only_gets_empty_info() {
 
 #[test]
 fn modern_reset_tuple_preserves_info() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let info = PyDict::new(py);
         info.set_item("seed", 123).unwrap();
         let result = (7i64, info).into_pyobject(py).unwrap().into_any();
@@ -48,7 +48,7 @@ fn modern_reset_tuple_preserves_info() {
 
 #[test]
 fn modern_reset_splits_two_tuple_observation_space() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let info = PyDict::new(py);
         info.set_item("seed", 123).unwrap();
         let result = ((7i64, 3i64), info).into_pyobject(py).unwrap().into_any();
@@ -73,7 +73,7 @@ fn modern_reset_splits_two_tuple_observation_space() {
 
 #[test]
 fn an_observation_that_does_not_fit_its_tuple_space_keeps_its_info() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let result = ((7i64, "x"), PyDict::new(py))
             .into_pyobject(py)
             .unwrap()
@@ -86,7 +86,7 @@ fn an_observation_that_does_not_fit_its_tuple_space_keeps_its_info() {
 
 #[test]
 fn legacy_obs_only_two_tuple_is_not_split_for_tuple_space() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let second = PyDict::new(py);
         second.set_item("pos", 1).unwrap();
         let result = (7i64, second).into_pyobject(py).unwrap().into_any();
@@ -101,7 +101,7 @@ fn legacy_obs_only_two_tuple_is_not_split_for_tuple_space() {
 
 #[test]
 fn legacy_single_step_done_can_map_to_truncated() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let info = PyDict::new(py);
         info.set_item("TimeLimit.truncated", true).unwrap();
         let result = (1i64, 1.0f64, true, info)
@@ -120,7 +120,7 @@ fn legacy_single_step_done_can_map_to_truncated() {
 
 #[test]
 fn legacy_vector_step_done_maps_each_time_limit_flag() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let info = PyDict::new(py);
         info.set_item("TimeLimit.truncated", vec![true, false])
             .unwrap();
@@ -169,7 +169,7 @@ fn pystr<'py>(py: Python<'py>, s: &str) -> Bound<'py, PyAny> {
 
 #[test]
 fn derive_autoreset_mode_table() {
-    Python::attach(|py| {
+    crate::gate::attach(|py| {
         let cases: Vec<(Bound<'_, PyAny>, Option<AutoresetMode>)> = vec![
             (
                 env_with_mode(py, Some(enum_like(py, pystr(py, "NextStep")))),
@@ -213,5 +213,28 @@ fn derive_autoreset_mode_table() {
                 ),
             }
         }
+    });
+}
+
+#[test]
+fn an_observation_that_is_a_pair_and_ends_in_a_dict_is_not_split() {
+    crate::gate::attach(|py| {
+        let eight = || DiscreteBuilder::new(8).build().unwrap();
+        let last = DictSpaceBuilder::new().insert("pos".to_owned(), eight());
+        let space = TupleSpaceBuilder::new()
+            .with(tuple_two_space())
+            .with(last.build().unwrap())
+            .build()
+            .unwrap();
+        let second = PyDict::new(py);
+        second.set_item("pos", 1).unwrap();
+        let pair = ((7i64, 3i64), second).into_pyobject(py).unwrap().into_any();
+
+        let (obs, info) = normalize_reset_result(py, pair.clone(), &space).unwrap();
+        assert!(obs.is(&pair) && info.cast::<PyDict>().unwrap().is_empty());
+
+        let with_info = (&pair, PyDict::new(py)).into_pyobject(py).unwrap();
+        let (obs, _) = normalize_reset_result(py, with_info.into_any(), &space).unwrap();
+        assert!(obs.is(&pair));
     });
 }

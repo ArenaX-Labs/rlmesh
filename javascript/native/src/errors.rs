@@ -3,17 +3,16 @@ use rlmesh::ErrorClass;
 use rlmesh_session::SessionError;
 use rlmesh_session::sdk::ErrorKind;
 
-/// An error the package throws with `code`: the message's first line carries it.
+/// The message's first line carries `code`, which the package puts on the error it throws.
 pub(super) fn error(code: &str, message: impl std::fmt::Display) -> Error {
     Error::new(Status::GenericFailure, format!("{code}\n{message}"))
 }
 
-/// A failure with no code of its own.
 pub(super) fn failed(message: impl std::fmt::Display) -> Error {
     error("FAILED", message)
 }
 
-/// A wrong argument: the package throws a `RangeError`.
+/// The package throws it as a `RangeError`.
 pub(super) fn invalid(message: impl std::fmt::Display) -> Error {
     error("RANGE", message)
 }
@@ -36,13 +35,14 @@ pub(super) fn session_err(err: SessionError) -> Error {
     }
 }
 
-/// What a call that its closing server gave up answers.
 pub(super) const SERVER_CLOSED: &str = "the server closed";
 
-/// An error of serving or running an environment or a model.
 pub(super) fn core_err(err: &rlmesh::Error) -> Error {
-    // The library classes a server that went away as an error of its code. Only the words tell.
+    // The library classes a server that went away like one that never answered. Only the words tell.
     let text = err.to_string();
+    if err.class() == ErrorClass::ConnectionError && text.contains(rlmesh::lockstep::WENT_AWAY) {
+        return error("DISCONNECTED", text);
+    }
     if [SERVER_CLOSED, "zenoh: session closed"]
         .iter()
         .any(|end| text.ends_with(end))

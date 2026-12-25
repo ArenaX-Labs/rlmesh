@@ -4,8 +4,7 @@ import hashlib
 from collections.abc import Mapping
 
 VOLATILE_INFO_KEYS = {"episode_ids"}
-# Runtime-reserved info keys that newer clients report on every step with a zero default and
-# older ones omit until nonzero; dropping the zero keeps one baseline valid across versions.
+# Older clients omit these until nonzero, so a zero is dropped to keep one baseline for all versions.
 ZERO_DEFAULT_INFO_KEYS = {"completed_episodes"}
 
 

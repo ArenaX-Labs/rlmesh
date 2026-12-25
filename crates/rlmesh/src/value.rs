@@ -1,5 +1,3 @@
-//! Values, metadata dictionaries and environment info.
-
 use indexmap::IndexMap;
 
 use crate::{Error, Result, Tensor};

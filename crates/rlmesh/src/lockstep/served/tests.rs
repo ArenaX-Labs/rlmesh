@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rlmesh_session::wire::{ParticipantId, TickLanes};
 use rlmesh_spaces::leaves::encode_leaf_slab;
-use rlmesh_spaces::{AutoresetMode, BoxBounds, BoxSpec, DType, SpaceKind, Tensor, UniformBounds};
+use rlmesh_spaces::{AutoresetMode, BoxBounds, BoxSpec, DType, SpaceKind, Tensor};
 
 use super::*;
 use crate::lockstep::map::GymEnvInfo;
@@ -14,10 +14,7 @@ pub(crate) fn space() -> SpaceSpec {
         shape: vec![2],
         dtype: DType::Float32,
         spec: Some(SpaceKind::Box(BoxSpec {
-            bounds: Some(BoxBounds::Uniform(UniformBounds {
-                low: -1e6,
-                high: 1e6,
-            })),
+            bounds: Some(BoxBounds::uniform(-1e6, 1e6, DType::Float32).expect("bounds")),
         })),
     }
 }
@@ -34,39 +31,33 @@ pub(crate) fn first(value: &SpaceValue) -> f32 {
     f32::from_le_bytes(tensor.to_contiguous_bytes()[..4].try_into().unwrap())
 }
 
-/// The lanes a plan named and the first value of each of its actions, by tick and lane.
 pub(crate) type Planned = (Vec<u32>, Vec<Vec<f32>>);
 
-/// A toy env: lane `l`'s observation is `[ticks since its reset, sum of its actions' first
-/// values]`, its reward the action's first value, and its episode ends after `ends_at` ticks.
+/// Lane `l` observes `[ticks since its reset, sum of its actions' first values]`, its reward is the
+/// action's first value, and its episode ends after `ends_at` ticks.
 pub(crate) struct Ticker {
     pub(crate) lanes: u32,
     pub(crate) subset: bool,
     pub(crate) ends_at: u64,
     pub(crate) pause: Duration,
-    /// Step `n` (1-based) takes this long instead of `pause`.
     pub(crate) stall_at: Option<(u64, Duration)>,
     pub(crate) render_pause: Duration,
-    /// Step `n` (1-based) holds its thread this long without yielding, as an env computing
-    /// in one poll does.
+    /// Without yielding, as an env computing in one poll does.
     pub(crate) holds_thread: Vec<(u64, Duration)>,
     pub(crate) fail_at: Option<u64>,
-    /// Step `n` (1-based) of each lane, once counted, waits for a permit.
     pub(crate) held_at: Option<(u64, Arc<tokio::sync::Semaphore>)>,
-    /// The next reset fails once it has reset its first lane.
     pub(crate) reset_fails: std::sync::atomic::AtomicBool,
-    /// Step `n` (1-based) panics.
     pub(crate) panics_at: Option<u64>,
-    /// Every plan panics after `pause`.
     pub(crate) plan_panics: bool,
-    /// Its answer to `steps_off_runtime`: yes unless a test sets it, since a paused clock does
-    /// not advance while a blocking thread runs.
+    /// A paused clock does not advance while a blocking thread runs.
     pub(crate) off_runtime: bool,
     pub(crate) state: Mutex<Vec<(u64, f32)>>,
     pub(crate) steps: AtomicU64,
     stepped: tokio::sync::Notify,
     pub(crate) plans: Mutex<Vec<Planned>>,
     pub(crate) renders: AtomicU64,
+    /// A render finds that this fired on its way to the env.
+    pub(crate) stops_in_render: Option<CancellationToken>,
     pub(crate) chunk: Option<i64>,
 }
 
@@ -91,11 +82,11 @@ impl Ticker {
             stepped: tokio::sync::Notify::new(),
             plans: Mutex::default(),
             renders: AtomicU64::new(0),
+            stops_in_render: None,
             chunk: None,
         }
     }
 
-    /// Waits until it has started `count` steps.
     pub(crate) async fn until_steps(&self, count: u64) {
         loop {
             let stepped = self.stepped.notified();
@@ -226,6 +217,10 @@ impl Served for Ticker {
 
     async fn render(&self, lane: u32) -> Result<Option<Vec<u8>>, EnvironmentError> {
         nap(self.render_pause).await;
+        if let Some(stop) = &self.stops_in_render {
+            stop.cancel();
+            return Err(GymError::Stopped.to_failure());
+        }
         self.renders.fetch_add(1, Ordering::SeqCst);
         let ticks = self.state.lock().unwrap()[lane as usize].0;
         Ok(Some(format!("frame {lane} {ticks}").into_bytes()))
@@ -253,7 +248,6 @@ impl Served for Ticker {
     }
 }
 
-/// Waits `pause` on the test's (paused) clock; nothing for zero.
 async fn nap(pause: Duration) {
     if !pause.is_zero() {
         tokio::time::sleep(pause).await;
@@ -272,7 +266,7 @@ pub(crate) fn served(env: Arc<Ticker>) -> GymEnv {
     GymEnv::new(env, map)
 }
 
-/// `ticks × lanes` actions whose first values are `firsts`, tick-major, as a play's commands.
+/// Tick-major, as a play's commands.
 pub(crate) fn commands(gym: &GymEnv, firsts: &[f32], lanes: usize) -> Vec<PartValues> {
     let values: Vec<SpaceValue> = firsts.iter().map(|&a| value(a, 0.0)).collect();
     let leaves = encode_leaf_slab(&values, &space()).unwrap();
@@ -502,7 +496,7 @@ async fn a_cancelled_play_stops_between_ticks() {
 }
 
 #[tokio::test]
-async fn a_stopped_server_s_env_gets_no_reset_step_or_plan() {
+async fn a_stopped_server_s_env_gets_no_reset_step_plan_or_render() {
     let mut toy = Ticker::new(1, 100);
     toy.chunk = Some(1);
     let env = Arc::new(toy);
@@ -529,12 +523,50 @@ async fn a_stopped_server_s_env_gets_no_reset_step_or_plan() {
             .await
             .map(drop),
         gym.plan(plan).await,
+        gym.render(0).await.map(drop),
     ];
     for refused in refused {
         assert!(matches!(refused, Err(GymError::Stopped)), "{refused:?}");
     }
     assert_eq!(*env.state.lock().unwrap(), before);
     assert!(env.plans.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_render_that_the_stop_overtakes_on_its_way_is_refused_as_the_server_s() {
+    let stop = CancellationToken::new();
+    let mut toy = Ticker::new(1, 100);
+    toy.stops_in_render = Some(stop.clone());
+    let gym = served(Arc::new(toy)).stopped_by(stop);
+    let refused = gym.render(0).await;
+    assert!(matches!(refused, Err(GymError::Stopped)), "{refused:?}");
+}
+
+#[tokio::test]
+async fn the_tick_a_server_is_stopped_in_leaves_without_a_render() {
+    let go = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut toy = Ticker::new(1, 100);
+    toy.held_at = Some((1, Arc::clone(&go)));
+    let env = Arc::new(toy);
+    let stop = CancellationToken::new();
+    let gym = served(Arc::clone(&env)).stopped_by(stop.clone());
+    let mut asked = play(&gym, 0, &[1.0; 3]);
+    asked.renders = vec![TickLanes {
+        tick: 0,
+        lanes: vec![0],
+    }];
+    let mut sent = Sent::default();
+    let cancel = CancellationToken::new();
+    let stopping = async {
+        env.until_steps(1).await;
+        stop.cancel();
+        go.add_permits(1);
+    };
+    let (played, ()) = tokio::join!(gym.play(asked, &mut sent, &cancel), stopping);
+
+    assert!(matches!(played, Err(GymError::Stopped)), "{played:?}");
+    assert_eq!(sent.0.iter().map(|ticks| ticks.count).sum::<u32>(), 1);
+    assert_eq!(env.renders.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -727,6 +759,28 @@ async fn a_play_after_an_episode_ended_on_the_last_tick_is_refused_until_a_step_
 }
 
 #[tokio::test]
+async fn a_play_after_a_single_step_that_ended_an_episode_is_refused() {
+    let env = Arc::new(Ticker::new(1, 1));
+    let gym = served(Arc::clone(&env));
+    let step = LockstepStep {
+        commands: commands(&gym, &[1.0], 1),
+        ..LockstepStep::default()
+    };
+    let ended = gym.handle(Request::Step(step)).await.unwrap();
+    assert_eq!(&ended.terminated[..], &[1]);
+    let stale = gym
+        .play(
+            play(&gym, 1, &[1.0]),
+            &mut Sent::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale.end.unwrap().stop, PlayStop::NotContinuous);
+    assert_eq!(env.steps.load(Ordering::SeqCst), 1, "nothing played");
+}
+
+#[tokio::test]
 async fn a_chunking_env_refuses_a_play_that_starts_inside_a_chunk() {
     let mut toy = Ticker::new(1, 100);
     toy.chunk = Some(3);
@@ -769,7 +823,6 @@ async fn a_play_renders_only_its_own_lanes() {
     assert_eq!(env.steps.load(Ordering::SeqCst), 0);
 }
 
-/// Records when each reply left, on the (paused) clock.
 #[derive(Default)]
 struct Timed(Vec<(u32, u32, tokio::time::Instant)>);
 
@@ -820,15 +873,13 @@ async fn a_slow_env_sends_each_tick_within_the_hold_and_a_fast_one_packs_them() 
     assert_eq!(last.count, 16);
 }
 
-/// Plays lane 0 of a two-lane `toy` through one direct link, its caller kept or dropped while the
-/// panicking call runs, then resets each lane through a fresh link.
 async fn a_fresh_link_after_a_panic(toy: Ticker, drop_caller: bool) {
     let env = Arc::new(toy);
     let gym = served(Arc::clone(&env));
     let mut lane0 = play(&gym, 0, &[1.0, 1.0]);
     lane0.lanes = vec![0];
     let gym: Arc<dyn LockstepHandler> = Arc::new(gym);
-    let link = crate::lockstep::exchange::DirectLink::new(Arc::downgrade(&gym));
+    let link = crate::lockstep::exchange::tests::link_to(&gym);
     let caller = tokio::spawn(async move {
         use crate::lockstep::exchange::LockstepLink;
         link.play(lane0, &mut Sent::default()).await
@@ -841,7 +892,7 @@ async fn a_fresh_link_after_a_panic(toy: Ticker, drop_caller: bool) {
         let err = caller.await.unwrap().expect_err("the call panicked");
         assert!(err.to_string().contains("panicked"), "{err}");
     }
-    let fresh = crate::lockstep::exchange::DirectLink::new(Arc::downgrade(&gym));
+    let fresh = crate::lockstep::exchange::tests::link_to(&gym);
     let reset = |lane: u32| {
         Request::Reset(LockstepReset {
             lanes: vec![lane],

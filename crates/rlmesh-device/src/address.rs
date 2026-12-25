@@ -3,28 +3,19 @@ use alloc::string::{String, ToString};
 use rlmesh_protocol::auth::AddressKey;
 use rlmesh_protocol::wire::{ParticipantId, SessionId};
 
-/// The session a host address without one names.
 pub const DEFAULT_SESSION: &str = "default";
-/// The tenant every local session runs in.
 pub const TENANT: &str = "local";
 
-/// A parsed address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Address {
-    /// The host's IP or name.
     pub host: String,
-    /// Its port, which every traffic class dials.
     pub port: u16,
-    /// The session's name or UUID.
     pub session: String,
-    /// The session's key.
     pub key: AddressKey,
-    /// A participant name, when the address carries one.
     pub name: Option<String>,
 }
 
-/// A host address, `host:port` (an IPv6 host keeps its brackets, as a Zenoh locator wants
-/// it), or `None`: the one port every traffic class dials.
+/// An IPv6 host keeps its brackets, as a Zenoh locator wants it.
 pub fn host_port(text: &str) -> Option<(String, u16)> {
     let (host, port) = text.rsplit_once(':')?;
     let port: u16 = port.parse().ok()?;
@@ -34,16 +25,11 @@ pub fn host_port(text: &str) -> Option<(String, u16)> {
     Some((host.to_string(), port))
 }
 
-/// Why an address was refused: its key's own reason (an unknown critical extension names its
-/// tag), or a shape that is not `host:port[/session]#key[/name]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddressError {
-    /// Not `host:port[/session]#key[/name]`.
     Shape,
-    /// The session is neither a name of `[A-Za-z0-9._-]` nor a UUID, or its name starts with
-    /// `_`, which is reserved.
+    /// A leading `_` is reserved.
     Session,
-    /// The key after `#` was refused.
     Key(rlmesh_protocol::auth::address::AddressKeyError),
 }
 
@@ -59,10 +45,6 @@ impl core::fmt::Display for AddressError {
     }
 }
 
-/// Parses `text`, or why it is not an address with its key.
-///
-/// # Errors
-/// [`AddressError`].
 pub fn parse(text: &str) -> Result<Address, AddressError> {
     let shape = parse_shape(text).ok_or(AddressError::Shape)?;
     let (host, port, session, key, name) = shape;

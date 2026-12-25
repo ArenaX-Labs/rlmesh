@@ -1,5 +1,3 @@
-//! `run`: a model against an environment, with the program's hooks.
-
 use std::time::Duration;
 
 use napi::bindgen_prelude::Either;
@@ -20,7 +18,7 @@ use crate::errors::{core_err, invalid};
 use crate::model::NativeModel;
 use crate::value::Js;
 
-/// One step of a run. The values cross only when they are read.
+/// The values cross only when they are read.
 #[napi]
 pub struct NativeStep(StepEvent);
 
@@ -63,7 +61,6 @@ impl NativeStep {
         Js(Value::Dict(self.0.info.clone()))
     }
 
-    /// The observation's value under `role`, and its shape when it is an array.
     #[napi]
     pub fn read(&self, role: String) -> Result<Read> {
         let item = if role.starts_with("image/") {
@@ -90,7 +87,7 @@ pub struct Read {
     pub shape: Vec<u32>,
 }
 
-/// What a hook asked for: `episode` or `run` to end.
+/// `end` is `episode` or `run`.
 #[napi(object, object_to_js = false)]
 pub struct Ending {
     pub end: Option<String>,
@@ -126,7 +123,7 @@ struct Hooks {
 }
 
 /// A hook's own error ends the run. The package rethrows it, so the text here is not seen.
-fn thrown(error: crate::call::Thrown) -> Error {
+fn rethrown(error: crate::call::Thrown) -> Error {
     error.in_model()
 }
 
@@ -139,7 +136,7 @@ impl RunHooks for Hooks {
             index: episode,
             seed,
         };
-        let ending = ask(hook, started, &self.stop, Duration::ZERO)?.map_err(thrown)?;
+        let ending = ask(hook, started, &self.stop, Duration::ZERO)?.map_err(rethrown)?;
         Ok(ending.flow())
     }
 
@@ -148,7 +145,7 @@ impl RunHooks for Hooks {
             return Ok(Flow::Continue);
         };
         let step = NativeStep(event.clone());
-        let ending = ask(hook, step, &self.stop, Duration::ZERO)?.map_err(thrown)?;
+        let ending = ask(hook, step, &self.stop, Duration::ZERO)?.map_err(rethrown)?;
         Ok(ending.flow())
     }
 
@@ -156,7 +153,7 @@ impl RunHooks for Hooks {
         let Some(hook) = &self.hooks.episode_end else {
             return Ok(());
         };
-        ask(hook, result.into(), &self.stop, Duration::ZERO)?.map_err(thrown)
+        ask(hook, result.into(), &self.stop, Duration::ZERO)?.map_err(rethrown)
     }
 }
 
@@ -193,7 +190,6 @@ impl From<&EpisodeResult> for Episode {
     }
 }
 
-/// What the run had to put up with between the model and the environment.
 #[napi(object, object_from_js = false)]
 pub struct Advisory {
     /// `info` or `caution`.
@@ -239,7 +235,6 @@ impl From<&RunResult> for Results {
 
 #[napi(object, object_to_js = false)]
 pub struct Options {
-    /// One for each episode.
     pub seeds: Vec<i64>,
     pub max_episode_steps: Option<u32>,
     pub instruction: Option<String>,
@@ -261,7 +256,6 @@ impl Options {
     }
 }
 
-/// Stops a run, from the JS thread.
 #[napi]
 #[derive(Clone, Default)]
 pub struct NativeStop {
@@ -283,13 +277,11 @@ impl NativeStop {
     }
 }
 
-/// One side of a run: at an address, or of this program.
 enum Side<S, L> {
     Served(S),
     Local(L),
 }
 
-/// Runs `model`, one of this program or the address of a served one, against `env`, likewise.
 #[napi]
 pub async fn run_model(
     model: Either<String, NativeModel>,

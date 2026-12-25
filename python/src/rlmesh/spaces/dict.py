@@ -10,23 +10,16 @@ from .._rlmesh import dict_space_spec
 from .._value_conversion import ValueBridge
 from ..specs import SpaceSpec
 from ..types import Value
-from ._base import NewOutputT, Space
-from ._internals import EMPTY_SPACE_MAPPING, require_spec_kind, spec_details
+from ._base import NewOutputT, Space, native_space
+from ._internals import require_spec_kind, spec_details
 
 
 @final
 class Dict(Space[Value]):
-    """Mapping of named child spaces.
-
-    Exposes read-only mapping access over its children, mirroring
-    ``gymnasium.spaces.Dict``: index a child by name (``space["obs"]``), iterate
-    names (``for name in space``), test membership (``"obs" in space``), take
-    ``len(space)``, and read ``keys()`` / ``values()`` / ``items()``. The
-    children are immutable (a ``MappingProxyType``); build a new ``Dict`` to
-    change them.
+    """Named child spaces, readable as a mapping (``space["obs"]``) and never changed.
 
     Args:
-        spaces: Mapping of child spaces, or an existing native ``SpaceSpec``.
+        spaces: The children by name, or a native spec.
     """
 
     __slots__ = ("spaces",)
@@ -42,11 +35,9 @@ class Dict(Space[Value]):
             spec = dict_space_spec(entries)
         super().__init__(spec)
         details = spec_details(spec)
-        raw_spaces = cast(
-            Mapping[str, SpaceSpec], details.get("spaces", EMPTY_SPACE_MAPPING)
-        )
+        raw_spaces = cast(Mapping[str, SpaceSpec], details.get("spaces", {}))
         self.spaces = MappingProxyType(
-            {key: _space_from_spec(child) for key, child in raw_spaces.items()}
+            {key: native_space(child) for key, child in raw_spaces.items()}
         )
 
     def keys(self) -> KeysView[str]:
@@ -82,9 +73,3 @@ class Dict(Space[Value]):
             }
         )
         return cast(Space[NewOutputT], self)
-
-
-def _space_from_spec(spec: SpaceSpec) -> Space[Value]:
-    from ._registry import space_from_spec
-
-    return space_from_spec(spec)

@@ -2,7 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::adapters::AdapterResolutionError;
-use crate::env::error::{EnvError, EnvErrorCode};
+use crate::env::error::EnvRuntimeError;
 
 /// The result type used throughout this crate: `Result<T, `[`Error`]`>`.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -360,11 +360,6 @@ impl Error {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn invalid_address(message: impl fmt::Display) -> Self {
-        Self::invalid_argument(format!("invalid address: {message}"))
-    }
-
     pub(crate) fn server(message: impl fmt::Display) -> Self {
         Self::Internal(format!("server error: {message}"))
     }
@@ -441,17 +436,6 @@ pub(crate) fn dial_failure(err: Error, peer: &str, address: &str, hint: &str) ->
     }
 }
 
-pub(crate) fn join_results<T>(a: Result<T>, b: Result<()>, ctx: &str) -> Result<T> {
-    match (a, b) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(err), Ok(())) => Err(err),
-        (Ok(_), Err(err)) => Err(err),
-        (Err(a_err), Err(b_err)) => Err(Error::Internal(format!(
-            "{ctx}: {a_err}; close hook failed: {b_err}"
-        ))),
-    }
-}
-
 impl fmt::Display for ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -473,8 +457,7 @@ impl fmt::Display for EnvironmentError {
 impl std::error::Error for EnvironmentError {}
 
 impl EnvironmentError {
-    /// Whether a render that failed with this leaves only that frame missing: the env's own
-    /// failure, not a timeout, a cancellation, a closed env or a crash.
+    /// The env's own failure, not a timeout, a cancellation, a closed env or a crash.
     pub(crate) fn misses_only_the_frame(&self) -> bool {
         !matches!(
             self.code,
@@ -510,21 +493,41 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn map_env_error_code(code: EnvErrorCode) -> ErrorCode {
-    match code {
-        EnvErrorCode::InvalidAction => ErrorCode::InvalidAction,
-        EnvErrorCode::Unsupported => ErrorCode::Unsupported,
-        EnvErrorCode::Internal => ErrorCode::Internal,
+impl EnvironmentError {
+    pub(crate) fn invalid_action(message: impl Into<String>) -> Self {
+        Self::of(ErrorCode::InvalidAction, message, true)
+    }
+
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
+        Self::of(ErrorCode::Internal, message, false)
+    }
+
+    pub(crate) fn of(code: ErrorCode, message: impl Into<String>, is_recoverable: bool) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            is_recoverable,
+            class: None,
+        }
     }
 }
 
-impl EnvironmentError {
-    pub(crate) fn from_wire(value: EnvError) -> Self {
-        Self {
-            code: map_env_error_code(value.code),
-            message: value.message,
-            is_recoverable: value.is_recoverable,
-            class: None,
+impl From<EnvRuntimeError> for EnvironmentError {
+    fn from(error: EnvRuntimeError) -> Self {
+        match error {
+            EnvRuntimeError::InvalidSpace(message) | EnvRuntimeError::InvalidValue(message) => {
+                Self::invalid_action(message)
+            }
+            EnvRuntimeError::Runtime(message) => Self::internal(message),
+            EnvRuntimeError::Recoverable(message) => Self::of(ErrorCode::Internal, message, true),
+            EnvRuntimeError::Raised {
+                class,
+                message,
+                recoverable,
+            } => Self {
+                class: Some(class),
+                ..Self::of(ErrorCode::Internal, message, recoverable)
+            },
         }
     }
 }
@@ -534,11 +537,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsupported_env_code_survives_the_wire_mapping() {
-        let wire = EnvError::new(EnvErrorCode::Unsupported, "no render");
-        let error = EnvironmentError::from_wire(wire);
-        assert_eq!(error.code, ErrorCode::Unsupported);
-        assert_eq!(error.code.as_str(), "UNSUPPORTED");
+    fn an_error_code_is_written_as_its_label() {
+        for (code, label) in [
+            (ErrorCode::Timeout, "TIMEOUT"),
+            (ErrorCode::InvalidAction, "INVALID_ACTION"),
+            (ErrorCode::Closed, "CLOSED"),
+        ] {
+            assert_eq!(code.to_string(), label);
+        }
+    }
+
+    #[test]
+    fn an_envs_failure_keeps_its_text_class_and_recoverability() {
+        let raised = |recoverable| EnvRuntimeError::Raised {
+            class: "ValueError".into(),
+            message: "why".into(),
+            recoverable,
+        };
+        for (error, code, recoverable, class) in [
+            (
+                EnvRuntimeError::InvalidSpace("why".into()),
+                ErrorCode::InvalidAction,
+                true,
+                None,
+            ),
+            (
+                EnvRuntimeError::InvalidValue("why".into()),
+                ErrorCode::InvalidAction,
+                true,
+                None,
+            ),
+            (
+                EnvRuntimeError::Runtime("why".into()),
+                ErrorCode::Internal,
+                false,
+                None,
+            ),
+            (
+                EnvRuntimeError::Recoverable("why".into()),
+                ErrorCode::Internal,
+                true,
+                None,
+            ),
+            (raised(true), ErrorCode::Internal, true, Some("ValueError")),
+            (
+                raised(false),
+                ErrorCode::Internal,
+                false,
+                Some("ValueError"),
+            ),
+        ] {
+            let error = EnvironmentError::from(error);
+            assert_eq!(
+                (error.code, error.message.as_str(), error.is_recoverable),
+                (code, "why", recoverable)
+            );
+            assert_eq!(error.class.as_deref(), class);
+        }
     }
 
     #[test]
@@ -563,7 +618,6 @@ mod tests {
             (Error::Os("exists".into()), "exists"),
             (Error::Connection("reset".into()), "reset"),
             (Error::invalid_argument("bad seed"), "bad seed"),
-            (Error::invalid_address("nope"), "invalid address: nope"),
             (
                 Error::Timeout(Duration::from_secs(5), None),
                 "operation timed out after 5s",
@@ -623,7 +677,7 @@ mod tests {
                 C::ProtocolException,
             ),
             (Error::server("x"), false, false, C::RLMeshException),
-            (Error::invalid_address("x"), false, false, C::ValueError),
+            (Error::invalid_argument("x"), false, false, C::ValueError),
             (Error::Cancelled, false, false, C::KeyboardInterrupt),
         ] {
             assert_eq!(

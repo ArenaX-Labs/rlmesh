@@ -8,7 +8,7 @@ try:
     from rich.console import Console
     from rich.panel import Panel
     from rich.table import Table
-except ImportError:  # pragma: no cover - optional presentation dependency
+except ImportError:
     box = None
     Console = None
     Panel = None

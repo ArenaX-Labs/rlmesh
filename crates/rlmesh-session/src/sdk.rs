@@ -1,42 +1,27 @@
-//! What every language binding shares (Python's extension, the Node addon):
-//! the embedded host, joining as a robot, binding a controller, recording,
-//! closing them, a robot's published fields, a due command's fields, a
-//! controller's run-time options, the loop timer, link health and the names
-//! errors and statuses carry. A binding only converts values to and from its
-//! language.
-
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
 
 use crate::address::{Address, HostingOptions, Placed, SessionAddress, place_with};
-use crate::controller::{Controller, ControllerConfig, ControllerError};
+use crate::controller::Controller;
 use crate::edge::{Due, EdgeConfig, EdgeError, EdgeMode, Published, Rejection, Robot};
 use crate::error::SessionError;
-use crate::participant::{LIVE_WAIT, NameRefusals, OwnSeats};
+use crate::participant::{LIVE_WAIT, LocalLatch, NameRefusals, OwnSeats};
 use crate::spec::apply::Tensor;
-use crate::spec::bind::Dir;
-use crate::spec::controller::Allow;
-use crate::spec::{BindError, ControllerSpec, RunOptions};
-use crate::wire::{CtlStatus, DType, PriorityClass, ReasonCode, Role};
+use crate::wire::{CtlStatus, PriorityClass, ReasonCode, Role, SessionId, TenantId};
 
-/// How a binding reports a [`SessionError`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The host refused a verb: its status (`LEASE_BUSY`).
     Refused(String),
-    /// Nothing answered in time.
     Timeout,
-    /// The value or the part named is wrong.
     Value,
-    /// Anything else.
     Session,
 }
 
 impl ErrorKind {
-    /// The kind of `err`.
     pub fn of(err: &SessionError) -> Self {
         match err {
             SessionError::Rejected(refusal) | SessionError::Unverified(refusal) => {
@@ -68,17 +53,14 @@ fn snake(camel: &str, upper: bool) -> String {
     out
 }
 
-/// A refusal's status as bindings name it (`LEASE_BUSY`).
 pub fn status_name(status: CtlStatus) -> String {
     snake(&format!("{status:?}"), true)
 }
 
-/// An edge rejection's reason as bindings name it (`too_old`).
 pub fn rejection_name(reason: Rejection) -> String {
     snake(&format!("{reason:?}"), false)
 }
 
-/// An edge mode's name (`driving`).
 pub fn mode_name(mode: EdgeMode) -> &'static str {
     match mode {
         EdgeMode::Idle => "idle",
@@ -89,12 +71,10 @@ pub fn mode_name(mode: EdgeMode) -> &'static str {
     }
 }
 
-/// A reason code as bindings name it (`robot_lost`).
 pub fn reason_name(code: ReasonCode) -> String {
     code.name().to_ascii_lowercase()
 }
 
-/// Every edge mode, in ladder order.
 pub const EDGE_MODES: [EdgeMode; 5] = [
     EdgeMode::Idle,
     EdgeMode::Driving,
@@ -103,122 +83,16 @@ pub const EDGE_MODES: [EdgeMode; 5] = [
     EdgeMode::Estop,
 ];
 
-/// A priority class by name.
-pub fn priority(name: &str) -> Result<PriorityClass, String> {
-    match name {
-        "safety" => Ok(PriorityClass::Safety),
-        "operator" => Ok(PriorityClass::Operator),
-        "model" => Ok(PriorityClass::Model),
-        "scripted" => Ok(PriorityClass::Scripted),
-        other => Err(format!(
-            "priority {other:?}: safety, operator, model or scripted"
-        )),
-    }
-}
-
-/// A refusal's problems as `(code, "input" | "action", entry)`.
-pub fn bind_problems(err: &BindError) -> Vec<(&'static str, &'static str, String)> {
-    match err {
-        BindError::Refused(refusal) => refusal
-            .problems
-            .iter()
-            .map(|p| {
-                let dir = match p.dir {
-                    Dir::In => "input",
-                    Dir::Out => "action",
-                };
-                (p.code.name(), dir, p.entry.clone())
-            })
-            .collect(),
-        BindError::Options(_) => Vec::new(),
-    }
-}
-
-/// One array from a binding: a numeric dtype by name, a shape and packed
-/// native-endian bytes that fill it.
-pub fn tensor(entry: &str, dtype: &str, shape: Vec<u32>, data: Vec<u8>) -> Result<Tensor, String> {
-    let dtype = DType::from_name(dtype)
-        .filter(|d| *d != DType::Utf8)
-        .ok_or_else(|| format!("{entry}: dtype {dtype} is not numeric"))?;
-    let elements: u64 = shape.iter().map(|d| u64::from(*d)).product();
-    if elements.checked_mul(dtype.size()) != u64::try_from(data.len()).ok() {
-        return Err(format!(
-            "{entry}: {} bytes for {} {shape:?}",
-            data.len(),
-            dtype.name()
-        ));
-    }
-    Ok(Tensor { dtype, shape, data })
-}
-
-/// A controller's run-time options. Maps are applied sorted, so errors
-/// come in a stable order.
-pub struct BindOptions<'a> {
-    /// The controller's participant id.
-    pub name: &'a str,
-    /// The robot to bind to; `None`: the session's view of every robot
-    /// (each under its name; actions name theirs, `gimbal-1:servos`).
-    pub robot: Option<&'a str>,
-    /// A subtree every `at` is under.
-    pub under: Option<&'a str>,
-    /// Explicit paths, by entry.
-    pub at: Vec<(String, String)>,
-    /// Entries matched by position.
-    pub positional: &'a [String],
-    /// Allowed conversions, by name.
-    pub allow: &'a [String],
-    /// Selector captures.
-    pub captures: Vec<(String, String)>,
-}
-
-impl BindOptions<'_> {
-    /// The options as the binder takes them.
-    pub fn run_options(mut self) -> Result<RunOptions, String> {
-        let mut options = RunOptions::named(self.name);
-        if let Some(robot) = self.robot {
-            options = options.robot(robot)?;
-        }
-        if let Some(under) = self.under {
-            options = options.under(under)?;
-        }
-        self.at.sort();
-        for (entry, path) in &self.at {
-            options = options.at(entry, path)?;
-        }
-        for entry in self.positional {
-            options = options.positional(entry);
-        }
-        for name in self.allow {
-            let conversion = Allow::from_name(name)
-                .ok_or_else(|| format!("allow: unknown conversion {name:?}"))?;
-            options = options.allow(conversion);
-        }
-        self.captures.sort();
-        for (capture, value) in &self.captures {
-            options = options.capture(capture, value)?;
-        }
-        Ok(options)
-    }
-}
-
-/// A session placed by the hosting rule (`address::place`): hosted in
-/// this process, on a local TCP port and this process's
-/// `CLOCK_MONOTONIC`, or joined when another process holds it.
 pub struct EmbeddedHost {
     address: SessionAddress,
     placed: tokio::sync::Mutex<Option<Placed>>,
 }
 
 impl EmbeddedHost {
-    /// Places the session `address` names (`":0"`: hosted here on an
-    /// OS-assigned port); leases in a session hosted here lapse
-    /// `lease_grace` after their holder's last heartbeat.
     pub async fn start(address: &Address, lease_grace: Duration) -> Result<Self, SessionError> {
         Self::start_with(address, lease_grace, &HostingOptions::default()).await
     }
 
-    /// [`Self::start`], a session hosted here run with `options` (its board
-    /// data path).
     pub async fn start_with(
         address: &Address,
         lease_grace: Duration,
@@ -231,13 +105,10 @@ impl EmbeddedHost {
         })
     }
 
-    /// What participants join.
     pub fn address(&self) -> &SessionAddress {
         &self.address
     }
 
-    /// Its participants' link health, when this process hosts the session
-    /// (empty otherwise): as of the host's last health interval.
     pub async fn health(&self) -> Vec<crate::ParticipantHealth> {
         match self.placed.lock().await.as_ref() {
             Some(placed) => placed.health().await,
@@ -245,7 +116,6 @@ impl EmbeddedHost {
         }
     }
 
-    /// Stops the host, if this process runs it (participants see it leave).
     pub async fn close(&self) -> Result<(), SessionError> {
         if let Some(mut placed) = self.placed.lock().await.take() {
             placed.close().await?;
@@ -254,9 +124,7 @@ impl EmbeddedHost {
     }
 }
 
-/// Joins as robot `name` and declares `robot_json` (the authored map). Every
-/// robot `name` this process joins to one host shares its e-stop latch, so a
-/// stop outlives a rejoin until it is cleared locally.
+/// A stop this process set and has not cleared goes with `name` into any session.
 pub async fn connect_robot(
     address: &SessionAddress,
     name: &str,
@@ -266,17 +134,18 @@ pub async fn connect_robot(
     join_robot(address, name, robot_json, timeout, None).await
 }
 
+struct Before {
+    own: OwnSeats,
+    latch: Arc<LocalLatch>,
+}
+
 async fn join_robot(
     address: &SessionAddress,
     name: &str,
     robot_json: &str,
     timeout: Duration,
-    own: Option<OwnSeats>,
+    before: Option<&Before>,
 ) -> Result<Robot, EdgeError> {
-    let latch = address
-        .credential()
-        .ok()
-        .map(|c| process_latch(*c.host_static(), name));
     let participant = address
         .join_with(
             name,
@@ -284,26 +153,43 @@ async fn join_robot(
             PriorityClass::Scripted,
             timeout,
             |config| {
-                config.latch = latch;
-                config.own = own;
+                let host = address.credential().map(|c| *c.host_static());
+                config.latch = host.ok().map(|host| {
+                    let latch = process_latch(address, host, name);
+                    let mut stop = before.and_then(|b| b.latch.own());
+                    if before.is_none() {
+                        each_other_latch(name, &latch, |other, _| {
+                            stop = stop.take().or(other.own())
+                        });
+                    }
+                    if let Some(stop) = stop.filter(|_| latch.own().is_none()) {
+                        latch.latch(stop);
+                    }
+                    latch
+                });
+                config.own = before.map(|b| b.own.clone());
             },
         )
         .await?;
-    Robot::declare(participant, robot_json, EdgeConfig::default()).await
+    let robot = Robot::declare(participant, robot_json, EdgeConfig::default()).await?;
+    if before.is_none() {
+        let participant = robot.participant();
+        // Again: the program may have stopped an earlier robot while this one joined.
+        each_other_latch(name, &participant.estop_latch(), |other, open| {
+            participant.take_over_stop(other, open);
+        });
+    }
+    Ok(robot)
 }
 
-/// The robot a binding drives: read on every call, swapped by
-/// [`keep_joined`] when it rejoins, emptied when it closes.
 pub type RobotSlot = Arc<std::sync::Mutex<Option<Arc<Robot>>>>;
 
 const REJOIN_ATTACH: Duration = Duration::from_secs(5);
 const PRESENCE_CHECK: Duration = Duration::from_millis(250);
-/// A host unheard for this long is gone. One that restarted between two checks shows no other
-/// sign, since nothing it sends verifies any more.
+/// A host that restarted between two checks shows no other sign: what it sends no longer verifies.
 const HOST_SILENT: Duration = Duration::from_secs(5);
 
-/// How long a host has been silent, counted only while this process ran: one that was frozen
-/// heard nothing either, and wakes to look again before it judges.
+/// Counted only while this process ran: one that was frozen looks again before it judges.
 #[derive(Default)]
 struct Silence {
     heard_ns: i64,
@@ -312,7 +198,6 @@ struct Silence {
 }
 
 impl Silence {
-    /// One check, every [`PRESENCE_CHECK`]: whether the host, last heard at `heard_ns`, is gone.
     fn gone(&mut self, now_ns: i64, heard_ns: i64) -> bool {
         let since = now_ns.saturating_sub(self.checked_ns);
         let since = Duration::from_nanos(u64::try_from(since).unwrap_or(0));
@@ -348,13 +233,7 @@ fn dropped(robot: &Robot, silence: &mut Silence) -> Option<bool> {
     })
 }
 
-/// Keeps the robot in `slot` joined to the session at `address`: when the host
-/// drops it or goes away and comes back, it joins again as `name`, declares
-/// `robot_json` and is swapped into `slot`, so the binding's next call uses it. A
-/// command group the old robot drove answers its first `due` on the new one with
-/// its safe behaviour ([`Robot::follow`]). Runs until the slot empties or another
-/// process takes the name over, seen in the session or when this one joins again: the
-/// robot in the slot then gives up, and its next calls say so ([`Robot::give_up`]).
+/// A group the old robot drove first answers with its safe behaviour on the new one.
 pub fn keep_joined(
     slot: RobotSlot,
     address: SessionAddress,
@@ -367,7 +246,7 @@ pub fn keep_joined(
         let mut silence = Silence::default();
         loop {
             tick.tick().await;
-            let Some(robot) = current(&slot) else {
+            let Some(robot) = current(&slot).clone() else {
                 return;
             };
             match dropped(&robot, &mut silence) {
@@ -385,10 +264,10 @@ pub fn keep_joined(
     })
 }
 
-fn current(slot: &RobotSlot) -> Option<Arc<Robot>> {
+/// The robot in `slot`, which nothing swaps or closes while this is held.
+pub fn current(slot: &RobotSlot) -> std::sync::MutexGuard<'_, Option<Arc<Robot>>> {
     slot.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
 }
 
 fn taken_over(robot: &Robot, name: &str) {
@@ -396,36 +275,40 @@ fn taken_over(robot: &Robot, name: &str) {
     robot.give_up();
 }
 
-/// Joins again until it has, and swaps the new robot into `slot`: `false` when the slot emptied
-/// or another process has the name.
 async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_json: &str) -> bool {
-    let own = OwnSeats::default();
-    if let Some(robot) = current(slot) {
-        own.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(robot.participant().seat());
-    }
+    let Some(robot) = current(slot).clone() else {
+        return false;
+    };
+    let seat = robot.participant().seat();
+    let before = Before {
+        own: Arc::new(Mutex::new(seat.into_iter().collect())),
+        latch: robot.participant().estop_latch(),
+    };
+    drop(robot);
     let mut refusals = NameRefusals::default();
     loop {
         if current(slot).is_none() {
             return false;
         }
-        let joined = join_robot(address, name, robot_json, REJOIN_ATTACH, Some(own.clone())).await;
+        let joined = join_robot(address, name, robot_json, REJOIN_ATTACH, Some(&before)).await;
         match joined {
             Ok(robot) => {
                 let mut held = slot
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(before) = held.as_ref() else {
+                let Some(old) = held.as_ref() else {
                     return false;
                 };
-                robot.follow(before);
-                *held = Some(Arc::new(robot));
+                robot.follow(old);
+                let robot = Arc::new(robot);
+                *held = Some(robot.clone());
+                robot.participant().take_over_stop(&before.latch, false);
                 tracing::info!(robot = %name, "joined again");
                 return true;
             }
             Err(EdgeError::Session(SessionError::TakenOver(_))) => {
-                if let Some(robot) = current(slot) {
+                let robot = current(slot).clone();
+                if let Some(robot) = robot {
                     taken_over(&robot, name);
                 }
                 return false;
@@ -446,22 +329,33 @@ async fn rejoin(slot: &RobotSlot, address: &SessionAddress, name: &str, robot_js
     }
 }
 
-fn process_latch(home: [u8; 32], name: &str) -> Arc<crate::participant::LocalLatch> {
-    type Latches =
-        std::collections::HashMap<([u8; 32], String), Arc<crate::participant::LocalLatch>>;
-    static LATCHES: std::sync::OnceLock<std::sync::Mutex<Latches>> = std::sync::OnceLock::new();
+type Session = ([u8; 32], TenantId, SessionId);
+type Latches = HashMap<String, HashMap<Session, Arc<LocalLatch>>>;
+static LATCHES: LazyLock<Mutex<Latches>> = LazyLock::new(Mutex::default);
+
+fn latches() -> MutexGuard<'static, Latches> {
     LATCHES
-        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry((home, name.to_string()))
-        .or_default()
-        .clone()
 }
 
-/// Publishes one sample from its fields' bytes, in declaration order: a
-/// lone field already packed (a multiple of 8 bytes) is sent without a
-/// further copy.
+fn process_latch(address: &SessionAddress, host: [u8; 32], name: &str) -> Arc<LocalLatch> {
+    let session = (host, address.tenant.clone(), address.session);
+    let mut latches = latches();
+    let sessions = latches.entry(name.to_string()).or_default();
+    sessions.entry(session).or_default().clone()
+}
+
+/// `f` gets each stop, and whether its robot is still open.
+fn each_other_latch(name: &str, mine: &Arc<LocalLatch>, mut f: impl FnMut(&LocalLatch, bool)) {
+    let latches = latches();
+    for other in latches.get(name).into_iter().flat_map(HashMap::values) {
+        if !Arc::ptr_eq(other, mine) {
+            f(other, Arc::strong_count(other) > 1);
+        }
+    }
+}
+
 pub fn publish(
     robot: &Published,
     path: &str,
@@ -480,7 +374,6 @@ pub fn publish(
     }
 }
 
-/// A due command's fields by name, or `None` without a command.
 pub fn due_fields(robot: &Robot, due: &Due) -> Result<Option<Vec<(String, Tensor)>>, String> {
     let (Some(action), Some(command)) = (
         &due.action,
@@ -508,8 +401,7 @@ pub fn due_fields(robot: &Robot, due: &Due) -> Result<Option<Vec<(String, Tensor
     Ok(Some(fields))
 }
 
-/// The inputs a due command's chunk was computed from: `(path, seq_first,
-/// seq_last)`, with the robot's paths.
+/// Path, first seq, last seq.
 pub fn due_based_on(robot: &Robot, due: &Due) -> Vec<(String, u64, u64)> {
     due.action
         .iter()
@@ -523,13 +415,12 @@ pub fn due_based_on(robot: &Robot, due: &Due) -> Vec<(String, u64, u64)> {
         .collect()
 }
 
-/// What a closed robot still owes its control loop: each command group a command drove answers
-/// one more `due` with its safe behaviour, and then the robot is closed to it.
+/// What a closed robot still owes its loop: one safe behaviour per group a command drove.
 #[derive(Debug, Default)]
 pub struct Parting(std::sync::Mutex<Vec<(Vec<String>, Due)>>);
 
 impl Parting {
-    /// Empties `slot` and keeps what its robot owes: whoever finds the slot empty finds it here.
+    /// Whoever finds the slot empty finds here what its robot owes.
     pub fn close(&self, slot: &RobotSlot) -> Option<Arc<Robot>> {
         let mut held = slot
             .lock()
@@ -539,13 +430,11 @@ impl Parting {
         Some(robot)
     }
 
-    /// The parts whose safe behaviour is still owed ([`Robot::standing`] of a closed robot).
     pub fn standing(&self) -> Vec<String> {
         let owed = self.owed();
         owed.iter().map(|(_, due)| due.path.clone()).collect()
     }
 
-    /// The safe behaviour `path`'s group still owes, once.
     pub fn due(&self, path: &str) -> Option<Due> {
         let mut owed = self.owed();
         let at = owed
@@ -561,191 +450,22 @@ impl Parting {
     }
 }
 
-/// Detaches a robot no other call holds, and its name is free when this returns;
-/// one still shared is dropped (its presence withdrawn) when the last call returns.
-pub async fn close_robot(robot: Arc<Robot>) -> Result<(), SessionError> {
-    match Arc::try_unwrap(robot) {
-        Ok(robot) => robot.detach().await,
-        Err(_) => Ok(()),
-    }
-}
-
-/// Why [`bind_controller`] failed.
-#[derive(Debug, thiserror::Error)]
-pub enum BindControllerError {
-    /// The controller spec does not parse.
-    #[error("binding refused: {0}")]
-    Spec(String),
-    /// Joining or binding failed.
-    #[error(transparent)]
-    Controller(#[from] ControllerError),
-}
-
-/// Joins as controller `name` at `priority`, waits for the robot's parts, binds
-/// `spec_json` with `options` and declares the binding. A refused
-/// controller leaves the session.
-pub async fn bind_controller(
-    address: &SessionAddress,
-    name: &str,
-    spec_json: &str,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<Controller, BindControllerError> {
-    bind_controller_with(address, name, spec_json, None, options, priority, timeout)
-        .await
-        .map(|(controller, _)| controller)
-}
-
-/// [`bind_controller`] for a controller that also publishes annotations: it joins as a
-/// controller and an embodiment, declares `publishes_json` (an authored map of
-/// parts, none commandable) under its own name, and returns their publishers.
-/// Its own parts are never bound to it; other controllers may read them.
-pub async fn bind_controller_publishing(
-    address: &SessionAddress,
-    name: &str,
-    spec_json: &str,
-    publishes_json: &str,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<(Controller, Published), BindControllerError> {
-    let (controller, published) = bind_controller_with(
-        address,
-        name,
-        spec_json,
-        Some(publishes_json),
-        options,
-        priority,
-        timeout,
-    )
-    .await?;
-    let published =
-        published.ok_or_else(|| BindControllerError::Spec(format!("{name}: no parts")))?;
-    Ok((controller, published))
-}
-
-async fn bind_controller_with(
-    address: &SessionAddress,
-    name: &str,
-    spec_json: &str,
-    publishes_json: Option<&str>,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<(Controller, Option<Published>), BindControllerError> {
-    let spec = ControllerSpec::parse(spec_json)
-        .map_err(|why| BindControllerError::Spec(format!("{name}: {why}")))?;
-    bind_built_controller(
-        address,
-        name,
-        &spec,
-        publishes_json,
-        options,
-        priority,
-        timeout,
-    )
-    .await
-}
-
-/// [`bind_controller`] (with `publishes_json`, [`bind_controller_publishing`]) for
-/// a controller already built.
-pub async fn bind_built_controller(
-    address: &SessionAddress,
-    name: &str,
-    spec: &ControllerSpec,
-    publishes_json: Option<&str>,
-    options: &RunOptions,
-    priority: PriorityClass,
-    timeout: Duration,
-) -> Result<(Controller, Option<Published>), BindControllerError> {
-    if let Some(json) = publishes_json {
-        let commandable = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(json)
-            .map_err(|why| BindControllerError::Spec(format!("{name}: publishes: {why}")))?
-            .into_iter()
-            .filter(|(_, part)| part.get("command").is_some())
-            .map(|(path, _)| path)
-            .collect::<Vec<_>>();
-        if !commandable.is_empty() {
-            return Err(BindControllerError::Spec(format!(
-                "{name}: a controller publishes, never takes commands: {} declare `command`",
-                commandable.join(", ")
-            )));
+/// Detaches a robot once no other call holds it, and its name is free when this returns; one
+/// still shared after a second is dropped (its presence withdrawn) when the last call returns,
+/// which the host takes for a loss.
+pub async fn close_robot(mut robot: Arc<Robot>) -> Result<(), SessionError> {
+    let mut look = tokio::time::interval(Duration::from_millis(5));
+    for _ in 0..200 {
+        match Arc::try_unwrap(robot) {
+            Ok(robot) => return robot.detach().await,
+            Err(shared) => robot = shared,
         }
+        look.tick().await;
     }
-    let roles = match publishes_json {
-        Some(_) => vec![Role::Controller, Role::Embodiment],
-        None => vec![Role::Controller],
-    };
-    let participant = address
-        .join(name, roles, priority, timeout)
-        .await
-        .map_err(ControllerError::from)?;
-    let published = match publishes_json {
-        Some(json) => match Published::declare(&participant, json).await {
-            Ok(published) => Some(published),
-            Err(err) => {
-                let _ = participant.detach().await;
-                return Err(ControllerError::from(err).into());
-            }
-        },
-        None => None,
-    };
-    if let Some(robot) = lockstep_robot_named(address, &participant).await {
-        drop(published);
-        let _ = participant.detach().await;
-        return Err(ControllerError::from(BindError::Options(robot)).into());
-    }
-    let config = ControllerConfig {
-        bind_timeout: timeout,
-        ..ControllerConfig::default()
-    };
-    let participant = Arc::new(participant);
-    match Controller::bind(participant.clone(), spec, options, config).await {
-        Ok(controller) => Ok((controller, published)),
-        Err(err) => {
-            drop(published);
-            if let Ok(participant) = Arc::try_unwrap(participant) {
-                let _ = participant.detach().await;
-            }
-            Err(err.into())
-        }
-    }
+    Ok(())
 }
 
-async fn lockstep_robot_named(
-    address: &SessionAddress,
-    participant: &crate::participant::Participant,
-) -> Option<String> {
-    if address.name == crate::address::DEFAULT_SESSION {
-        return None;
-    }
-    let me = participant.id();
-    let robots = participant
-        .authority()
-        .is_some_and(|view| view.parts.iter().any(|p| &p.owner != me));
-    if robots {
-        return None;
-    }
-    let robot = crate::wire::ParticipantId::new(&address.name).ok()?;
-    let keys = crate::wire::SessionKeys::new(
-        &address.tenant,
-        crate::address::session_id(crate::address::DEFAULT_SESSION),
-    );
-    if !crate::controller::serves_lockstep(participant, &keys.lockstep(&robot)).await {
-        return None;
-    }
-    Some(format!(
-        "{address} is robot {robot}'s participant address, not a session: session {} \
-         holds nothing, and {robot} runs in lockstep in the host's default session; pass \
-         session=\"{}\" and bind(\"{robot}\")",
-        address.name, address.base,
-    ))
-}
-
-/// Stops a controller's run, gives its leases back and detaches, once no other
-/// call holds it (a `run` returns within one idle slice; after half a
-/// second it is left to drop).
+/// A run that holds it for more than half a second is left to drop.
 pub async fn close_controller(controller: Arc<Controller>) -> Result<(), SessionError> {
     controller.stop();
     let mut controller = controller;
@@ -767,9 +487,7 @@ pub async fn close_controller(controller: Arc<Controller>) -> Result<(), Session
     Ok(())
 }
 
-/// A fixed-rate loop timer on `CLOCK_MONOTONIC`: [`Self::next`] says until
-/// when to sleep. A tick more than a period late skips the missed ones
-/// rather than bursting.
+/// A late tick skips the missed ones rather than bursting.
 pub struct Rate {
     period_ns: i64,
     next_ns: AtomicU64,
@@ -777,7 +495,6 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// A timer at `hz`.
     pub fn new(hz: f64) -> Result<Self, String> {
         if !(hz.is_finite() && hz > 0.0) {
             return Err(format!("rate {hz} Hz is not positive"));
@@ -789,8 +506,6 @@ impl Rate {
         })
     }
 
-    /// The start of the next period, at `now_ns`, and how late this call is
-    /// for it.
     pub fn next(&self, now_ns: i64) -> (i64, i64) {
         let mut next = i64::try_from(self.next_ns.load(Ordering::Relaxed)).unwrap_or(0);
         if next == 0 {
@@ -809,14 +524,11 @@ impl Rate {
         (next, (now_ns - next).max(0))
     }
 
-    /// Periods skipped because a call came more than a period late.
     pub fn missed(&self) -> u64 {
         self.missed.load(Ordering::Relaxed)
     }
 }
 
-/// Joins as observer `name` and records the session into a new MCAP file
-/// at `path`.
 #[cfg(feature = "record")]
 pub async fn start_recorder(
     address: &SessionAddress,
@@ -830,7 +542,6 @@ pub async fn start_recorder(
     crate::record::Recorder::start(Arc::new(participant), path).await
 }
 
-/// Finishes a recording and detaches its observer.
 #[cfg(feature = "record")]
 pub async fn finish_recorder(
     recorder: crate::record::Recorder,
@@ -849,8 +560,6 @@ mod tests {
 
     const CHECK_NS: i64 = PRESENCE_CHECK.as_nanos() as i64;
 
-    /// Whether the host is given up, and when, over a minute of checks of one last heard at
-    /// `heard(now)`.
     fn given_up(silence: &mut Silence, from: i64, heard: impl Fn(i64) -> i64) -> Option<i64> {
         (0..240)
             .map(|i| from + i * CHECK_NS)
@@ -907,7 +616,6 @@ mod tests {
     const CART: &str = r#"{"wheel": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
         "command": "velocity", "safe": "brake"}}"#;
 
-    /// A session, and the robot `cart` in it.
     async fn cart() -> (crate::SessionHost, SessionAddress, Arc<Robot>) {
         let (transport, base) =
             crate::transport::open_local_listener("127.0.0.1".parse().expect("ip"))
@@ -951,7 +659,11 @@ mod tests {
         let (_host, address, ghost) = cart().await;
         let own = OwnSeats::default();
         own.lock().expect("own").extend(ghost.participant().seat());
-        let join = || join_robot(&address, "cart", CART, WAIT, Some(own.clone()));
+        let before = Before {
+            own: own.clone(),
+            latch: Arc::default(),
+        };
+        let join = || join_robot(&address, "cart", CART, WAIT, Some(&before));
         let err = join().await.err().expect("refused").to_string();
         assert!(err.contains("already in this session"), "{err}");
         ghost.participant().free_name(WAIT).await;
@@ -965,7 +677,6 @@ mod tests {
         assert_eq!(status_name(CtlStatus::LeaseBusy), "LEASE_BUSY");
         assert_eq!(rejection_name(Rejection::TooOld), "too_old");
         assert_eq!(mode_name(EdgeMode::Driving), "driving");
-        assert!(priority("pilot").is_err());
     }
 
     #[test]
@@ -976,133 +687,47 @@ mod tests {
         let (next, late) = rate.next(55_000_000);
         assert_eq!((next, late, rate.missed()), (50_000_000, 5_000_000, 3));
     }
-
-    #[test]
-    fn bind_options_become_run_options_and_an_unknown_conversion_is_refused() {
-        let positional = ["q".to_string()];
-        let allow = ["resize".to_string()];
-        let options = |allow: &[String]| {
-            BindOptions {
-                name: "c",
-                robot: Some("arm"),
-                under: Some("left"),
-                at: vec![("q".into(), "j/pos".into())],
-                positional: &positional,
-                allow,
-                captures: vec![("side".into(), "left".into())],
-            }
-            .run_options()
-        };
-        let expected = RunOptions::named("c")
-            .robot("arm")
-            .and_then(|o| o.under("left"))
-            .and_then(|o| o.at("q", "j/pos"))
-            .map(|o| o.positional("q").allow(Allow::Resize))
-            .and_then(|o| o.capture("side", "left"));
-        assert_eq!(options(&allow), expected);
-        assert_eq!(
-            options(&["blur".to_string()]),
-            Err("allow: unknown conversion \"blur\"".to_string())
-        );
-    }
-
-    #[test]
-    fn a_refusal_lists_each_problem_by_direction_and_entry() {
-        let spec = ControllerSpec::parse(
-            r#"{"hz": 10, "inputs": {"q": {"kind": "joints", "at": "nowhere"}},
-                "actions": {"arm": {"kind": "joints", "at": "nowhere", "chunk": 1}}}"#,
-        )
-        .expect("spec");
-        let parts = crate::spec::normalise(
-            &crate::wire::ParticipantId::new("a").expect("id"),
-            crate::wire::version::SPEC_VERSION,
-            r#"{"arm": {"kind": "joints", "count": 2, "hz": 100, "command": "position", "safe": "stop"}}"#,
-        )
-        .expect("parts");
-        let options = RunOptions::named("c").robot("a").expect("robot");
-        let err = crate::spec::bind(&spec, &parts, &options).expect_err("refused");
-        let entries: Vec<(&str, String)> = bind_problems(&err)
-            .into_iter()
-            .map(|(_, dir, entry)| (dir, entry))
-            .collect();
-        assert_eq!(entries, [("input", "q".into()), ("action", "arm".into())]);
-        assert!(bind_problems(&BindError::Options("no".into())).is_empty());
-    }
 }
 
-/// One participant's link in the host's health
-/// ([`Participant::health`](crate::participant::Participant::health)),
-/// as bindings show it: durations in ms, parts by name (`robot:path`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthLink {
-    /// Whose link.
     pub participant: String,
-    /// Heartbeats the host received from it.
     pub heartbeats: u64,
-    /// The latest heartbeat round trip (`None`: none measured yet).
     pub rtt_ms: Option<f64>,
-    /// Smoothed round-trip jitter.
     pub jitter_ms: f64,
-    /// The largest gap between its heartbeats in the host's window.
     pub heartbeat_gap_max_ms: f64,
-    /// Since its last heartbeat, when the host published.
     pub last_heartbeat_age_ms: f64,
-    /// Its clock mapping, host minus participant, and the mapping's error
-    /// bound (`None`: not mapped yet).
+    /// Host minus participant, and the error bound.
     pub offset_ms: Option<(f64, f64)>,
-    /// Its self-reported health: `ok`, `degraded`, `unhealthy` or `unknown`.
     pub health: &'static str,
-    /// Edges: the newest chunk seq accepted (0: none).
     pub last_chunk_accepted: u64,
-    /// Edges: the newest chunk seq applied (0: none).
     pub last_chunk_applied: u64,
-    /// Edges: the actions queued.
     pub queue_depth: u32,
-    /// Edges: chunks refused since it attached, by reason (nonzero only).
     pub rejected_by: Vec<(String, u64)>,
-    /// Edges: each part whose edge refuses chunks for a clock error.
     pub clock_refused: Vec<HealthClockRefusal>,
-    /// Each stream it publishes: the part, samples published and samples
-    /// its publication plan coalesced.
+    /// The part, samples published, samples coalesced.
     pub published: Vec<(String, u64, u64)>,
-    /// A bound controller's run counters, from its latest report.
     pub run: Option<HealthRun>,
-    /// The newest seq it received per part it subscribes to.
     pub last_seq_seen: Vec<(String, u64)>,
 }
 
-/// A part whose edge refuses chunks for a clock error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthClockRefusal {
-    /// The part, `robot:path`.
     pub part: String,
-    /// Whose clock mapping is over the bound.
     pub participant: String,
-    /// The mapping's error.
     pub error_ms: f64,
-    /// The bound the edge holds it to.
     pub bound_ms: f64,
 }
 
-/// A controller's run counters as its latest report gave them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HealthRun {
-    /// `predict` calls started.
     pub starts: u64,
-    /// `predict` calls completed.
     pub completions: u64,
-    /// Skipped starts by reason (`busy_skip`, `waiting_for`, `stale_input`,
-    /// `window_gap`, `decode`, `no_lease`).
     pub skipped: Vec<(&'static str, u64)>,
-    /// Chunks sent.
     pub chunks_sent: u64,
-    /// The inference in flight's age (`None`: none).
     pub pending_ms: Option<f64>,
-    /// Completion latency, median (`None`: none yet).
     pub latency_p50_ms: Option<f64>,
-    /// Completion latency, 99th percentile (`None`: none yet).
     pub latency_p99_ms: Option<f64>,
-    /// The completion rate is drifting (`rate_drift`).
     pub drifting: bool,
 }
 
@@ -1110,8 +735,6 @@ fn ms(ns: u64) -> f64 {
     ns as f64 * 1e-6
 }
 
-/// The links of `health`, by participant, with the parts `participant`'s
-/// authority view names.
 pub fn health_links(
     participant: &crate::participant::Participant,
     health: &crate::wire::HostHealth,

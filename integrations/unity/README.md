@@ -80,7 +80,20 @@ The mode holds for the whole project while it plays.
 ## Send a camera image
 
 Give the space the image's size, and return `Tensor.From(pixels, height, width, 3)`. The top row
-comes first. `Texture2D.GetRawTextureData` gives you the bottom row first, so turn the rows around.
+comes first. `Texture2D.GetRawTextureData` gives you the bottom row first, so turn the rows around, here
+of an `RGB24` texture:
+
+```csharp
+static Tensor Upright(Texture2D image)
+{
+    byte[] pixels = image.GetRawTextureData();
+    int row = image.width * 3;
+    var upright = new byte[row * image.height];
+    for (int y = 0; y < image.height; y++)
+        System.Buffer.BlockCopy(pixels, y * row, upright, upright.Length - (y + 1) * row, row);
+    return Tensor.From(upright, image.height, image.width, 3);
+}
+```
 
 ## Override what you need
 

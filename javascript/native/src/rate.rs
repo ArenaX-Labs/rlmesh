@@ -5,7 +5,7 @@ use rlmesh_session::{Clock, SystemMonotonicClock, sdk};
 
 use crate::errors::{failed, invalid};
 
-/// A fixed-rate timer that waits off the JS thread: a coarse sleep, then a short spin.
+/// Waits off the JS thread: a coarse sleep, then a short spin.
 #[napi]
 pub struct NativeRate(sdk::Rate);
 
@@ -16,7 +16,6 @@ impl NativeRate {
         sdk::Rate::new(hz).map(Self).map_err(invalid)
     }
 
-    /// Waits for the next period.
     #[napi]
     pub async fn sleep(&self) -> Result<()> {
         let clock = SystemMonotonicClock;

@@ -1,6 +1,5 @@
-/* RLMesh C ABI — experimental. Supports a C/C++ model driving a remote environment and a
- * C/C++ environment served to remote models. RLMesh uses the same nouns and constructs
- * in every language, following each language's conventions. */
+/* RLMesh C ABI, experimental. Supports a C/C++ model driving a remote environment and a
+ * C/C++ environment served to remote models. */
 #ifndef RLMESH_H
 #define RLMESH_H
 
@@ -382,23 +381,20 @@ struct DLManagedTensorVersioned {
 extern "C" {
 #endif
 
-/* Binary ABI generation — bumped ONLY on a binary-incompatible change (a
- * repr(C) layout/enum-discriminant change, an extern "C" signature retype, or a
- * symbol removal). Decoupled from the package semver below, which can't express
- * an ABI break. Appending a struct_size-guarded vtable/config field is NOT a
- * break. */
+/* Binary ABI generation, apart from the package's SemVer below. It changes only with a binary
+ * incompatibility: a struct's layout, an enum value, a function's signature or a removed symbol.
+ * A field appended to a struct_size-guarded struct is none. */
 #define RLMESH_ABI_VERSION 7
 
 RLMESH_API uint32_t rlmesh_abi_version(void);
 
-/* Nonzero when the linked library's ABI generation matches the one this header
- * was compiled against. SONAME-linked consumers are already gated by the loader
- * (librlmesh_capi.so.N); this is for dlopen / raw-path consumers that bypass it. */
+/* Nonzero when the linked library's ABI generation is the one this header was compiled against.
+ * The loader checks it for a linked program (librlmesh_capi.so.N), but not after a dlopen. */
 static inline int rlmesh_abi_check(void) { return RLMESH_ABI_VERSION == rlmesh_abi_version(); }
 
 /* This header's package version, in SemVer. rlmesh_build_info() reports the linked
  * library's. */
-#define RLMESH_VERSION "0.2.0-alpha.8"
+#define RLMESH_VERSION "0.2.0-alpha.9"
 
 /* Signals: creating a model, env or remote env handle sets SIGPIPE to ignored (POSIX), unless
  * the host already installed a handler for it. The transport's socket writes
@@ -483,10 +479,8 @@ RLMESH_API int rlmesh_last_error_is_recoverable(void);
  * lifetime. rlmesh_last_error_code_str has the code. */
 RLMESH_API const char* rlmesh_last_error_text(void);
 
-/* The status that same call recorded — RLMESH_OK when none is. Redundant after
- * a status-returning call (it returned the same code); it is the only status
- * channel the pointer-returning calls have, since they report failure by
- * returning NULL. */
+/* The status that same call recorded, RLMESH_OK when none is. It is the only status of a call
+ * that returns a pointer, which reports failure as NULL. */
 RLMESH_API RLMeshStatus rlmesh_last_error_status(void);
 
 /* The exact class that same call recorded; RLMESH_ERROR_CLASS_INVALID when
@@ -529,8 +523,7 @@ RLMESH_API const char* rlmesh_build_source_str(RLMeshBuildSource source);
 /* The linked library's identity. Every string is static, NUL-terminated UTF-8 with
  * process lifetime; nothing is freed. git is the short commit a source build was
  * stamped from, NULL otherwise. session_wire_revision is the session wire revision the library
- * speaks (two builds on different revisions cannot talk), 0 from a library built
- * before the field. */
+ * speaks (two builds on different revisions cannot talk). */
 typedef struct RLMeshBuildInfo {
   size_t struct_size;
   const char* version;
@@ -550,7 +543,7 @@ struct RLMeshBytes; /* defined below */
 
 /* The newest bare YYYY.MM workflow edition this build knows (static): the value to
  * declare. A served model or factory env runs at its declaration (the vtable's or
- * factory attributes' workflow_edition), else at the oldest edition this build
+ * factory attributes' edition), else at the oldest edition this build
  * knows; a plain env declares nothing. An edition this build does not know is
  * RLMESH_ERR_INVALID_ARGUMENT. */
 RLMESH_API const char* rlmesh_current_workflow_edition(void);
@@ -600,9 +593,8 @@ RLMESH_API RLMeshStatus rlmesh_set_warning_handler(RLMeshWarningHandlerFn fn, vo
 
 /* ---- dtype + tensor ----------------------------------------------------- */
 
-/* An element dtype with its canonical string spelling. The numbers are the wire's.
- * RLMESH_DTYPE_OTHER exists only for Adapters' tolerant dtype fields; every spaces input
- * refuses it, as it refuses INVALID and unknown values, and no spaces output returns it. */
+/* An element dtype. The numbers are the wire's. No input takes RLMESH_DTYPE_OTHER, and no
+ * output returns it. */
 typedef enum RLMeshDType {
   RLMESH_DTYPE_INVALID = 0,
   RLMESH_DTYPE_BOOL = 1,
@@ -825,11 +817,8 @@ RLMESH_API void rlmesh_space_spec_free(RLMeshSpaceSpec* spec);
 
 /* ---- bytes -------------------------------------------------------------- */
 
-/* An owned buffer produced by the capi (its `cap` lets the capi reclaim the
- * allocation). Free with rlmesh_bytes_free. An EMPTY buffer is normalized to
- * `{NULL, 0, 0}` — `data` is never a non-NULL zero-length pointer, so a
- * consumer may branch on `data` as well as on `len` — and rlmesh_bytes_free
- * accepts that form. */
+/* An owned buffer: free it with rlmesh_bytes_free, which needs `cap` unchanged. An empty one is
+ * {NULL, 0, 0}, so `data` tells as much as `len`, and may be freed too. */
 typedef struct RLMeshBytes {
   uint8_t* data;
   size_t len;
@@ -845,12 +834,10 @@ typedef enum RLMeshBoundsKind {
   RLMESH_BOUNDS_KIND_INVALID = 0,
   RLMESH_BOUNDS_KIND_UNBOUNDED = 1,
   RLMESH_BOUNDS_KIND_UNIFORM = 2,
-  RLMESH_BOUNDS_KIND_ELEMENTWISE = 3,
-  RLMESH_BOUNDS_KIND_TYPED_UNIFORM = 4,
-  RLMESH_BOUNDS_KIND_TYPED_ELEMENTWISE = 5
+  RLMESH_BOUNDS_KIND_ELEMENTWISE = 3
 } RLMeshBoundsKind;
 
-/* The canonical spellings ("multi_binary", "typed_uniform"), static storage; NULL for an
+/* The canonical spellings ("multi_binary", "elementwise"), static storage; NULL for an
  * unknown value (and for RLMESH_BOUNDS_KIND_INVALID). */
 RLMESH_API const char* rlmesh_space_kind_str(RLMeshSpaceKind kind);
 RLMESH_API const char* rlmesh_bounds_kind_str(RLMeshBoundsKind kind);
@@ -975,8 +962,8 @@ RLMESH_API RLMeshStatus rlmesh_box_high(const RLMeshBox* box, RLMeshBound* out, 
 /* *out_has is false when the spec carries no bounds. */
 RLMESH_API RLMeshStatus rlmesh_box_bounds_kind(const RLMeshBox* box, bool* out_has,
                                                RLMeshBoundsKind* out);
-/* C-only extra: a Box with one bound pair per element (`bounds_len` must equal
- * the shape's element count). */
+/* A Box with one bound pair per element (`bounds_len` must equal the shape's element
+ * count). */
 RLMESH_API RLMeshStatus rlmesh_ext_box_elementwise_new(const RLMeshBound* low,
                                                        const RLMeshBound* high, size_t bounds_len,
                                                        const int64_t* shape, size_t shape_len,
@@ -1236,7 +1223,8 @@ typedef enum RLMeshProjection {
   RLMESH_ALLOW_SELECT_STATE = 2,
   RLMESH_ALLOW_REBIND_CAMERA = 3,
   RLMESH_ALLOW_FLIP_GRIPPER = 4,
-  RLMESH_ALLOW_CONVERT_UNITS = 5
+  RLMESH_ALLOW_CONVERT_UNITS = 5,
+  RLMESH_ALLOW_CHANGE_RATE = 6
 } RLMeshProjection;
 
 /* A rotation packing of your own: "module:function" entrypoints convert it from and to `base`. */
@@ -1270,6 +1258,7 @@ typedef struct RLMeshStateTag {
   const char* part;
   RLMeshProvenance provenance;
   RLMeshPolarity polarity;
+  double unit;               /* the SI size of one unit */
   const char* const* labels; /* one per element */
   size_t labels_len;
   const char* extra;
@@ -1285,6 +1274,7 @@ typedef struct RLMeshField {
   const char* part;
   RLMeshProvenance provenance;
   RLMeshPolarity polarity;
+  double unit;               /* the SI size of one unit */
   const char* const* labels; /* one per element */
   size_t labels_len;
   const char* extra;
@@ -1342,6 +1332,7 @@ typedef struct RLMeshStatePart {
   RLMeshPartSource source;        /* OBSERVATION; ACTION is the previous action */
   RLMeshProvenance provenance[4]; /* a list */
   RLMeshPolarity polarity;
+  double unit; /* the SI size of one unit, before this part's own scale */
   bool optional;
   double fill;
   const uint32_t* index;
@@ -1393,7 +1384,7 @@ typedef struct RLMeshActuator {
   const char* part;
   RLMeshReference reference;
   RLMeshPolarity polarity;
-  double unit; /* the SI size of one command unit */
+  double unit; /* the SI size of one unit, after this side's own scale */
   bool binary;
   bool invert;
   bool clip;
@@ -1447,6 +1438,7 @@ typedef struct RLMeshModelSpecDesc {
   const RLMeshActuator* const* output; /* up to a NULL */
   RLMeshProjection allow[8];           /* a list */
   uint32_t execution;                  /* the actions of a chunk to play before the next predict */
+  double tick_hz;                      /* the actions a second it was trained to give */
 } RLMeshModelSpecDesc;
 RLMESH_API RLMeshStatus rlmesh_env_tags_new(const RLMeshEnvTagsDesc* desc, RLMeshEnvTags** out);
 RLMESH_API RLMeshStatus rlmesh_model_spec_new(const RLMeshModelSpecDesc* desc,
@@ -1835,8 +1827,8 @@ typedef struct RLMeshEnvFactoryAttributes { /* deep-copied at rlmesh_env_factory
   const RLMeshTagParam* const* tag_params;
   size_t tag_params_len; /* () */
   const char* const* reset_options;
-  size_t reset_options_len;     /* () */
-  const char* workflow_edition; /* NULL = None */
+  size_t reset_options_len; /* () */
+  const char* edition;      /* NULL = None */
 } RLMeshEnvFactoryAttributes;
 #define RLMESH_ENV_FACTORY_ATTRIBUTES_INIT \
   {sizeof(RLMeshEnvFactoryAttributes), NULL, NULL, 0, NULL, 0, NULL}
@@ -1964,8 +1956,8 @@ typedef struct RLMeshPredictContext { /* struct_size = the library's sizeof */
 
 typedef struct RLMeshLoadKey { /* by value, frozen per ABI generation */
   const char* name;            /* nonempty, unique */
-  bool required;
-  uint8_t _reserved[sizeof(size_t) - 1]; /* no default in load */
+  bool required;               /* no default in load */
+  uint8_t _reserved[sizeof(size_t) - 1];
 } RLMeshLoadKey;
 
 /* Corners write OWNED values into pre-zeroed out slots. On nonzero the library
@@ -1999,12 +1991,12 @@ typedef struct RLMeshModelVtable {
   void (*free_user_data)(void* user_data);
   uint32_t context_corners; /* 0: every slot; else bits of non-NULL slots, or RLMESH_ERR_TYPE */
   uint32_t _reserved0;
-  RLMeshSpecArg spec; /* {RLMESH_SPEC_KIND_NONE, NULL} */
-  bool allow_fusion;  /* true */
-  bool has_native_chunk;
-  uint8_t _reserved1[2]; /* false */
+  RLMeshSpecArg spec;    /* {RLMESH_SPEC_KIND_NONE, NULL} */
+  bool allow_fusion;     /* true */
+  bool has_native_chunk; /* false */
+  uint8_t _reserved1[2];
   uint32_t native_chunk; /* static K for describe; 0 with has_native_chunk: ValueError class */
-  const char* workflow_edition;   /* NULL = None */
+  const char* edition;   /* NULL = None */
   const RLMeshLoadKey* load_keys; /* NULL = None: every key reaches load */
   size_t
       load_keys_len; /* entries, deep-copied; non-NULL with 0 = []; NULL with >0: RLMESH_ERR_TYPE */
@@ -2052,8 +2044,8 @@ typedef struct RLMeshModelOptions {
   RLMeshStatus (*on_close)(void* hook_user_data);         /* NULL = vtable's close */
   void* hook_user_data;
   void (*free_hook_user_data)(void* hook_user_data);
-  bool trust_entrypoints;
-  uint8_t _reserved[sizeof(size_t) - 1]; /* false */
+  bool trust_entrypoints; /* false */
+  uint8_t _reserved[sizeof(size_t) - 1];
 } RLMeshModelOptions;
 #define RLMESH_MODEL_OPTIONS_INIT \
   {sizeof(RLMeshModelOptions), {RLMESH_SPEC_KIND_NONE, NULL}, NULL, NULL, NULL, NULL, false, {0}}

@@ -219,8 +219,7 @@ impl EncodingTransform for Encodings {
         run().map_err(callback_error)
     }
 }
-/// Keywords for adapter resolution. Build with `..Default::default()`; adding
-/// an options field is a minor change by project policy.
+/// Options for [`resolve`]. Build with `..Default::default()`: fields are added in minor releases.
 #[derive(Clone, Debug)]
 pub struct ResolveOptions {
     /// Allow custom-input entrypoints this process has not registered; defaults to false. A
@@ -373,13 +372,9 @@ fn check_inverse(encodings: &[&CustomEncoding]) -> Result<()> {
     Ok(())
 }
 pub(crate) struct ResolvedParts {
-    /// The resolved transformation plan.
     pub plan: core::ResolvedAdapter,
-    /// Custom input transforms keyed by their placement in the input tree.
     pub customs: Customs,
-    /// Custom encodings used by the plan.
     pub encodings: Encodings,
-    /// The authored model-input tree.
     pub input: InputNode,
 }
 fn custom_encodings(state: &core::State) -> Vec<Option<&CustomEncoding>> {
@@ -537,7 +532,7 @@ pub fn resolve(
     )?;
     Ok(Adapter::new(parts))
 }
-/// Resolve a contract through the core's tolerant tag reader.
+/// Resolve a contract, reading its tags tolerantly.
 pub fn resolve_from_contract(
     contract: &crate::EnvContract,
     model_spec: &ModelSpec,
@@ -558,8 +553,7 @@ pub(crate) fn contract_tags(c: &crate::EnvContract) -> Result<core::EnvTags> {
         .ok_or_else(|| Error::adapter_resolution("env contract publishes no adapter tags"))?;
     core::read_marked_tags(tags, Some(c.observation_space().wire())).map_err(resolution_error)
 }
-/// The tags of an env a later release may have written, for a driver: it skips what it does not
-/// know.
+/// Skips what a later release wrote and this one does not know.
 pub(crate) fn driver_tags(c: &crate::EnvContract) -> Result<Option<core::EnvTags>> {
     let Some(tags) = published_tags(c)? else {
         return Ok(None);
@@ -579,7 +573,6 @@ fn published_tags(c: &crate::EnvContract) -> Result<Option<serde_json::Value>> {
 struct AdapterState {
     parts: ResolvedParts,
     buffers: FrameBuffers,
-    step: i64,
     current_step: i64,
 }
 /// A resolved adapter handle. Clones share state and serialize calls.
@@ -590,7 +583,6 @@ impl Adapter {
         Self(Arc::new(Mutex::new(AdapterState {
             parts,
             buffers: FrameBuffers::new(),
-            step: 0,
             current_step: 0,
         })))
     }
@@ -633,7 +625,6 @@ impl AdapterBase for Adapter {
         let AdapterState {
             parts,
             buffers,
-            step,
             current_step,
         } = &mut *s;
         let tick = buffers.next_step("local");
@@ -641,7 +632,6 @@ impl AdapterBase for Adapter {
             .advance_step("local", tick)
             .map_err(Error::from_apply)?;
         *current_step = tick;
-        *step = tick + 1;
         let out = core::assemble_obs(
             &parts.plan,
             &raw_map(raw)?,
@@ -677,7 +667,6 @@ impl AdapterBase for Adapter {
         let AdapterState {
             parts,
             buffers,
-            step,
             current_step,
         } = &mut *s;
         let tick = buffers.next_step("local");
@@ -685,13 +674,11 @@ impl AdapterBase for Adapter {
             .advance_step("local", tick)
             .map_err(Error::from_apply)?;
         *current_step = tick;
-        *step = tick + 1;
         core::observe_obs(&parts.plan, &raw_map(raw)?, "local", buffers).map_err(Error::from_apply)
     }
     fn reset(&mut self) -> Result<()> {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         s.buffers.clear();
-        s.step = 0;
         s.current_step = 0;
         Ok(())
     }
@@ -770,7 +757,7 @@ pub struct WrappedPredict<A, F> {
     predict_fn: F,
 }
 impl<A: AdapterBase, F: FnMut(Value) -> Result<Value>> WrappedPredict<A, F> {
-    /// Invoke this callable.
+    /// Transform the observation, predict and transform the action.
     pub fn call(&mut self, observation: Value) -> Result<Value> {
         let input = self.adapter.transform_obs(observation)?;
         self.adapter.transform_action((self.predict_fn)(input)?)

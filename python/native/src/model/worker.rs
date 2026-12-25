@@ -4,65 +4,72 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::route::{PyRouteResolver, RouteEnvs};
-use super::{LastPyError, ParsedRunOptions, PyModel, PyPredict, model_runtime};
+use super::{LastPyError, ParsedRunOptions, Policy, PyModel, PyPredict, model_runtime};
 use crate::types::to_py_err;
+
+fn setting_by_name<T>(
+    options: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+    of: impl FnOnce(&str) -> Option<T>,
+    names: &str,
+) -> PyResult<Option<T>> {
+    let Some(value) = options.get_item(key)?.filter(|v| !v.is_none()) else {
+        return Ok(None);
+    };
+    let name = value.extract::<String>()?;
+    of(&name)
+        .map(Some)
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("{key} {name:?}: {names}")))
+}
 
 impl PyModel {
     fn build_handler(&self, last_error: &LastPyError) -> Box<dyn ModelHandler> {
-        if self.random {
-            return Box::<rlmesh::binding::model::RandomSampleHandler>::default();
-        }
-        if let Some((address, timeout)) = &self.served {
-            return Box::new(rlmesh::lockstep::ServedModel::new(
-                address.clone(),
-                *timeout,
-            ));
-        }
-        let nested = Python::attach(|py| {
-            let inners = self.inners.lock().expect("inner models lock poisoned");
+        let authored = match &self.policy {
+            Policy::Authored(authored) => authored,
+            Policy::Served(address, timeout) => {
+                let served = rlmesh::lockstep::ServedModel::new(address.clone(), *timeout);
+                return Box::new(served);
+            }
+            Policy::Random => {
+                return Box::<rlmesh::binding::model::RandomSampleHandler>::default();
+            }
+        };
+        let nested = crate::gate::attach(|py| {
+            let held = self.inners.lock().expect("inner models lock poisoned");
+            let inners: Vec<_> = held.iter().map(|(k, m)| (*k, m.clone_ref(py))).collect();
+            drop(held);
             (!inners.is_empty()).then(|| {
                 crate::nested::Nested::new(
                     inners
                         .iter()
                         .map(|(key, inner)| {
-                            (
-                                *key,
-                                inner.borrow(py).build_handler(&LastPyError::default()),
-                            )
+                            let error = LastPyError::default();
+                            (*key, inner.borrow(py).build_handler(&error), error)
                         })
                         .collect(),
+                    last_error.clone(),
                 )
             })
         });
         let envs = RouteEnvs::default();
-        let predict = Python::attach(|py| PyPredict {
-            predict_fn: self.predict_fn.clone_ref(py),
-            predict_chunk_fn: self.predict_chunk_fn.as_ref().map(|cb| cb.clone_ref(py)),
-            predict_batch_fn: self.predict_batch_fn.as_ref().map(|cb| cb.clone_ref(py)),
-            predict_chunk_batch_fn: self
-                .predict_chunk_batch_fn
-                .as_ref()
-                .map(|cb| cb.clone_ref(py)),
-            preprocess_fns: self.preprocess_fns.clone_ref(py),
-            allow_fusion: self.allow_fusion,
-            stacks_batches: self.stacks_batches,
-            native_chunk: self.native_chunk,
-            on_episode_end: self.on_episode_end.as_ref().map(|cb| cb.clone_ref(py)),
-            on_close: self.on_close.as_ref().map(|cb| cb.clone_ref(py)),
-            on_route_drop: self.on_route_drop.as_ref().map(|cb| cb.clone_ref(py)),
+        let mut authored = crate::gate::attach(|py| authored.clone_ref(py));
+        let spec_fn = authored.spec_fn.take();
+        let resolver = authored.configure_fn.take().map(|configure_fn| {
+            Arc::new(PyRouteResolver {
+                configure_fn,
+                envs: envs.clone(),
+                spec_fn,
+                last_error: last_error.clone(),
+            }) as Arc<dyn RouteResolver>
+        });
+        let predict = PyPredict {
+            authored,
             short_warned: Default::default(),
             edge: rlmesh::binding::Edge::of_model(),
             last_error: last_error.clone(),
-            reset_options_fn: self.reset_options_fn.as_ref().map(|cb| cb.clone_ref(py)),
             nested: nested.clone(),
-            envs: envs.clone(),
-            name: self.name.clone(),
-        });
-        let resolver: Option<Arc<dyn RouteResolver>> =
-            self.configure_fn.as_ref().map(|configure| {
-                let configure_fn = Python::attach(|py| configure.clone_ref(py));
-                Arc::new(PyRouteResolver { configure_fn, envs }) as Arc<dyn RouteResolver>
-            });
+            envs,
+        };
         let handler = Box::new(AdaptedModelHandler::new(Arc::new(predict), resolver));
         match nested {
             Some(nested) => Box::new(crate::nested::NestedHandler {
@@ -126,6 +133,25 @@ impl PyModel {
             ),
             None => None,
         };
+        let duration = options
+            .get_item("duration")?
+            .filter(|v| !v.is_none())
+            .map(|v| crate::clock::duration("duration", &v))
+            .transpose()?;
+        let mode = setting_by_name(
+            options,
+            "mode",
+            rlmesh::RunMode::from_name,
+            "command or shadow",
+        )?;
+        let resume = setting_by_name(
+            options,
+            "resume",
+            rlmesh::Resume::from_name,
+            "manual or auto",
+        )?;
+        let classes = "scripted, model or operator";
+        let priority = setting_by_name(options, "priority", rlmesh::Priority::from_name, classes)?;
         let trial_index_base = nonnegative(
             "trial_index_base",
             option!("trial_index_base", i128).unwrap_or(0),
@@ -139,6 +165,10 @@ impl PyModel {
                 clock,
                 trial_index_base,
                 close_env: option!("close_env", bool).unwrap_or(false),
+                duration,
+                mode,
+                priority,
+                resume,
                 ..Default::default()
             },
             base_seed: option!("base_seed", i64),
@@ -162,12 +192,10 @@ impl PyModel {
             run_lease: None,
             cadence: self.cadence,
             workflow_edition: None,
-            has_chunk: if self.random {
-                Some(false)
-            } else {
-                self.served
-                    .is_none()
-                    .then_some(self.predict_chunk_fn.is_some())
+            has_chunk: match &self.policy {
+                Policy::Authored(authored) => Some(authored.predict_chunk_fn.is_some()),
+                Policy::Served(..) => None,
+                Policy::Random => Some(false),
             },
         }
     }
@@ -189,15 +217,11 @@ impl PyModel {
         } else {
             format!("{}/{name}", address.trim().trim_end_matches('/'))
         };
-        let describe = envelope.map(str::to_owned).unwrap_or_else(|| {
-            rlmesh::binding::peer_info_override()
-                .and_then(|info| info.extra.get(rlmesh::DESCRIBE_METADATA_KEY).cloned())
-                .unwrap_or_default()
-        });
+        let last_error = LastPyError::default();
         let service = Arc::new(
             rlmesh::lockstep::ModelService::new(
-                self.build_handler(&LastPyError::default()),
-                describe,
+                self.build_handler(&last_error),
+                envelope.unwrap_or_default().to_owned(),
             )
             .declaring(workflow_edition)
             .and_then(|service| service.batching(batching))
@@ -206,11 +230,11 @@ impl PyModel {
         let serving = Arc::clone(&self.serving);
         let shutdown = rlmesh::binding::lifecycle::ShutdownTrigger::new();
         let _sigterm = rlmesh::binding::foreground_sigterm_scope(shutdown.clone());
-        py.detach(|| {
+        crate::gate::detach(py, || {
             model_runtime().block_on(async move {
                 let binding = rlmesh::lockstep::ModelBinding::bind_with(&participant, &serve)
                     .await
-                    .map_err(crate::lockstep::gym_err)?;
+                    .map_err(crate::session::gym_err)?;
                 {
                     let mut serving = serving.lock().expect("serving lock poisoned");
                     if serving.stopped {
@@ -218,7 +242,8 @@ impl PyModel {
                     }
                     serving.triggers.push(shutdown.clone());
                 }
-                crate::server::py_env_server::spawn_signal_shutdown(shutdown.clone());
+                let _interrupts =
+                    crate::server::py_env_server::spawn_signal_shutdown(shutdown.clone());
                 let cancel = tokio_util::sync::CancellationToken::new();
                 let stop = {
                     let (shutdown, cancel) = (shutdown.clone(), cancel.clone());
@@ -233,10 +258,12 @@ impl PyModel {
                 let mut interrupted = None;
                 let result = loop {
                     tokio::select! {
-                        // The signal watcher can drain the serve before the poll sees the signal: check once more so Ctrl-C still raises KeyboardInterrupt.
+                        // The serve can drain before the poll sees a Ctrl-C or an exit, which must
+                        // still raise.
                         result = &mut serve => break interrupted
+                            .or_else(|| last_error.take_ending())
                             .map_or_else(crate::client::check_signals, Err)
-                            .and_then(|()| result.map_err(crate::server::py_env_server::serve_err)),
+                            .and_then(|()| result.map_err(crate::session::gym_err)),
                         _ = poll.tick() => {
                             if let Err(err) = crate::client::check_signals() {
                                 if interrupted.is_some() {
@@ -244,6 +271,11 @@ impl PyModel {
                                 }
                                 cancel.cancel();
                                 interrupted = Some(err);
+                            } else if interrupted.is_none()
+                                && let Some(raised) = last_error.take_ending()
+                            {
+                                cancel.cancel();
+                                interrupted = Some(raised);
                             }
                         }
                     }
@@ -255,7 +287,6 @@ impl PyModel {
     }
 }
 
-/// Run settings 0.2 removed, each with what replaces it.
 const REMOVED_RUN_SETTINGS: [(&str, &str); 3] = [
     (
         "execution_horizon",

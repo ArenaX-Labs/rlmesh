@@ -25,13 +25,8 @@ Corner = Callable[..., object]
 ActionSpace = Callable[["Sequence[Any] | None"], object]
 
 
-class Split:
-    """A corner split into a preprocess stage and a forward.
-
-    Called whole it is ``forward(preprocess(observation), *rest)``; the native
-    runtime instead calls the two halves apart, so ``preprocess`` runs outside the
-    model's lock while another batch is in its forward.
-    """
+class SplitCorner:
+    """A corner whose ``preprocess`` runs outside the model's lock, while another batch is in its forward."""
 
     __slots__ = ("forward", "preprocess")
 
@@ -44,18 +39,11 @@ class Split:
 
 
 def _forward_of(fn: Corner) -> Corner:
-    return fn.forward if isinstance(fn, Split) else fn
+    return fn.forward if isinstance(fn, SplitCorner) else fn
 
 
 def accepts_context(fn: Corner, base_arity: int) -> bool:
-    """Whether ``fn``'s ``base_arity``-th positional parameter is a trailing ``context``.
-
-    E.g. ``predict(obs)`` has base_arity 1, ``predict_chunk(obs, horizon)`` has
-    base_arity 2 -- both may additionally accept a trailing context, but only
-    when that extra parameter is actually named ``context``: an unrelated extra
-    optional positional must NOT be mistaken for it. A genuinely variadic
-    ``*args`` is assumed to accept anything, including a context.
-    """
+    """Whether ``fn`` takes a trailing ``context``; by name, so another optional parameter is not taken for it."""
     try:
         params = list(inspect.signature(_forward_of(fn)).parameters.values())
     except (TypeError, ValueError):
@@ -75,16 +63,7 @@ def _with_episode_state(  # pyright: ignore[reportUnusedFunction]
     arity: Literal[1, 2],
     batched: bool,
 ) -> Corner | None:
-    """Enrich a corner's raw episode context from the model's episode store.
-
-    The engine hands each corner the raw ``{"episode_id", "episode_seed"}`` it
-    knows -- one dict for a per-lane corner, one per row for a batched one. This
-    turns each into the full :class:`~rlmesh.types.PredictContext`
-    (``predict_index`` / ``predict_seed`` / ``state``), which is the only place
-    per-episode bookkeeping lives. A corner that never declared a ``context``
-    parameter is returned untouched, so a model that never asked pays nothing --
-    not even a store entry.
-    """
+    """A corner that declares no ``context`` comes back as it is and costs no store entry."""
     if fn is None or not accepts_context(fn, arity):
         return fn
     corner = fn
@@ -145,131 +124,100 @@ def split_lanes(
     return bridge.tree_unstack(value, n, chunks=chunks, space=space)
 
 
-def _debatch(
+def _single_lane_from_batch(
     bridge: ValueBridge,
     batched_fn: Corner,
     space_of: ActionSpace,
     *,
     arity: Literal[1, 2],
 ) -> Corner:
-    """Single-lane corner from a batched one: run a batch of one and unwrap.
-
-    Wraps the lone observation into a 1-lane batch (``tree_stack``), calls the
-    batched corner, and peels lane 0 back off (``tree_unstack``). ``arity`` is
-    the derived corner's own fixed positional arity -- 1 turns ``predict_batch``
-    into ``predict(observation)``, 2 turns ``predict_chunk_batch`` into
-    ``predict_chunk(observation, horizon)``. A batched corner's context is a
-    LIST (one per row), so the single lane's own context is handed down as a
-    one-element list -- the batch of one it is being run as.
-    """
+    """A single-lane corner from a batched one; the lane's context goes down as a list of one."""
     takes_context = accepts_context(batched_fn, arity)
-    if isinstance(batched_fn, Split):
-        return _debatch_split(
-            bridge, batched_fn, space_of, arity=arity, takes_context=takes_context
+    forward = _forward_of(batched_fn)
+
+    def answer(context: object, *args: object) -> object:
+        contexts = None if context is None else [context]
+        given = (*args, contexts) if takes_context and contexts is not None else args
+        batch = forward(*given)
+        return split_lanes(bridge, batch, 1, space_of, contexts, chunks=arity == 2)[0]
+
+    def stacked(observation: object) -> object:
+        return bridge.tree_stack([observation])
+
+    def predict_one(batch: object, context: object = None) -> object:
+        return answer(context, batch)
+
+    def predict_chunk_one(
+        batch: object, horizon: object, context: object = None
+    ) -> object:
+        return answer(context, batch, horizon)
+
+    if isinstance(batched_fn, SplitCorner):
+        preprocess = batched_fn.preprocess
+        return SplitCorner(
+            lambda observation: preprocess(stacked(observation)),
+            predict_one if arity == 1 else predict_chunk_one,
         )
 
-    def lone(answer: object, context: object) -> object:
-        contexts = None if context is None else [context]
-        return split_lanes(bridge, answer, 1, space_of, contexts, chunks=arity == 2)[0]
-
-    if arity == 1:
-
-        def derived_predict(observation: object, context: object = None) -> object:
-            fused = bridge.tree_stack([observation])
-            args = (
-                (fused, [context])
-                if takes_context and context is not None
-                else (fused,)
-            )
-            return lone(batched_fn(*args), context)
-
-        return derived_predict
+    def derived_predict(observation: object, context: object = None) -> object:
+        return answer(context, stacked(observation))
 
     def derived_predict_chunk(
         observation: object, horizon: object, context: object = None
     ) -> object:
-        fused = bridge.tree_stack([observation])
-        args = (
-            (fused, horizon, [context])
-            if takes_context and context is not None
-            else (fused, horizon)
-        )
-        return lone(batched_fn(*args), context)
+        return answer(context, stacked(observation), horizon)
 
-    return derived_predict_chunk
+    return derived_predict if arity == 1 else derived_predict_chunk
 
 
-def _debatch_split(
-    bridge: ValueBridge,
-    batched: Split,
-    space_of: ActionSpace,
-    *,
-    arity: Literal[1, 2],
-    takes_context: bool,
-) -> Split:
-    """:func:`_debatch` of a split corner: the batch of one is built before its preprocess."""
-    preprocess_batch = batched.preprocess
-    forward = batched.forward
-
-    def preprocess_one(observation: object) -> object:
-        return preprocess_batch(bridge.tree_stack([observation]))
-
-    def lone(answer: object, context: object) -> object:
-        contexts = None if context is None else [context]
-        return split_lanes(bridge, answer, 1, space_of, contexts, chunks=arity == 2)[0]
-
-    if arity == 1:
-
-        def forward_one(preprocessed: object, context: object = None) -> object:
-            args = (
-                (preprocessed, [context])
-                if takes_context and context is not None
-                else (preprocessed,)
-            )
-            return lone(forward(*args), context)
-
-        return Split(preprocess_one, forward_one)
-
-    def forward_chunk_one(
-        preprocessed: object, horizon: object, context: object = None
-    ) -> object:
-        args = (
-            (preprocessed, horizon, [context])
-            if takes_context and context is not None
-            else (preprocessed, horizon)
-        )
-        return lone(forward(*args), context)
-
-    return Split(preprocess_one, forward_chunk_one)
-
-
-def _first_frame(chunk: object) -> object:
-    """The first action of a single chunk, matching the engine's ``split_chunk``.
-
-    A ``Mapping`` (Dict-space action) carries the chunk axis INSIDE each leaf, so
-    recurse per value; a ``list`` is itself the frame axis; an array's
-    leading axis is the frame axis; a tuple, a scalar or text is a single-frame
-    chunk and stands as its own action. Keeps local de-chunking byte-consistent
-    with the served path (``stateful.rs::split_chunk``).
-    """
+def _first_frame(chunk: object, space: Any = None) -> object:
+    """The first action of a chunk, by the rule of the engine's ``split_chunk``."""
     if isinstance(chunk, Mapping):
         items = cast("Mapping[Any, Any]", chunk)
-        return {k: _first_frame(v) for k, v in items.items()}
-    if isinstance(chunk, list):
-        seq = cast("Any", chunk)
-        if len(seq) == 0:
-            raise ValueError(
-                "predict_chunk returned an empty chunk; return at least one action"
-            )
-        return seq[0]
+        return {k: _first_frame(v, part_space(space, k)) for k, v in items.items()}
+    if isinstance(chunk, (list, tuple)):
+        seq = cast("Sequence[object]", chunk)
+        if seq and _is_tuple_space(space):
+            if holds_lanes(seq, len(seq), space):
+                return seq[0]
+            parts = zip(seq, tuple_spaces(space, len(seq)), strict=True)
+            return tuple(_first_of_part(part, child) for part, child in parts)
+        if isinstance(chunk, tuple):
+            return seq
+        return _first_of(seq, len(seq))
     if getattr(chunk, "ndim", 0) >= 1:
-        arr = cast("Any", chunk)
-        if arr.shape[0] == 0:
-            raise ValueError(
-                "predict_chunk returned an empty chunk; return at least one action"
-            )
-        return arr[0]
+        array = cast("Any", chunk)
+        return _first_of(array, array.shape[0])
     return chunk
+
+
+def _first_of(chunk: Any, length: int) -> object:
+    if length == 0:
+        raise ValueError(
+            "predict_chunk returned an empty chunk; return at least one action"
+        )
+    return chunk[0]
+
+
+def _is_tuple_space(space: Any) -> bool:
+    return space is not None and space.kind == "tuple"
+
+
+def _first_of_part(part: object, space: Any) -> object:
+    """A part that has one action's shape is no chunk, and stands."""
+    if space.kind not in ("dict", "tuple"):
+        if _shape(part) == tuple(space.shape):
+            return part
+        if isinstance(part, tuple):
+            return _first_of(part, len(cast("tuple[object, ...]", part)))
+    return _first_frame(part, space)
+
+
+def _shape(value: object) -> tuple[int, ...]:
+    if isinstance(value, (list, tuple)):
+        items = cast("Sequence[object]", value)
+        return (len(items), *(_shape(items[0]) if items else ()))
+    return tuple(getattr(value, "shape", ()))
 
 
 def _chunk_len(chunk: object, *, batched: bool) -> int | None:
@@ -285,7 +233,7 @@ def _chunk_len(chunk: object, *, batched: bool) -> int | None:
     if isinstance(chunk, list):
         return len(cast("Any", chunk))
     if isinstance(chunk, tuple):
-        return 1
+        return None
     if getattr(chunk, "ndim", 0) >= 1:
         return int(cast("Any", chunk).shape[0])
     return None
@@ -302,7 +250,7 @@ def _batched_first_frames(chunk: object, n: int, space: object) -> object:
     if isinstance(chunk, (list, tuple)):
         seq = cast("Sequence[object]", chunk)
         if holds_lanes(seq, n, space, chunks=True):
-            return [_first_frame(lane) for lane in seq]
+            return [_first_frame(lane, space) for lane in seq]
         frames = [
             _batched_first_frames(value, n, part)
             for value, part in zip(seq, tuple_spaces(space, len(seq)), strict=True)
@@ -339,30 +287,19 @@ def _lanes_of(
     return rows, space, lanes
 
 
-def _dechunk(
+def _single_action_from_chunk(
     chunk_fn: Corner,
     *,
     batched: bool,
     native_chunk: Callable[[], int | None],
-    space_of: ActionSpace = lambda _: None,
+    space_of: ActionSpace,
 ) -> Corner:
-    """Single-action corner from a chunk one: run horizon 1 and take the first action.
-
-    Single: take the first frame (``_first_frame``, ``split_chunk`` semantics).
-    Batched: the chunk leaves are ``[B, horizon, ...]``, so take frame 0 past the
-    batch axis (``leaf[:, 0]``), and of each lane where the chunks are a list. The
-    derived corner's own arity is always 1 (``observation`` [, ``context``]);
-    ``chunk_fn`` is the normalized ``(observation, horizon)`` contract, and a
-    trailing context (see :func:`accepts_context`) only reaches it when its
-    own signature asks for one -- most catalog models author only
-    ``predict_chunk``, so this is the path their un-chunked ``predict()``
-    actually runs through.
-    """
+    """A single-action corner from a chunk one: ask for one action and take the first."""
     takes_context = accepts_context(chunk_fn, 2)
-    if isinstance(chunk_fn, Split):
-        return Split(
+    if isinstance(chunk_fn, SplitCorner):
+        return SplitCorner(
             chunk_fn.preprocess,
-            _dechunk(
+            _single_action_from_chunk(
                 chunk_fn.forward,
                 batched=batched,
                 native_chunk=native_chunk,
@@ -396,24 +333,16 @@ def _dechunk(
                     "chunk, of which the run plays what it needs, or drop the declaration"
                 )
         if not batched:
-            return _first_frame(chunk)
+            nested = isinstance(chunk, (Mapping, list, tuple))
+            contexts = None if context is None else [context]
+            return _first_frame(chunk, space_of(contexts) if nested else None)
         return _batched_first_frames(chunk, rows, space)
 
     return derived
 
 
 def _horizon_mode(fn: Corner) -> Literal["positional", "keyword"] | None:
-    """How a chunk corner declared it receives the execution horizon, if at all.
-
-    A policy returns its *native* chunk and usually ignores the horizon -- its length
-    is fixed by the trained weights. An autoregressive decoder that can stop early
-    declares an optional parameter (``execution_horizon``), either as a second
-    positional parameter (``"positional"``) or keyword-only (``"keyword"``);
-    detecting that once here keeps the common corner a clean ``predict_chunk(obs)``
-    while the rare one is handed how many actions the runtime will execute.
-    ``None`` means the corner takes no horizon. A trailing ``context`` parameter
-    is never the horizon (see :func:`accepts_context`), so it does not count.
-    """
+    """How a chunk corner takes the execution horizon; ``None`` when it takes none. ``context`` never is it."""
     try:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
@@ -430,15 +359,7 @@ def _horizon_mode(fn: Corner) -> Literal["positional", "keyword"] | None:
 
 
 def _normalize_chunk(fn: Corner | None) -> Corner | None:  # pyright: ignore[reportUnusedFunction]
-    """Adapt a chunk corner to the internal ``(obs, horizon)`` contract.
-
-    Every internal caller -- :func:`_synthesize_corners`, :func:`_dechunk`, the native
-    neutral wrappers -- passes ``(obs, horizon)`` positionally. A
-    corner that didn't ask for the horizon is wrapped to swallow it, and one that
-    declared a keyword-only ``execution_horizon`` is called by keyword, so the rest
-    of the pipeline is uniform and the author writes whichever signature their
-    model needs.
-    """
+    """A chunk corner as ``(observation, horizon)``, whichever signature its author wrote."""
     if fn is None:
         return None
     mode = _horizon_mode(fn)
@@ -477,36 +398,27 @@ def _synthesize_corners(  # pyright: ignore[reportUnusedFunction]
     native_chunk: Callable[[], int | None] = lambda: None,
     space_of: ActionSpace = lambda _: None,
 ) -> tuple[Corner | None, Corner | None, Corner | None, Corner | None]:
-    """Fill missing predict corners by deriving downward from the most general one.
+    """Derive the missing corners from the more general ones; a chunk corner is never made up.
 
-    The corners form a 2x2 lattice over a batch axis and a chunk axis. A less
-    general corner always derives from a more general one: *debatch* drops the
-    batch axis, *de-chunk* (horizon 1, take the first action) drops the chunk axis.
-    Going *up* the chunk axis is impossible -- chunking is a model capability, not
-    glue -- and going up the batch axis is left to the engine's per-lane loop. So a
-    model that defines ``predict_chunk_batch`` gets all four for free, and
-    ``predict()`` is available unless only a chunk corner exists on the raw Value
-    bridge (de-chunk needs array leaves; surfaced as a clear error by the caller).
-
-    The ambiguous ``predict`` (derivable from either ``predict_batch`` or
-    ``predict_chunk``) prefers the un-chunked ``predict_batch`` so a single-step
-    call stays un-chunked instead of paying for a chunk decode it would discard.
+    ``predict`` comes from ``predict_batch`` before ``predict_chunk``, whose other actions it would discard.
     """
     p, pc, pb, pcb = predict, predict_chunk, predict_batch, predict_chunk_batch
     can_dechunk = bridge.name != identity_bridge.name
 
     if pcb is not None:
         if pc is None:
-            pc = _debatch(bridge, pcb, space_of, arity=2)
+            pc = _single_lane_from_batch(bridge, pcb, space_of, arity=2)
         if pb is None and can_dechunk:
-            pb = _dechunk(
+            pb = _single_action_from_chunk(
                 pcb, batched=True, native_chunk=native_chunk, space_of=space_of
             )
     if p is None:
         if pb is not None:
-            p = _debatch(bridge, pb, space_of, arity=1)
+            p = _single_lane_from_batch(bridge, pb, space_of, arity=1)
         elif pc is not None and can_dechunk:
-            p = _dechunk(pc, batched=False, native_chunk=native_chunk)
+            p = _single_action_from_chunk(
+                pc, batched=False, native_chunk=native_chunk, space_of=space_of
+            )
     return p, pc, pb, pcb
 
 

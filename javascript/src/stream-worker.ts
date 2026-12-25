@@ -16,7 +16,6 @@ type DecodedSample = RawSample & {
   height: number;
 };
 
-/** Reads the parts that the page subscribes to, and decodes their samples. */
 export function streamWorker(
   init: InitMessage,
   { post, guard }: WorkerPort,
@@ -26,7 +25,6 @@ export function streamWorker(
   /** Every path ever subscribed to. Its place here is its number in the protocol. */
   const paths: string[] = [];
   const wanted = new Set<string>();
-  /** Whether the host's first snapshot has come. */
   let ready = false;
 
   /** Subscribes, once the host's snapshot has the path: one that just joined arrives with the next. */

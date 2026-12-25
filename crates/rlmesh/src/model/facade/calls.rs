@@ -1,7 +1,3 @@
-//! What a model call runs on the library thread: the [`Core`] (policy, episode
-//! store and hooks), the declarations resolved after `load`, and each row's
-//! identity.
-
 use std::sync::Arc;
 
 use super::erased::DynPolicy;
@@ -37,7 +33,7 @@ pub(crate) struct Resolved {
     pub(crate) native_chunk: Option<u32>,
     pub(crate) allow_fusion: bool,
     pub(crate) spec: Option<SpecArg>,
-    pub(crate) workflow_edition: Option<String>,
+    pub(crate) edition: Option<String>,
     pub(crate) type_name: String,
     pub(crate) load_keys: Option<Vec<(String, bool)>>,
     pub(crate) trust_entrypoints: bool,
@@ -46,7 +42,6 @@ pub(crate) struct Resolved {
     pub(crate) preprocessor: Preprocessor,
 }
 
-/// A policy's preprocess stage, read once after `load`.
 #[derive(Clone, Default)]
 pub(crate) struct Preprocessor(pub(crate) Option<std::sync::Arc<dyn crate::model::Preprocess>>);
 

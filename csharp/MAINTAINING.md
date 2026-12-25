@@ -24,12 +24,15 @@ release builds. Scratch goes under `~/.cache`.
 ## Checks
 
 ```sh
-mise run generate:csharp     # Native.g.cs from rlmesh.h
+mise run generate:csharp     # Native.g.cs from rlmesh.h: what C# and Unity call, and its types
 mise run check:csharp        # the interop and the public API are current
 mise run test:csharp         # everything below, but NativeAOT
 mise run test:csharp:aot     # the lifetime checks under NativeAOT
 mise run bench:csharp        # step timings beside C++, never failing on time
 ```
+
+`generate:csharp` reads the C# and Unity sources, so write the call to a new C function first and then
+run it.
 
 `test:csharp` builds the C library into `target/csharp-native` and a Python package into
 `target/csharp-python`. Then it runs:
@@ -62,6 +65,10 @@ any other message.
   C# release the environments' handles.
 - `Callbacks.Inside` marks a thread that runs an environment's call. Waiting for a server to stop there
   would wait for that same call, so `Shutdown` and `Dispose` return at once instead.
+- Unity drops each call that still waits for the main thread when its server stops. The C interface does
+  not say which calls are the parts of one, as when a client steps several copies at once, so such a call
+  would be cut in half. No Unity component serves several copies today. For one that does, the next ABI
+  has to tell the host what belongs together.
 - One thread shuts a server down, and another frees it. No caller does either itself, so a `Close` that
   hangs holds up only those who wait for that server.
 - An `EnvServer` that nobody disposed stops from its finalizer. A process that exits normally stops its
@@ -70,5 +77,5 @@ any other message.
   that passes the pointer on ends with `GC.KeepAlive(this)`.
 - `Native`'s static constructor checks the library's version before the first call.
 
-The version comes from Cargo's workspace. `tools/version.py` generates it into `obj/` during the
-build.
+The version stands in `RLMesh.csproj`, which `tools/release/bump_version.py` keeps equal to Cargo's
+workspace. The build writes it into `obj/` for the check above.

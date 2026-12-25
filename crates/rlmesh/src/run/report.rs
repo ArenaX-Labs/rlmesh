@@ -1,43 +1,27 @@
-//! Evaluation results over saved `rlmesh.result.v1` bundles: per-task,
-//! per-suite and overall success with Wilson 95% intervals, episode length
-//! and wall time, and the run telemetry merged across workloads.
-//!
-//! Success is the share of counted episodes (`includedInMetrics`) whose env reported a
-//! success; an episode without the signal counts as a failure and is reported as `unknown`.
-//! Telemetry rows merge per `(op, component, metric)`: counts add, and `avg` and each
-//! percentile are count-weighted means.
+#![allow(missing_docs)]
 
 use std::path::{Path, PathBuf};
 
 use crate::recorder::EpisodeRecord;
 use crate::{EpisodeResult, Error, Result, RunResult, TelemetryRow};
 
-/// The `config` key naming a workload's suite (a benchmark's task family,
-/// such as `libero_spatial`).
 pub const SUITE_CONFIG_KEY: &str = "suite";
 
 const Z95: f64 = 1.959_963_984_540_054;
 
-/// One workload read from a bundle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BundleWorkload {
-    /// The model label.
     pub model: String,
-    /// The env label.
     pub env: String,
-    /// The task label (the env label when the recorder was given none).
+    /// The env label when the recorder was given none.
     pub task: String,
-    /// The suite, from the workload's `config["suite"]`.
     pub suite: Option<String>,
-    /// The workload's episodes, in bundle order.
     pub episodes: Vec<EpisodeRecord>,
-    /// The telemetry rows of the runs recorded into the workload.
     pub telemetry: Vec<TelemetryRow>,
-    /// Why a run hook stopped a run recorded into the workload, or `None`.
     pub stop_reason: Option<String>,
 }
 
-/// Every workload the bundles at `paths` hold, in order. A path is a bundle (a folder holding `result.json`, or a zip) or a folder of bundles.
+/// A path is a bundle (a folder holding `result.json`, or a zip) or a folder of bundles.
 pub fn read_bundles<P: AsRef<Path>>(
     paths: impl IntoIterator<Item = P>,
 ) -> Result<Vec<BundleWorkload>> {
@@ -153,12 +137,7 @@ fn read_bundle(bundle: &Path) -> Result<Vec<BundleWorkload>> {
         .collect()
 }
 
-/// The workloads as one [`RunResult`]: their counted episodes in order, indexed afresh from 0,
-/// their telemetry merged, and the first stop reason recorded. Episodes left out of the metrics (`includedInMetrics: false`)
-/// are dropped.
-///
-/// # Errors
-/// The invalid-argument class when the workloads are of more than one model.
+/// Episodes left out of the metrics (`includedInMetrics: false`) are dropped.
 pub fn merge(workloads: &[BundleWorkload]) -> Result<RunResult> {
     let models = distinct(workloads.iter().map(|w| w.model.as_str()));
     if models.len() > 1 {
@@ -195,9 +174,7 @@ pub fn merge(workloads: &[BundleWorkload]) -> Result<RunResult> {
     })
 }
 
-/// Rows of the same `(op, component, metric, unit)` merge: counts add,
-/// `avg` and percentiles are
-/// count-weighted means. First-seen order.
+/// Counts add; `avg` and percentiles are count-weighted means. Rows keep their first-seen order.
 pub fn merge_telemetry<'a>(rows: impl IntoIterator<Item = &'a TelemetryRow>) -> Vec<TelemetryRow> {
     let mut merged: Vec<TelemetryRow> = Vec::new();
     for row in rows.into_iter().filter(|row| row.count > 0) {
@@ -223,8 +200,7 @@ pub fn merge_telemetry<'a>(rows: impl IntoIterator<Item = &'a TelemetryRow>) -> 
     merged
 }
 
-/// The Wilson score interval for `successes` of `trials` at 95%, or `None`
-/// with no trials.
+/// The Wilson score interval.
 pub fn wilson95(successes: u64, trials: u64) -> Option<(f64, f64)> {
     if trials == 0 {
         return None;
@@ -238,20 +214,14 @@ pub fn wilson95(successes: u64, trials: u64) -> Option<(f64, f64)> {
     Some(((center - half).max(0.0), (center + half).min(1.0)))
 }
 
-/// Outcomes of a group of counted episodes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcomes {
-    /// Counted episodes.
     pub episodes: u64,
-    /// Episodes the env reported a success.
     pub successes: u64,
-    /// Episodes that reported no outcome (counted as failures).
+    /// Reported no outcome; counted as failures.
     pub unknown: u64,
-    /// Env steps over the episodes.
     pub steps: i64,
-    /// Episode wall time over the episodes, in seconds.
     pub duration_s: f64,
-    /// Total reward over the episodes.
     pub reward: f64,
 }
 
@@ -265,13 +235,11 @@ impl Outcomes {
         self.reward += episode.reward;
     }
 
-    /// The success share by [`RunResult::success_rate`]'s rule, or `None`
-    /// when no episode reported an outcome.
+    /// By [`RunResult::success_rate`]'s rule.
     pub fn success_rate(&self) -> Option<f64> {
         crate::run::success_rate(self.successes, self.unknown, self.episodes)
     }
 
-    /// The Wilson 95% interval of [`Self::success_rate`].
     pub fn ci95(&self) -> Option<(f64, f64)> {
         self.success_rate()?;
         wilson95(self.successes, self.episodes)
@@ -297,37 +265,27 @@ impl Outcomes {
     }
 }
 
-/// One model's results.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelReport {
-    /// The model label.
     pub model: String,
-    /// Workloads read for the model.
     pub workloads: usize,
-    /// All counted episodes.
     pub overall: Outcomes,
-    /// Per suite, sorted by name; empty when no workload names one.
+    /// Empty when no workload names one.
     pub suites: Vec<(String, Outcomes)>,
-    /// Per `(suite, task)`, sorted.
     pub tasks: Vec<((Option<String>, String), Outcomes)>,
-    /// The workloads' telemetry, merged.
     pub telemetry: Vec<TelemetryRow>,
 }
 
-/// Results per model, in the order the models first appear.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EvalReport {
-    /// One entry per model.
     pub models: Vec<ModelReport>,
 }
 
 impl EvalReport {
-    /// The report of the bundles at `paths` (see [`read_bundles`]).
     pub fn load<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> Result<Self> {
         Ok(Self::from_workloads(&read_bundles(paths)?))
     }
 
-    /// The report of `workloads`.
     pub fn from_workloads(workloads: &[BundleWorkload]) -> Self {
         let models = distinct(workloads.iter().map(|w| w.model.as_str()))
             .into_iter()
@@ -362,7 +320,6 @@ impl EvalReport {
         Self { models }
     }
 
-    /// The report as a JSON document.
     pub fn to_json(&self) -> serde_json::Value {
         let rows = |rows: &[TelemetryRow]| {
             rows.iter()
@@ -410,8 +367,6 @@ impl EvalReport {
         serde_json::json!({ "models": models })
     }
 
-    /// The report as aligned text tables: one row per task, per suite and
-    /// overall, then the merged telemetry, for each model.
     pub fn format_table(&self) -> String {
         if self.models.is_empty() {
             return "(no workloads)".to_string();
@@ -477,7 +432,11 @@ impl EvalReport {
     }
 }
 
-fn align<const N: usize>(header: &[&str; N], rows: &[[String; N]], left: usize) -> String {
+pub(super) fn align<const N: usize>(
+    header: &[&str; N],
+    rows: &[[String; N]],
+    left: usize,
+) -> String {
     let widths: Vec<usize> = (0..N)
         .map(|i| {
             rows.iter()

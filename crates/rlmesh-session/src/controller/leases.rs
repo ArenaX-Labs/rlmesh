@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::spec::Binding;
-use crate::wire::{AuthoritySnapshot, ChannelId, ClockMode, CtlReply, Lease, Mode, ParticipantId};
+use crate::wire::{
+    AuthoritySnapshot, ChannelId, ClockMode, CtlReply, Lease, LeaseToken, Mode, ParticipantId,
+};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -17,7 +19,7 @@ use crate::participant::Participant;
 use crate::schedule::RunEvent;
 
 use super::Controller;
-use super::parking::{Parked, Taken};
+use super::parking::{Over, Parked, Taken};
 
 const REQUEST_GAP: Duration = Duration::from_millis(50);
 
@@ -31,6 +33,12 @@ pub(super) struct Leases {
     pub(super) auto_resume: AtomicBool,
     parked: Mutex<Vec<Parked>>,
     taken: Mutex<BTreeMap<ChannelId, Taken>>,
+    /// Whom this run took parts from, and whether it handed them back.
+    handed_back: Mutex<BTreeMap<ParticipantId, bool>>,
+    over: Mutex<Over>,
+    /// One lease was lost and they are not all held again yet: the others are given back, and
+    /// they come back all together or not at all.
+    pub(super) apart: AtomicBool,
     pub(super) ends_seen: AtomicU64,
     pub(super) events: Arc<Mutex<VecDeque<RunEvent>>>,
     settle: Mutex<()>,
@@ -53,6 +61,9 @@ impl Leases {
             auto_resume: AtomicBool::new(false),
             parked: Mutex::new(Vec::new()),
             taken: Mutex::new(BTreeMap::new()),
+            handed_back: Mutex::default(),
+            over: Mutex::default(),
+            apart: AtomicBool::new(false),
             ends_seen: AtomicU64::new(0),
             events,
             settle: Mutex::new(()),
@@ -85,6 +96,18 @@ impl Leases {
 
     pub(super) fn taken(&self) -> MutexGuard<'_, BTreeMap<ChannelId, Taken>> {
         self.taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn handed_back(&self) -> MutexGuard<'_, BTreeMap<ParticipantId, bool>> {
+        self.handed_back
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn over(&self) -> MutexGuard<'_, Over> {
+        self.over
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -166,12 +189,13 @@ impl Leases {
     ) {
         let part = snapshot.part_name(channel);
         info!(participant = %me, %part, %reason, "lease lost");
-        self.taken().remove(&channel);
         let by = self.group().preempted_by(channel).cloned();
-        if let Some(by) = by
-            && !self.auto_resume.load(Ordering::Relaxed)
-        {
-            self.park(snapshot, channel, &by);
+        if let Some(by) = by {
+            self.taken().remove(&channel);
+            self.over().since_ns.get_or_insert(now);
+            if !self.auto_resume.load(Ordering::Relaxed) {
+                self.park(snapshot, channel, &by);
+            }
         }
         #[cfg(test)]
         tests::before_lost_takes_senders();
@@ -179,6 +203,9 @@ impl Leases {
         // before it adds the next lease's sender, so a sender added meanwhile is seen as held.
         let mut publishers = self.publishers();
         let held = self.group().lease(channel, now).map(|l| l.token);
+        if held.is_none() {
+            self.apart.store(true, Ordering::Relaxed);
+        }
         if publishers
             .get(&channel)
             .is_some_and(|p| Some(p.token()) != held)
@@ -244,22 +271,10 @@ impl Leases {
     }
 
     fn wanted(&self, participant: &Participant) -> Vec<ChannelId> {
-        let unheld = self.group().unheld(participant.clock().now_ns());
-        if self.parked().is_empty() {
-            return unheld;
+        if !self.parked().is_empty() {
+            return Vec::new();
         }
-        let names: Vec<String> = participant.authority_view().with(|view| {
-            unheld
-                .iter()
-                .map(|c| view.map_or_else(|| c.to_string(), |v| v.part_name(*c)))
-                .collect()
-        });
-        unheld
-            .into_iter()
-            .zip(names)
-            .filter(|(_, part)| !self.is_parked(part))
-            .map(|(channel, _)| channel)
-            .collect()
+        self.group().unheld(participant.clock().now_ns())
     }
 
     fn clocks_mapped(&self, participant: &Participant) -> bool {
@@ -269,92 +284,18 @@ impl Leases {
         })
     }
 
-    async fn wait_for_clocks(
-        &self,
-        participant: &Participant,
-        timeout: Duration,
-    ) -> Result<(), SessionError> {
-        let channels = self.group().channels();
-        let me = participant.id().clone();
-        let what = "the session host to measure the clocks of this controller and its robots";
-        let waited = participant
-            .wait_for(what, timeout, |view| {
-                !matches!(view.mode, Mode::Armed | Mode::Active)
-                    || unmapped_clocks(view, &me, &channels).is_empty()
-            })
-            .await;
-        match waited {
-            Err(SessionError::Timeout(timeout, _)) => {
-                let unmapped = participant.authority().map_or_else(Vec::new, |view| {
-                    unmapped_clocks(&view, &me, &channels)
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect()
-                });
-                Err(SessionError::Timeout(
-                    timeout,
-                    format!(
-                        "the session host to measure the clock of {}: an edge rejects chunks \
-                         until it has",
-                        unmapped.join(", ")
-                    ),
-                ))
-            }
-            other => other.map(|_| ()),
-        }
-    }
-
-    async fn wait_for_plans(
-        &self,
-        participant: &Participant,
-        timeout: Duration,
-    ) -> Result<(), SessionError> {
-        let me = participant.id().clone();
-        let what = "the robots' publishers to install this binding's delivery plans";
-        let waited = participant
-            .wait_for(what, timeout, |view| {
-                !matches!(view.mode, Mode::Armed | Mode::Active)
-                    || uninstalled_plans(view, &me).is_empty()
-            })
-            .await;
-        match waited {
-            Err(SessionError::Timeout(timeout, _)) => {
-                let parts = participant.authority().map_or_else(Vec::new, |view| {
-                    uninstalled_plans(&view, &me)
-                        .into_iter()
-                        .map(|c| view.part_name(c))
-                        .collect()
-                });
-                Err(SessionError::Timeout(
-                    timeout,
-                    format!(
-                        "the publishers of {} to install this binding's delivery plans: the \
-                         host grants no lease until they have",
-                        parts.join(", ")
-                    ),
-                ))
-            }
-            other => other.map(|_| ()),
-        }
-    }
-
-    async fn grant(
-        &self,
-        participant: &Participant,
-        keeper: bool,
-    ) -> Result<Vec<Lease>, SessionError> {
+    /// Asks for the leases that are wanted and not held.
+    async fn grant(&self, participant: &Participant) -> Result<(), SessionError> {
         let _request = self.request.lock().await;
-        if keeper && !self.want.load(Ordering::Relaxed) {
-            return Ok(Vec::new());
+        if !self.want.load(Ordering::Relaxed) {
+            return Ok(());
         }
         let ttl_ns = self
             .ttl
             .map(|ttl| u64::try_from(ttl.as_nanos()).unwrap_or(u64::MAX));
-        let unheld = if keeper {
-            self.wanted(participant)
-        } else {
-            self.group().unheld(participant.clock().now_ns())
-        };
+        let unheld = self.wanted(participant);
+        // A request is all or none, so after a loss every robot's parts go in one.
+        let together = self.apart();
         let mut robots: Vec<(ParticipantId, Vec<ChannelId>)> = Vec::new();
         participant.authority_view().with(|view| {
             let Some(view) = view else {
@@ -367,13 +308,20 @@ impl Leases {
                 if !view.participant(&part.owner).is_some_and(|p| p.present) {
                     continue;
                 }
-                match robots.iter_mut().find(|(r, _)| *r == part.owner) {
+                match robots
+                    .iter_mut()
+                    .find(|(r, _)| together || *r == part.owner)
+                {
                     Some((_, channels)) => channels.push(*channel),
                     None => robots.push((part.owner.clone(), vec![*channel])),
                 }
             }
         });
-        let mut granted = Vec::new();
+        let asked: usize = robots.iter().map(|(_, channels)| channels.len()).sum();
+        if together && asked < unheld.len() {
+            return Ok(());
+        }
+        let mut granted = false;
         let mut refused = None;
         for (_, channels) in robots {
             let command = self.group().request_some(
@@ -382,6 +330,8 @@ impl Leases {
                 ttl_ns,
                 participant.clock().now_ns(),
             );
+            #[cfg(test)]
+            tests::held_back(tests::Point::Lease, participant.id(), &channels).await;
             let reply = match participant.command(command).await {
                 Ok(reply) => reply,
                 Err(err) => {
@@ -395,24 +345,38 @@ impl Leases {
             match &reply.result {
                 Ok(()) => {
                     self.note_taken(participant.id(), &reply);
-                    granted.extend(reply.leases.iter().cloned());
+                    granted = true;
                 }
                 Err(err) => refused = Some(SessionError::Rejected(err.clone())),
             }
         }
-        if granted.is_empty()
-            && let Some(err) = refused
-        {
+        if !granted && let Some(err) = refused {
             return Err(err);
         }
-        for lease in &granted {
-            let current = self
-                .publishers()
-                .get(&lease.channel)
-                .is_some_and(|p| p.token() == lease.token);
-            if current {
-                continue;
-            }
+        self.stand_down(participant).await
+    }
+
+    pub(super) fn sending(&self, now_ns: i64) -> Vec<(ChannelId, LeaseToken)> {
+        let publishers = self.publishers();
+        let held = self.group().held(now_ns);
+        held.iter()
+            .map(|lease| (lease.channel, lease.token))
+            .filter(|(channel, token)| publishers.get(channel).is_some_and(|p| p.token() == *token))
+            .collect()
+    }
+
+    async fn open_senders(&self, participant: &Participant) -> Result<(), SessionError> {
+        let _request = self.request.lock().await;
+        if self.apart() {
+            return Ok(());
+        }
+        let now = participant.clock().now_ns();
+        let sending = self.sending(now);
+        let mut unopened = self.group().held(now);
+        unopened.retain(|lease| !sending.contains(&(lease.channel, lease.token)));
+        for lease in &unopened {
+            #[cfg(test)]
+            tests::held_back(tests::Point::Sender, participant.id(), &[lease.channel]).await;
             let publisher = participant.chunk_publisher(lease).await?;
             let part = participant
                 .authority()
@@ -420,13 +384,41 @@ impl Leases {
             info!(participant = %participant.id(), %part, token = %lease.token, "lease granted");
             self.publishers().insert(lease.channel, publisher);
         }
-        Ok(granted)
+        Ok(())
     }
 
     pub(super) async fn release(&self, participant: &Participant) -> Result<(), SessionError> {
         let _request = self.request.lock().await;
+        self.give_back(participant).await
+    }
+
+    fn apart(&self) -> bool {
+        self.apart.load(Ordering::Relaxed)
+    }
+
+    /// Once one lease was lost, gives back whatever is still held, until they are all held
+    /// again. The request lock is held.
+    async fn stand_down(&self, participant: &Participant) -> Result<(), SessionError> {
+        if !self.apart() {
+            return Ok(());
+        }
+        let now = participant.clock().now_ns();
+        if self.group().holds_all(now) {
+            self.apart.store(false, Ordering::Relaxed);
+            self.over().end(now);
+            return Ok(());
+        }
+        if self.group().held(now).is_empty() {
+            return Ok(());
+        }
+        self.give_back(participant).await
+    }
+
+    /// [`Self::release`], the request lock held.
+    async fn give_back(&self, participant: &Participant) -> Result<(), SessionError> {
         let commands = self.group().release();
         self.publishers().clear();
+        self.taken().clear();
         for command in commands {
             participant.command(command).await?;
         }
@@ -457,26 +449,6 @@ fn unmapped_clocks<'a>(
     unmapped
 }
 
-fn uninstalled_plans(view: &AuthoritySnapshot, me: &ParticipantId) -> Vec<ChannelId> {
-    let Some(binding) = view.binding(me) else {
-        return Vec::new();
-    };
-    let present = |channel: ChannelId| {
-        view.parts
-            .iter()
-            .find(|p| p.channel == channel || p.applied_channel == Some(channel))
-            .and_then(|p| view.participant(&p.owner))
-            .is_some_and(|p| p.present)
-    };
-    binding
-        .contracts
-        .iter()
-        .map(|c| c.channel)
-        .filter(|c| present(*c))
-        .filter(|c| !view.demand(*c).is_some_and(|d| d.installed(d.revision)))
-        .collect()
-}
-
 pub(super) async fn keep_leases(
     participant: Arc<Participant>,
     leases: Arc<Leases>,
@@ -486,23 +458,28 @@ pub(super) async fn keep_leases(
     let mut view = participant.watch();
     loop {
         leases.sync(&participant);
+        if leases.apart() {
+            let _request = leases.request.lock().await;
+            if let Err(err) = leases.stand_down(&participant).await {
+                debug!(participant = %participant.id(), %err, "giving the other parts back failed");
+            }
+        }
         let wanted = leases.want.load(Ordering::Relaxed);
         let mode = participant.authority().map(|v| v.mode);
         if wanted
             && !leases.wanted(&participant).is_empty()
             && matches!(mode, Some(Mode::Armed | Mode::Active))
             && leases.clocks_mapped(&participant)
+            && let Err(err) = leases.grant(&participant).await
         {
-            match leases.grant(&participant, true).await {
-                Ok(_) => {}
-                Err(err) => {
-                    debug!(participant = %participant.id(), %err, "lease request refused");
-                    tokio::select! {
-                        () = cancel.cancelled() => return,
-                        () = tokio::time::sleep(REQUEST_GAP) => {}
-                    }
-                }
+            debug!(participant = %participant.id(), %err, "lease request refused");
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(REQUEST_GAP) => {}
             }
+        }
+        if let Err(err) = leases.open_senders(&participant).await {
+            debug!(participant = %participant.id(), %err, "opening a chunk sender failed");
         }
         tokio::select! {
             () = cancel.cancelled() => return,
@@ -531,41 +508,15 @@ impl Controller {
         self.leases.group().held(self.participant.clock().now_ns())
     }
 
-    /// Takes the binding's leases now (each robot's all or none), parked parts too,
-    /// preempting a lower class; from then on the keeper holds them. A part stays
-    /// parked until its lease is granted. First waits for the
-    /// host to map the clocks an edge needs and for the robots' publishers to
-    /// install the delivery plans of the streams it reads.
-    ///
-    /// # Errors
-    ///
-    /// [`SessionError::Timeout`] naming what is missing, past the wait timeout.
-    /// A refusal (`LEASE_BUSY`, `GROUP_BUSY`, `NOT_READY`, ...) leaves the keeper
-    /// as it was. A call that is dropped may still be granted, and then holds.
-    pub async fn acquire(&self) -> Result<Vec<Lease>, SessionError> {
-        let started = tokio::time::Instant::now();
-        self.leases
-            .wait_for_clocks(&self.participant, self.wait_timeout)
-            .await?;
-        let left = self.wait_timeout.saturating_sub(started.elapsed());
-        self.leases.wait_for_plans(&self.participant, left).await?;
-        // In a task of its own: a call that is dropped still takes in what the host grants.
-        let (leases, participant) = (self.leases.clone(), self.participant.clone());
-        let granting = tokio::spawn(async move { leases.grant(&participant, false).await });
-        let leases = granting.await.map_err(|_| SessionError::Closed)??;
-        self.leases.want.store(true, Ordering::Relaxed);
-        Ok(leases)
-    }
-
     /// Gives the leases back and stops the keeper from re-requesting them.
     pub async fn release(&self) -> Result<(), SessionError> {
         self.leases.want.store(false, Ordering::Relaxed);
         self.leases.release(&self.participant).await
     }
 
-    /// Lets the keeper request the leases (once warm) and keep them.
+    /// Lets the keeper request the leases (once warm) and keep them, unless the run was stopped.
     pub fn want_leases(&self) {
-        if !self.leases.want.swap(true, Ordering::Relaxed) {
+        if !self.stop.load(Ordering::Relaxed) && !self.leases.want.swap(true, Ordering::Relaxed) {
             self.leases.wake.notify_one();
         }
     }

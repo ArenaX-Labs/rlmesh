@@ -1,26 +1,18 @@
-//! Timed action chunks: a controller's commands for one commandable part.
-
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use bytes::Bytes;
 
 use crate::wire::ids::{ChannelId, Epoch, Fingerprint, LeaseToken, ParticipantId};
 
-/// The samples one input of a chunk was computed from: a seq range of one
-/// stream (a window, or one sample when `seq_first == seq_last`).
+/// A window, or one sample when `seq_first == seq_last`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InputRange {
-    /// The stream.
     pub channel: ChannelId,
-    /// The oldest sample used.
     pub seq_first: u64,
-    /// The newest sample used.
     pub seq_last: u64,
 }
 
 impl InputRange {
-    /// One sample.
     pub fn one(channel: ChannelId, seq: u64) -> Self {
         Self {
             channel,
@@ -30,46 +22,37 @@ impl InputRange {
     }
 }
 
-/// A run of `count` actions for one commandable part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActionChunk {
-    /// The commandable part.
     pub channel: ChannelId,
-    /// The epoch it was issued in.
     pub epoch: Epoch,
-    /// The lease token: fences preempted or rebound controllers.
+    /// Fences preempted or rebound controllers.
     pub lease_token: LeaseToken,
     /// Per lease token, increasing.
     pub seq: u64,
-    /// The controller that computed it; the edge refuses a source that does not hold
-    /// the lease.
+    /// The edge refuses a source that does not hold the lease.
     pub source: ParticipantId,
-    /// The binding of the lease; the edge refuses any other.
+    /// The lease's; the edge refuses any other.
     pub binding: Fingerprint,
-    /// The inputs it was computed from.
     pub based_on: Vec<InputRange>,
     /// Session time of the first action's slot.
     pub t0_ns: i64,
-    /// The action period; zero takes the action grid of the lease's
-    /// binding (else the part's control period).
+    /// Zero takes the action grid of the lease's binding, else the part's control period.
     pub dt_ns: u64,
     /// Keep committed actions before this; replace from here.
     pub replace_from_ns: i64,
     /// The whole chunk is void at and after this.
     pub valid_until_ns: i64,
-    /// The number of actions.
     pub count: u32,
-    /// `count` actions at the command stride. Decoded chunks slice
-    /// the received buffer.
+    /// At the command stride.
     pub actions: Bytes,
-    /// Sender clock at publish.
+    /// On the sender's clock.
     pub publish_ns: i64,
-    /// The virtual or lockstep tick; 0 in wall mode.
+    /// 0 in wall mode.
     pub tick: u64,
 }
 
 impl ActionChunk {
-    /// Action `i` at `stride` (a slice of the payload, no copy).
     pub fn action(&self, i: usize, stride: usize) -> Option<Bytes> {
         let start = i.checked_mul(stride)?;
         let end = start.checked_add(stride)?;

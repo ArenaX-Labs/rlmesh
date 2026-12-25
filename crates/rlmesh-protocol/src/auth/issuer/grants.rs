@@ -1,5 +1,3 @@
-//! Pending grants: their keys to the robots first, then commit or refuse.
-
 use super::{
     Committed, DEVICE_PENDING, GRANT_WAIT_NS, GrantId, GrantRequest, KeyIssuer, LeaseKey, Pending,
     Prepared, ROBOT_PENDING,
@@ -12,12 +10,8 @@ use crate::wire::{
 use alloc::collections::{BTreeMap, BTreeSet};
 
 impl KeyIssuer {
-    /// Prepares a grant: draws its keys and sends them to its robots.
-    ///
-    /// # Errors
-    /// `LEASE_BUSY` when the device has [`DEVICE_PENDING`] grants pending or
-    /// a robot is full of grants of an equal or higher class; `NOT_ATTACHED`
-    /// for a robot that isn't.
+    /// The keys go to the robots first: the grant commits once every robot installed them. A robot
+    /// full of pending grants evicts the newest of the lowest class below the new one.
     pub fn prepare_grant(
         &mut self,
         rng: &mut dyn Rng,
@@ -79,7 +73,6 @@ impl KeyIssuer {
         };
         let mut keys = Vec::new();
         for robot in &robots {
-            let robot_generation = generations[robot];
             let mut by_priority: BTreeMap<u8, Vec<ChannelId>> = BTreeMap::new();
             for part in request.parts.iter().filter(|p| &p.robot == robot) {
                 by_priority
@@ -91,7 +84,7 @@ impl KeyIssuer {
                 holder: request.holder.clone(),
                 holder_generation: request.holder_generation,
                 robot: robot.clone(),
-                robot_generation,
+                robot_generation: generations[robot],
                 committed: false,
             };
             for channels in by_priority.into_values() {
@@ -106,18 +99,6 @@ impl KeyIssuer {
                 self.leases.insert(key.key_id, lease.clone());
                 self.keys.insert(key.key_id, key);
             }
-            if !request.reads_all.contains(robot) {
-                continue;
-            }
-            let mut obs = self.draw(rng, KeyPurpose::LockstepReply, security)?;
-            obs.sender = Some(robot.clone());
-            obs.generation = robot_generation;
-            obs.robot = Some(robot.clone());
-            obs.token = request.token;
-            keys.push(obs.key_id);
-            self.queue(robot, obs.key_id, true);
-            self.leases.insert(obs.key_id, lease);
-            self.keys.insert(obs.key_id, obs);
         }
         self.last_grant += 1;
         let id = self.last_grant;
@@ -134,8 +115,6 @@ impl KeyIssuer {
         Ok(Prepared { id, evicted: evict })
     }
 
-    /// The pending grants that can be decided: `Ok` once every robot installed its keys, `Err`
-    /// when that took over [`GRANT_WAIT_NS`].
     pub fn ready_grants(&self, now_ns: i64) -> Vec<(GrantId, Result<(), CtlError>)> {
         self.grants
             .iter()
@@ -164,13 +143,10 @@ impl KeyIssuer {
             .collect()
     }
 
-    /// The prepared request of grant `id`.
     pub fn grant(&self, id: GrantId) -> Option<&GrantRequest> {
         self.grants.get(&id).map(|g| &g.request)
     }
 
-    /// Commits grant `id`: the holder's keys (it sends under each `k_cmd` and receives the
-    /// `k_obs`) and each part's `k_cmd` id.
     pub fn commit_grant(&mut self, id: GrantId) -> Option<Committed> {
         let grant = self.grants.remove(&id)?;
         let mut committed = Committed {
@@ -184,21 +160,16 @@ impl KeyIssuer {
             let Some(key) = self.keys.get(key_id) else {
                 continue;
             };
-            let command = key.purpose == KeyPurpose::Command;
-            if command {
-                committed
-                    .key_ids
-                    .extend(key.channels.iter().map(|c| (*c, key.key_id)));
-            }
+            let parts = key.channels.iter().map(|c| (*c, key.key_id));
+            committed.key_ids.extend(parts);
             committed.keys.push(IssuedKey {
-                send: command,
+                send: true,
                 ..key.clone()
             });
         }
         Some(committed)
     }
 
-    /// Refuses grant `id`: its keys are retired at its robots.
     pub fn refuse_grant(&mut self, id: GrantId) {
         let Some(grant) = self.grants.remove(&id) else {
             return;
@@ -211,8 +182,7 @@ impl KeyIssuer {
         self.forget(&grant.keys);
     }
 
-    /// Drops the committed lease keys whose token `live` says ended (their holders discard them
-    /// from authority state).
+    /// Their holders discard them from the authority state.
     pub fn end_tokens(&mut self, live: impl Fn(LeaseToken) -> bool) {
         let ended: Vec<u32> = self
             .leases

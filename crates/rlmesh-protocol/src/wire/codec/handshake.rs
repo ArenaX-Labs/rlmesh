@@ -1,7 +1,5 @@
-//! The session handshake: request, reply and accept.
-
-use super::convert::{priority_from_pb, priority_to_pb};
-use super::ctl::{status_from_pb, status_to_pb};
+use super::convert::{bytes32, priority_from_pb, priority_to_pb};
+use super::ctl::{error_from_pb, error_to_pb};
 use super::pb;
 use crate::prelude::*;
 
@@ -14,7 +12,6 @@ use crate::wire::error::WireError;
 use crate::wire::ids::ParticipantId;
 use crate::wire::version::names_revision_mismatch;
 
-/// Encodes msg 1 of the handshake.
 pub fn encode_handshake_request(request: &HandshakeRequest) -> Vec<u8> {
     pb::HandshakeRequest {
         participant: request.participant.to_string(),
@@ -29,7 +26,6 @@ pub fn encode_handshake_request(request: &HandshakeRequest) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes msg 1 of the handshake.
 pub fn decode_handshake_request(buf: &[u8]) -> Result<HandshakeRequest, WireError> {
     super::bound::check(buf, &super::bound::HANDSHAKE_REQUEST)?;
     let request = pb::HandshakeRequest::decode(buf)?;
@@ -40,15 +36,11 @@ pub fn decode_handshake_request(buf: &[u8]) -> Result<HandshakeRequest, WireErro
     })
 }
 
-/// Encodes the host's answer to a handshake: msg 2, or a refusal.
 pub fn encode_handshake_reply(reply: &Result<Vec<u8>, CtlError>) -> Vec<u8> {
     use pb::handshake_reply::Result as Answer;
     let result = match reply {
         Ok(noise) => Answer::Noise(Bytes::copy_from_slice(noise)),
-        Err(err) => Answer::Error(pb::CtlError {
-            status: status_to_pb(err.status) as i32,
-            message: err.message.clone(),
-        }),
+        Err(err) => Answer::Error(error_to_pb(err)),
     };
     pb::HandshakeReply {
         result: Some(result),
@@ -57,16 +49,15 @@ pub fn encode_handshake_reply(reply: &Result<Vec<u8>, CtlError>) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Encodes a pair server's refusal over suites, naming the suites it allows.
 pub fn encode_handshake_refusal_with_suites(refusal: &CtlError, suites: &[u32]) -> Vec<u8> {
-    let mut reply = pb::HandshakeReply::decode(&encode_handshake_reply(&Err(refusal.clone()))[..])
-        .unwrap_or_default();
-    reply.suites = suites.to_vec();
-    reply.encode_to_vec()
+    pb::HandshakeReply {
+        result: Some(pb::handshake_reply::Result::Error(error_to_pb(refusal))),
+        suites: suites.to_vec(),
+    }
+    .encode_to_vec()
 }
 
-/// The suites a refusal names ([`encode_handshake_refusal_with_suites`]): empty for msg 2, a
-/// refusal naming none, more than 8, or bytes that are not a reply.
+/// Empty for msg 2, a refusal naming none or more than 8, and bytes that are not a reply.
 pub fn decode_handshake_reply_suites(buf: &[u8]) -> Vec<u32> {
     if super::bound::check(buf, &super::bound::HANDSHAKE_REPLY).is_err() {
         return Vec::new();
@@ -74,19 +65,15 @@ pub fn decode_handshake_reply_suites(buf: &[u8]) -> Vec<u32> {
     pb::HandshakeReply::decode(buf).map_or_else(|_| Vec::new(), |reply| reply.suites)
 }
 
-/// Decodes the host's answer to a handshake: `Ok(Ok(msg 2))`, or its refusal
-/// (`Ok(Err(refusal))`, an unauthenticated hint). A refusal that names a revision mismatch is
-/// `Incompatible` whatever status it carries, since a peer on another revision may number
-/// statuses otherwise.
+/// The refusal is an unauthenticated hint. One that names a revision mismatch is `Incompatible`
+/// whatever status it carries, since a peer on another revision may number statuses otherwise.
 pub fn decode_handshake_reply(buf: &[u8]) -> Result<Result<Vec<u8>, CtlError>, WireError> {
     use pb::handshake_reply::Result as Answer;
     super::bound::check(buf, &super::bound::HANDSHAKE_REPLY)?;
     match pb::HandshakeReply::decode(buf)?.result {
         Some(Answer::Noise(noise)) => Ok(Ok(noise.to_vec())),
         Some(Answer::Error(err)) => {
-            let mut refusal = status_from_pb(err.status, err.message)
-                .err()
-                .unwrap_or_else(|| CtlError::new(CtlStatus::InvalidRequest, "a refusal with OK"));
+            let mut refusal = error_from_pb(err);
             if names_revision_mismatch(&refusal.message) {
                 refusal.status = CtlStatus::Incompatible;
             }
@@ -96,7 +83,6 @@ pub fn decode_handshake_reply(buf: &[u8]) -> Result<Result<Vec<u8>, CtlError>, W
     }
 }
 
-/// Encodes msg 2's payload.
 pub fn encode_handshake_accept(accept: &HandshakeAccept) -> Vec<u8> {
     pb::HandshakeAccept {
         generation: accept.generation,
@@ -116,7 +102,6 @@ pub fn encode_handshake_accept(accept: &HandshakeAccept) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes msg 2's payload.
 pub fn decode_handshake_accept(buf: &[u8]) -> Result<HandshakeAccept, WireError> {
     super::bound::check(buf, &super::bound::HANDSHAKE_ACCEPT)?;
     let accept = pb::HandshakeAccept::decode(buf)?;
@@ -127,9 +112,7 @@ pub fn decode_handshake_accept(buf: &[u8]) -> Result<HandshakeAccept, WireError>
             0 => None,
             raw => Some(priority_from_pb(raw)?),
         },
-        host_sign_key: accept.host_sign_key[..].try_into().map_err(|_| {
-            WireError::malformed("handshake accept", "host_sign_key is not 32 bytes")
-        })?,
+        host_sign_key: bytes32("handshake accept", "host_sign_key", &accept.host_sign_key)?,
         host_instance: accept.host_instance,
         up_key_id: accept.up_key_id,
         down_key_id: accept.down_key_id,

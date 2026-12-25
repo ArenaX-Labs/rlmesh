@@ -1,6 +1,3 @@
-//! Who is in the session: attach generations, presence by heartbeat, loss, detach and
-//! access changes.
-
 use alloc::collections::BTreeMap;
 
 use super::{Authority, AuthorityEvent, DetachReason, DeviceAccess};
@@ -10,8 +7,6 @@ use crate::wire::{
 };
 
 impl Authority {
-    /// A heartbeat from `from` arrived: it is present, and its leases renew when it is on the
-    /// current epoch.
     pub fn heartbeat(&mut self, from: &ParticipantId, epoch: Epoch, now_ns: i64) {
         if let Some(seen) = self.seen.get_mut(from) {
             seen.last_ns = now_ns;
@@ -25,16 +20,14 @@ impl Authority {
         }
     }
 
-    /// A participant's liveliness token went away: only a hint (anyone on the network can
-    /// declare or drop a token).
+    /// Only a hint: anyone on the network can declare or drop a token.
     pub fn presence_hint(&mut self, id: &ParticipantId, now_ns: i64) {
         if let Some(seen) = self.seen.get_mut(id) {
             seen.hint_ns.get_or_insert(now_ns);
         }
     }
 
-    /// Lapses leases whose holder stopped heartbeating (only those parts stop), loses
-    /// participants whose heartbeats lapsed.
+    /// Only the parts of a lapsed holder stop.
     pub fn expire(&mut self, now_ns: i64) -> Vec<AuthorityEvent> {
         self.now_ns = now_ns;
         let mut events = Vec::new();
@@ -75,9 +68,7 @@ impl Authority {
         events
     }
 
-    /// The participant's heartbeats lapsed. Any lease it held ends (`HOLDER_LOST`); a robot
-    /// stays in the roster, absent, and the leases on its parts end with `ROBOT_LOST`. Everyone
-    /// else goes on.
+    /// A robot stays in the roster, absent, and the leases on its parts end. Everyone else goes on.
     pub fn participant_lost(&mut self, id: &ParticipantId, now_ns: i64) -> Vec<AuthorityEvent> {
         self.now_ns = now_ns;
         let mut events = Vec::new();
@@ -101,6 +92,7 @@ impl Authority {
             reason: DetachReason::Lost,
         });
         if robot {
+            self.vanishes(id);
             let why = self.reason(ReasonCode::RobotLost, id, "");
             let commanded: Vec<ChannelId> = self
                 .parts
@@ -163,12 +155,15 @@ impl Authority {
         self.bindings.remove(id);
         self.needed.retain(|(p, _), _| p != id);
         self.held.remove(id);
-        self.ended.retain(|e| &e.lease.holder != id);
+        // One who is handed a part may read only the newest snapshot, after the giver left.
+        let roster = &self.roster;
+        let here = |who: &ParticipantId| who != id && roster.contains_key(who);
+        self.ended
+            .retain(|e| here(&e.lease.holder) || e.to.as_ref().is_some_and(here));
     }
 
-    /// The owner changed `device`'s entry: its participants that embody a robot keep attached
-    /// and lose every lease they hold; the others are detached, to re-attach under the new
-    /// entry.
+    /// Those that embody a robot stay attached and lose every lease they hold; the others re-attach
+    /// under the new entry.
     pub fn set_access(
         &mut self,
         device: &str,
@@ -206,8 +201,7 @@ impl Authority {
         (events, detached)
     }
 
-    /// The owner revoked `device`: its entry goes, and every participant of it is detached
-    /// (`REVOKED`), robots it embodies too.
+    /// Detaches every participant of the device, robots it embodies too.
     pub fn revoke(
         &mut self,
         device: &str,
@@ -223,6 +217,7 @@ impl Authority {
             .collect();
         let mut events = Vec::new();
         for id in &members {
+            self.vanishes(id);
             self.detach(id, ReasonCode::Revoked, DetachReason::Revoked, &mut events);
         }
         if !events.is_empty() {
@@ -237,6 +232,7 @@ impl Authority {
         events: &mut Vec<AuthorityEvent>,
     ) {
         if self.parts.values().any(|p| &p.owner == id) {
+            self.vanishes(id);
             let why = self.reason(ReasonCode::VoidedByEpoch, id, "the robot restarted");
             self.stop_robot(id, ReasonCode::VoidedByEpoch, &why, events);
             if matches!(self.mode, Mode::Armed | Mode::Active) {

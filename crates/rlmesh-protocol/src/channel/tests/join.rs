@@ -348,16 +348,18 @@ fn an_older_pending_candidate_never_opens_once_a_newer_one_of_the_client_is_live
 fn an_identity_is_a_key_and_a_name() {
     let mut rig = Rig::new(ServerKind::Env);
     let _driver = rig.join(2, "driver");
-    let config = rig.client_config("second-driver");
-    let mut same_key = rig.dial_with(30, 2, config).0.expect("handshake");
-    let hello = same_key.hello(rig.now).expect("hello");
-    let (events, got) = rig.send(&hello.message);
-    assert!(ended(&events).is_empty(), "{events:?}");
-    match same_key.open(got.messages[0].clone(), rig.now) {
-        Err(ChannelError::Refused(err)) => assert_eq!(err.status, CtlStatus::Busy),
-        other => panic!("{other:?}"),
+    for (key, name) in [(2, "second-driver"), (3, "driver")] {
+        let config = rig.client_config(name);
+        let mut other = rig.dial_with(30, key, config).0.expect("handshake");
+        let hello = other.hello(rig.now).expect("hello");
+        let (events, got) = rig.send(&hello.message);
+        assert!(ended(&events).is_empty(), "{events:?}");
+        match other.open(got.messages[0].clone(), rig.now) {
+            Err(ChannelError::Refused(err)) => assert_eq!(err.status, CtlStatus::Busy),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(rig.server.live(), vec![1]);
     }
-    assert_eq!(rig.server.live(), vec![1]);
 
     let mut shared = Rig::new(ServerKind::Model);
     let a = shared.join(2, "driver");

@@ -157,7 +157,7 @@ def test_vector(path: Path) -> None:
             payload = adapter.transform_obs(dec(observation))
             try:
                 assert_value(payload, expected, atol)
-            except AssertionError as exc:  # pragma: no cover - failure path
+            except AssertionError as exc:
                 raise AssertionError(f"step {step}: {exc}") from None
         return
 

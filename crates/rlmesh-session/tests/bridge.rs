@@ -22,7 +22,7 @@ use rlmesh_session::transport::{open_local_listener, payload_bytes};
 use rlmesh_session::wire::codec;
 use rlmesh_session::wire::{
     AuthoritySnapshot, Command, CtlStatus, Epoch, Health, Heartbeat, Mode, PairInfo, ParticipantId,
-    PriorityClass, Request, Role, SessionId, SessionKeys, TenantId,
+    PriorityClass, ReasonCode, Request, Role, SessionId, SessionKeys, TenantId,
 };
 use rlmesh_session::{
     HostConfig, Participant, ParticipantConfig, SessionHost, SystemMonotonicClock, Transport,
@@ -49,7 +49,8 @@ struct World {
     stop: Arc<AtomicBool>,
     host: SessionHost,
     browsers: tempfile::TempDir,
-    _robot: std::thread::JoinHandle<()>,
+    robot: std::thread::JoinHandle<()>,
+    _joined: Arc<Robot>,
 }
 
 async fn open(base: std::net::SocketAddr) -> Transport {
@@ -131,7 +132,8 @@ impl World {
             stop,
             host,
             browsers,
-            _robot: spin,
+            robot: spin,
+            _joined: robot,
         }
     }
 
@@ -617,4 +619,66 @@ async fn tokens_never_reach_the_logs() {
     for token in [PAGE, browser.as_str(), wrong] {
         assert!(!logs.contains(token), "{token} logged");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browsers_stop_succeeds_once_its_robot_applied_it_and_else_names_the_robot() {
+    let world = World::start().await;
+    let (mut control, me) = world.control_with(PAGE, "observer").await;
+    let mut seq = 0;
+    let mut stop = async |id| {
+        let request = Request {
+            from: me.clone(),
+            epoch: None,
+            request_id: id,
+            command: Command::Estop {
+                reason: "from the page".into(),
+                code: ReasonCode::EstopRemote,
+                origin: None,
+                at_ns: 0,
+            },
+        };
+        let id = u32::try_from(id).unwrap();
+        control
+            .send(tg::Message::binary(frame::with_id(
+                frame::REQUEST,
+                id,
+                &codec::encode_request(&request),
+            )))
+            .await
+            .unwrap();
+        let mut beats = tokio::time::interval(Duration::from_millis(50));
+        let reply = loop {
+            beats.tick().await;
+            seq += 1;
+            let beat = heartbeat(&me, seq, Epoch(0), 0);
+            control.send(tg::Message::binary(beat)).await.unwrap();
+            // The echo says that the wait for the robots holds up no heartbeat.
+            let answer = loop {
+                match next(&mut control).await {
+                    tg::Message::Binary(b) if b[0] == frame::ECHO => break None,
+                    tg::Message::Binary(b) if b[0] == frame::REPLY => break Some(b),
+                    _ => {}
+                }
+            };
+            if let Some(reply) = answer {
+                break reply;
+            }
+        };
+        assert_eq!(frame::read_id(&reply), Some(id));
+        codec::decode_reply(&reply[5..]).unwrap().result
+    };
+    assert_eq!(stop(1).await, Ok(()));
+
+    world.stop.store(true, Ordering::Relaxed);
+    let mut poll = tokio::time::interval(Duration::from_millis(5));
+    let ended = tokio::time::timeout(WAIT, async {
+        while !world.robot.is_finished() {
+            poll.tick().await;
+        }
+    });
+    ended.await.expect("the robot's loop ends");
+    let refused = stop(2).await.expect_err("nothing applied it").message;
+    let named = "the e-stop is set; not confirmed by bot (arm; no control loop is running, or it hangs): it may still move";
+    assert_eq!(refused, named);
 }

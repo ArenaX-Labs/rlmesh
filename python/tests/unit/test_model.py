@@ -85,7 +85,6 @@ def test_shutdown_falls_back_to_close() -> None:
 
 
 def test_predict_can_pass_optional_context_with_episode_seed() -> None:
-    import rlmesh
     from rlmesh.numpy import Model
 
     seen: list[dict[str, object]] = []
@@ -100,12 +99,10 @@ def test_predict_can_pass_optional_context_with_episode_seed() -> None:
         def reset(
             self, *, seed: int | None = None, options: dict[str, object] | None = None
         ):
-            _ = seed, options
             self.step_count = 0
             return 0, {}
 
         def step(self, action: object):
-            _ = action
             self.step_count += 1
             return 0, 1.0, self.step_count >= 1, False, {}
 
@@ -125,7 +122,6 @@ def test_predict_can_pass_optional_context_with_episode_seed() -> None:
 
 
 def test_bound_predict_context_carries_stable_episode_identity() -> None:
-    import rlmesh
     from rlmesh.numpy import Model
 
     seen: list[dict[str, object]] = []
@@ -140,12 +136,10 @@ def test_bound_predict_context_carries_stable_episode_identity() -> None:
         def reset(
             self, *, seed: int | None = None, options: dict[str, object] | None = None
         ):
-            _ = seed, options
             self.step_count = 0
             return 0, {}
 
         def step(self, action: object):
-            _ = action
             self.step_count += 1
             return 0, 1.0, self.step_count >= 3, False, {}
 
@@ -174,7 +168,6 @@ def test_bound_predict_context_carries_stable_episode_identity() -> None:
 def test_no_adapter_sentinel_skips_adapter_resolution_for_tagged_env() -> None:
     from types import SimpleNamespace
 
-    import rlmesh
     import rlmesh.adapters as adapt
     from rlmesh._models._eval import resolve_adapter
 
@@ -202,7 +195,6 @@ def test_spec_none_rejects_tagged_env_with_no_adapter_hint() -> None:
 
 
 def test_random_sample_samples_action_space_and_skips_adapter_on_tagged_env() -> None:
-    import rlmesh
     import rlmesh.adapters as adapt
 
     tags = adapt.EnvTags(
@@ -283,7 +275,6 @@ def test_to_device_reads_device_dynamically(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_device_is_noop_and_guard_rejects_for_numpy_model() -> None:
     import numpy as np
-    import rlmesh
     import rlmesh.numpy
 
     class M(rlmesh.numpy.Model):
@@ -328,8 +319,6 @@ def test_device_guard_allows_a_torch_model() -> None:
 
 
 def test_model_construction_builds_no_native_worker() -> None:
-    import rlmesh
-
     model = rlmesh.Model(lambda obs: 0)
     assert model._native_worker is None
     assert model._install_worker() is model._native_worker
@@ -339,7 +328,6 @@ def test_model_construction_builds_no_native_worker() -> None:
 def test_allow_fusion_reaches_the_native_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import rlmesh
     import rlmesh._load_native as load_native_mod
 
     captured: dict[str, Any] = {}
@@ -367,7 +355,6 @@ def test_allow_fusion_reaches_the_native_worker(
 def test_native_chunk_is_read_after_load_not_at_class_definition(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import rlmesh
     import rlmesh._load_native as load_native_mod
 
     captured: list[Any] = []
@@ -401,46 +388,9 @@ def test_native_chunk_is_read_after_load_not_at_class_definition(
     assert captured == [None]
 
 
-def test_native_chunk_without_a_chunk_corner_is_rejected_at_construction() -> None:
-    import rlmesh
-
-    class NoCorner(rlmesh.Model):
-        native_chunk = 8
-
-        def predict(self, observation: object) -> object:
-            return 0
-
-    with pytest.raises(TypeError, match="no predict_chunk"):
-        NoCorner()
-
-
-def test_native_chunk_below_one_is_rejected_at_worker_build(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import rlmesh
-    import rlmesh._load_native as load_native_mod
-
-    monkeypatch.setattr(
-        load_native_mod, "load_native", lambda name: lambda **kw: object()
-    )
-
-    class Zero(rlmesh.Model):
-        native_chunk = 0
-
-        def predict(self, observation: object) -> object:
-            return 0
-
-        def predict_chunk(self, observation: object) -> object:
-            return [0]
-
-    with pytest.raises(ValueError, match="native_chunk must be >= 1"):
-        Zero()._install_worker()
-
-
 def test_a_duck_typed_policy_declares_its_own_native_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import rlmesh
     import rlmesh._load_native as load_native_mod
 
     captured: list[Any] = []

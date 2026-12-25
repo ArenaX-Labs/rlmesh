@@ -1,52 +1,5 @@
-//! The pair channel on Zenoh: an evaluation's two-party session between a server (an env or a
-//! model) and its client (the driver), over one link.
-//!
-//! The protocol is [`core`] (`rlmesh_protocol::channel`), sans-IO; this module is its network
-//! end. A server declares exactly two queryables, `hs` and its request key (`l/{name}` for an
-//! env, `m/{name}` for a model), and nothing else on the wire: no liveliness token, no
-//! subscription, no publication. A client opens one Zenoh link, runs the handshake and the
-//! hello, and then sends only what it is asked to, plus a keep-alive after a quarter of the idle
-//! timeout with nothing else sent.
-//!
-//! - [`Serving`]: a server, from a [`Transport`] ([`Serving::start`]) or listening at an
-//!   address of its own ([`listen`]). Its operations run in a [`Handler`].
-//! - [`Connection`]: a client's connection ([`connect`], [`Connection::open`]): requests,
-//!   their answers ([`Replies`]), cancel and close.
-//!
-//! An address is a participant address (`host:port[/session]/name`, keyed as a server's invite
-//! prints it, `host:port/session#key/name`): the same grammar, key and
-//! link gate as a session host's ([`crate::address`]). A server admits the clients the key
-//! admits: the `local` device of the key, as a session host does, and the keys its
-//! [`ListenOptions::admit`] adds.
-//!
-//! Control messages (the handshake, hello, keep-alive, cancel, close, and their replies) travel
-//! at [`CONTROL_PRIORITY`], calls and their answers at [`CALL_PRIORITY`]. A reply travels at its
-//! query's priority (Zenoh sets no other), so a working notice or a refusal of a call goes at the
-//! call's.
-//!
-//! A server learns that a client's link closed from Zenoh's own transport events and ends that
-//! connection at once ([`core::ChannelServer::peer_lost`]). A client learns that its server went
-//! away when a query's replies end without its last, and that it is stuck or unreachable when
-//! nothing authenticated comes from it for the idle timeout ([`Error::Silent`]). A handler that
-//! hangs while its server stays alive is bounded only by the caller's deadline
-//! ([`Connection::request_within`]).
-//!
-//! A large message holds back every message after it on its link, keep-alives too, for as long
-//! as the bytes ahead of them take to cross. So on Linux and macOS each side also counts its
-//! peer heard from while the TCP link between them moves several KiB a second, far more than
-//! an idle link's keep-alives: a server counts the bytes its client sends, a client the bytes
-//! its server sends or takes. Motion counts for at most the time the link lets one message of
-//! the size limit take to be pushed past the peer's last authenticated message, so a peer whose
-//! link moves but which answers nothing still ends that long plus the idle timeout after it.
-//! Elsewhere, and for bytes a proxy or router has already taken, a message that holds the rest
-//! back for over three quarters of the idle timeout can end a healthy connection.
-//!
-//! A gap in the link of about 5 s is survived, but one of 2 s or more can end the connection
-//! while an answer of several MB is on its way. How long each side waits, and why, is in
-//! `channel/limits.rs`. A server process killed during a large request on a slow link can end its
-//! client's other connections.
-//!
-//! [`Transport`]: crate::transport::Transport
+//! The pair channel on Zenoh: an evaluation's session between one server (an env or a model) and
+//! its client, over one link.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -71,100 +24,48 @@ pub(crate) use suites::env_text;
 pub use client::{Connection, DialBudget, DialOptions, Replies};
 pub use listen::{ListenOptions, connect, listen};
 pub use protection::{
-    MIN_PROTECTION_VAR, PROTECTION_VAR, default_protection, parse_protection, protection_from_env,
-    protection_name,
+    MIN_PROTECTION_VAR, PROTECTION_VAR, parse_protection, protection_from_env, protection_name,
 };
-pub use server::{
-    Answers, Call, ConnectionInfo, FnHandler, Handler, Serving, ServingStats, handler_fn,
-};
+pub use server::{Answers, Call, FnHandler, Handler, Serving, ServingStats, handler_fn};
 pub use suites::{
     PQ_INTEGRITY_VAR, SUITES_VAR, allowed_suites, check_suite_policy, pq_integrity_from_env,
     suites_from_env,
 };
 
-/// The Zenoh priority of control messages and their replies.
-pub const CONTROL_PRIORITY: Priority = Priority::RealTime;
-/// The Zenoh priority of calls and their answers: below control, so a keep-alive or a cancel
-/// passes a large answer's fragments on the one link.
-pub const CALL_PRIORITY: Priority = Priority::InteractiveHigh;
+/// Below control, so a keep-alive or a cancel passes a large answer's fragments. A reply travels at
+/// its query's priority: Zenoh sets no other.
+const CALL_PRIORITY: Priority = Priority::InteractiveHigh;
 
-/// Why a pair channel could not connect, serve or answer.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The address, the credential, the link or Zenoh.
     #[error(transparent)]
     Session(#[from] SessionError),
-    /// The handshake or a check of the server's accept failed, or a reply was malformed.
     #[error(transparent)]
     Channel(#[from] core::ChannelError),
-    /// The server serves another client (`BUSY`): dial again later.
     #[error("the server is busy: {}", .0.message)]
     Busy(CtlError),
-    /// The server refused the request.
     #[error("request {request_id} was refused: {refusal}")]
-    Refused {
-        /// The request.
-        request_id: u64,
-        /// What the server said.
-        refusal: CtlError,
-    },
-    /// The server holds as many of this connection's calls as it runs at once.
+    Refused { request_id: u64, refusal: CtlError },
     #[error("request {request_id} was refused: the server is at its limit of calls in flight ({})", .refusal.message)]
-    Overloaded {
-        /// The request.
-        request_id: u64,
-        /// What the server said.
-        refusal: CtlError,
-    },
-    /// What answered at the address is not a pair server.
+    Overloaded { request_id: u64, refusal: CtlError },
     #[error("{0}")]
     NotChannel(String),
-    /// No server answered the handshake in time.
     #[error("no pair server answered at {what} within {waited:?}")]
-    NoServer {
-        /// What was dialled.
-        what: String,
-        /// How long it waited.
-        waited: Duration,
-    },
-    /// The request's replies ended without its last one, every time it was sent.
+    NoServer { what: String, waited: Duration },
     #[error(
         "request {request_id}: the server ended it without an answer {attempts} times: it went \
          away or ended this connection"
     )]
-    Gone {
-        /// The request.
-        request_id: u64,
-        /// How often it was sent.
-        attempts: u32,
-    },
-    /// Nothing authenticated came from the server for the idle timeout (no answer, working
-    /// notice or keep-alive acknowledgement), counted from when its link last moved bytes the
-    /// client could see if that is later, but never from later than one message of the size
-    /// limit may take to be pushed past the last reply: every request in flight fails with
-    /// this, and the connection is closed.
+    Gone { request_id: u64, attempts: u32 },
     #[error(
         "request {request_id}: nothing from the server for the idle timeout ({idle:?}): it is \
          stuck or unreachable, and the connection is closed"
     )]
-    Silent {
-        /// The request.
-        request_id: u64,
-        /// The connection's idle timeout.
-        idle: Duration,
-    },
-    /// The request was cancelled.
+    Silent { request_id: u64, idle: Duration },
     #[error("request {0} was cancelled")]
     Cancelled(u64),
-    /// The request is over the connection's size limit; nothing was sent.
     #[error("the request is {len} bytes, over the server's limit of {limit}")]
-    TooLarge {
-        /// The request's size, as the limit counts it ([`call_len`](core::call_len)).
-        len: usize,
-        /// The connection's [`max_message_bytes`](crate::wire::ChannelLimits::max_message_bytes).
-        limit: usize,
-    },
-    /// The connection is closed.
+    TooLarge { len: usize, limit: usize },
     #[error("the connection is closed")]
     Closed,
 }
@@ -185,15 +86,6 @@ impl Error {
     }
 }
 
-fn add_features(own: &mut Vec<String>, more: &[String]) {
-    for feature in more {
-        if !own.contains(feature) {
-            own.push(feature.clone());
-        }
-    }
-}
-
-/// A monotonic clock in nanoseconds since its creation, and the tokio instant of a reading.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Clock {
     start: tokio::time::Instant,
@@ -220,11 +112,6 @@ impl Clock {
     }
 }
 
-/// Far beyond any call: a call without a deadline ends by its answer, its cancel or its
-/// connection's end, not by Zenoh.
-pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 3600);
-
-/// A message as Zenoh delivered it, read where it lies.
 pub(crate) struct Payload(pub(crate) zenoh::bytes::ZBytes);
 
 impl core::Received for Payload {
@@ -233,11 +120,10 @@ impl core::Received for Payload {
     }
 }
 
-/// A message at least this large is sealed, opened or sent on a blocking thread.
 pub(crate) const BULK_INLINE: usize = 256 << 10;
 
-/// Runs `work` on a blocking thread when `blocking`, else here: `None` if it panicked.
-pub(crate) async fn off_thread<T: Send + 'static>(
+/// `None` if `work` panicked.
+pub(crate) async fn guarded_apart<T: Send + 'static>(
     blocking: bool,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
@@ -260,21 +146,11 @@ fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
     }
 }
 
-/// Runs `work`, a pass over a message of `len` bytes, off the async workers when it is large:
-/// `None` if it panicked. Never under the core's lock.
-pub(crate) async fn bulk<T: Send + 'static>(
-    len: usize,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    off_thread(len >= BULK_INLINE, work).await
-}
-
-/// Empty lanes a [`Sequencer`] keeps, so a steady flow allocates no queue per arrival.
+/// Kept empty, so a steady flow allocates no queue per arrival.
 const KEPT_LANES: usize = 8;
 
-/// Passes over large messages a [`Sequencer`] runs on blocking threads at once; the rest wait
-/// in arrival order. Passes run before a message authenticates, so this bounds what a peer
-/// sending unauthenticated messages can take of the blocking pool.
+/// Passes run before a message authenticates: this bounds what a stranger can take of the
+/// blocking pool.
 pub(crate) const MAX_BULK_PASSES: usize = 4;
 
 type Pass<T> = Box<dyn FnOnce() -> T + Send>;
@@ -285,12 +161,8 @@ struct Slot<C, T> {
     done: Option<Option<T>>,
 }
 
-/// Arrivals that must be admitted in the order they came on each lane (a key and a kind, whose
-/// replay window would refuse a message overtaken by 64 others), after a pass over each that
-/// runs on a blocking thread when it is large, at most [`MAX_BULK_PASSES`] at once. A barrier
-/// leaves once everything that came before it, on any lane, has.
-///
-/// An arrival is admitted on the thread that brings it, or that ran the pass it waited for.
+/// Admits arrivals in order on each lane: a replay window refuses a message that 64 others
+/// overtook. A barrier leaves after everything pushed before it.
 pub(crate) struct Sequencer<L, C, T> {
     order: Mutex<Order<L, C, T>>,
     runtime: tokio::runtime::Handle,
@@ -302,7 +174,7 @@ struct Order<L, C, T> {
     barriers: VecDeque<(u64, C)>,
     running: usize,
     waiting: VecDeque<(L, u64, Pass<T>)>,
-    /// What leaves, kept so a steady flow allocates no list per arrival.
+    /// Kept, so a steady flow allocates no list per arrival.
     ready: Vec<(C, Option<T>)>,
 }
 
@@ -312,7 +184,6 @@ where
     C: Send + 'static,
     T: Send + 'static,
 {
-    /// An empty order whose large passes run on `runtime`'s blocking threads.
     pub(crate) fn new(runtime: tokio::runtime::Handle) -> Arc<Self> {
         Arc::new(Self {
             order: Mutex::new(Order {
@@ -327,8 +198,6 @@ where
         })
     }
 
-    /// Takes an arrival of `len` bytes on `lane` and its pass, and hands `admit` everything that
-    /// may leave, in order: each arrival with its pass's result (`None` if it panicked).
     pub(crate) fn push(
         self: &Arc<Self>,
         lane: L,
@@ -360,7 +229,6 @@ where
         }
     }
 
-    /// Takes a barrier: `admit` gets it, with `None`, after everything pushed before it.
     pub(crate) fn barrier(&self, context: C, admit: impl Fn(C, Option<T>)) {
         let mut order = self.lock();
         let at = order.next;
@@ -369,7 +237,6 @@ where
         order.leave(&admit);
     }
 
-    /// Runs a pass, then each that waited for a thread.
     fn run(&self, bulk: (L, u64, Pass<T>), admit: &impl Fn(C, Option<T>)) {
         let mut bulk = Some(bulk);
         while let Some((lane, at, pass)) = bulk {
@@ -393,8 +260,7 @@ where
 }
 
 impl<L: Copy + Eq + Hash, C, T> Order<L, C, T> {
-    /// Hands `admit` what may leave now, in order, under the order's lock, so two threads never
-    /// admit out of order.
+    /// Under the order's lock, so two threads never admit out of order.
     fn leave(&mut self, admit: &impl Fn(C, Option<T>)) {
         let mut ready = std::mem::take(&mut self.ready);
         self.ready(&mut ready);

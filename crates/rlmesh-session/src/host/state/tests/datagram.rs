@@ -23,7 +23,6 @@ const RT_BIG_AND_FT: &str = r#"{
 
 const TAKES: &[&str] = &[VIEW_DEVICE, LINK_DATAGRAM];
 
-/// The datagram relay's routes as the IO half would keep them: what it was asked, in order.
 #[derive(Default)]
 pub(super) struct Fake {
     calls: Vec<String>,

@@ -1,11 +1,7 @@
 //! Adapter declarations, resolution and per-step transforms.
 //!
-//! The declarations are the v1 types of `rlmesh-adapters`, re-exported here: an env's
-//! [`EnvTags`] and a model's [`ModelSpec`], built with [`EnvTags::builder`] and
-//! [`ModelSpec::builder`] from leaves whose setters chain. [`resolve`] binds the two into an
-//! [`Adapter`], [`tag`] attaches tags to an env, and [`SpecMetadata`] reads and writes a
-//! declaration as contract metadata. A custom input, and each arm of a custom encoding, names
-//! an [`ObsTransform`] registered with
+//! [`resolve`] binds an env's [`EnvTags`] and a model's [`ModelSpec`] into an [`Adapter`]. A custom
+//! input, and each arm of a custom encoding, names an [`ObsTransform`] registered with
 //! [`register_entrypoint`](crate::ext::register_entrypoint).
 //!
 //! ```

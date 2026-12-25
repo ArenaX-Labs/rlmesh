@@ -1,5 +1,3 @@
-"""Authoring base for environments: a thin runtime class (tags/make), NOT a build DSL."""
-
 from __future__ import annotations
 
 import functools
@@ -18,74 +16,49 @@ if TYPE_CHECKING:
     from .adapters import EnvTags
     from .params import ParamSpec
 
-#: Cap on the contract-branch table; every branch is constructed once at describe time.
 _MAX_TAG_BRANCHES = 8
-#: The longest chunk a run takes, the runtime's own limit.
 _MAX_CHUNK = 1024
 
 
 class EnvFactory(ABC):
-    """Authoring base that *builds* environment(s): set ``tags`` and implement ``make``.
+    """Builds environments: set ``tags`` and implement ``make``.
 
-    Subclass per obs/action contract -- the ``tags`` (a :class:`~rlmesh.adapters.EnvTags`)
-    are that contract. ``make(**kwargs)`` is the factory and may return a single env or a
-    vectorized batch; task selection and ``num_envs`` are its parameters, not separate
-    subclasses. ``tags = None`` (the default) means a generic, un-adapted env.
+    One subclass per observation and action contract. ``make`` returns one env or a vectorized
+    batch; the task and ``num_envs`` are its parameters. ``tags = None`` is an env without an
+    adapter contract.
 
-    Optionally implement an ``enumerate_variants()`` classmethod that returns a
-    list of :class:`~rlmesh.Variant` (or ``yield`` them lazily) -- the finite,
-    named catalog of concrete sub-environments this factory contains (e.g. one per
-    benchmark task). Each
-    variant binds only its identity-defining ``params``; the remaining free dials
-    stay in ``params`` (the ``ParamSpec`` is always the full validation surface --
-    never describe the same dimension in both ``enumerate_variants`` and
-    ``enumerate_params``). Import heavy/optional deps lazily inside the method, as
-    ``make`` does, so ``describe`` stays off-GPU. See :func:`rlmesh.describe`.
+    An optional ``enumerate_variants()`` classmethod lists the factory's named environments as
+    :class:`~rlmesh.Variant`, each with the ``params`` that tell it apart. Import heavy packages
+    inside the methods, so that :func:`rlmesh.describe` works without a GPU.
 
-    Reporting success: the env reports a task outcome in the ``info`` of the step
-    that ends an episode (terminated or truncated; earlier steps are not read),
-    under ``is_success``, ``success``, or ``task_success``, checked in that order.
-    The first key holding a bool, integer, or float, or an array of one, decides --
-    a number counts as success when non-zero -- and keys holding any other kind (a
-    string such as ``"False"``, ``None``, several elements) are skipped. With none of them the outcome is
-    unknown, never inferred from ``terminated``: ``success_rate`` counts it as a
-    failure, and is ``None`` when no episode reported an outcome.
+    The outcome of an episode is read from the ``info`` of its last step: the first of
+    ``is_success``, ``success`` and ``task_success`` that holds a bool, a number or an array of
+    one. Without one it is unknown, never inferred from ``terminated``, and counts as a failure once any episode
+    reported one.
     """
 
     tags: ClassVar[EnvTags | None] = None
-    #: Optional declared construction-parameter surface validated against ``make``.
+    #: Declared parameters of ``make``.
     params: ClassVar[ParamSpec | None] = None
-    #: ``params`` names whose value selects the obs/action contract. Each must be a declared
-    #: :class:`~rlmesh.Param` with ``choices``; the product of choices is capped at 8 branches.
+    #: The ``params`` that select the contract. Each needs ``choices``, at most 8 combinations in all.
     tag_params: ClassVar[tuple[str, ...]] = ()
-    #: Reserved reset-option keys delivered on ``reset(seed=, options=)``. The only key
-    #: defined is ``"trial_index"`` (see :func:`rlmesh.trial_index`).
+    #: Reset options the env takes; ``"trial_index"`` is the only one (:func:`rlmesh.trial_index`).
     reset_options: ClassVar[tuple[str, ...]] = ()
-    #: The two ``make`` params ``(height, width)`` that set camera render resolution; ``()`` is no dial.
+    #: The two ``make`` params ``(height, width)`` that set the camera resolution.
     render_params: ClassVar[tuple[str, ...]] = ()
-    #: ``True`` for an env with no episode horizon of its own; a run without
-    #: ``max_episode_steps`` is refused before its first reset.
+    #: ``True`` when the env has no horizon: a run without ``max_episode_steps`` is refused.
     requires_episode_cap: ClassVar[bool] = False
-    #: The env's step rate: how many times it steps per second of the world it
-    #: simulates, stamped as ``metadata[rlmesh.ENV_TICK_HZ_KEY]``. A run's clock
-    #: turns a time (``replan_every="100ms"``) into ticks at it; ``None`` declares
-    #: none, and the clock then takes ticks only.
+    #: Steps per second of the world the env simulates. Without it a run's clock takes ticks only, no
+    #: times such as ``replan_every="100ms"``.
     tick_hz: ClassVar[float | None] = None
-    #: The env's chunk: how many upcoming actions, 1 to 1024, it wants handed over at once,
-    #: stamped as ``metadata[rlmesh.ENV_CHUNK_KEY]``. A run hands each chunk to
-    #: the env's ``plan(actions)`` before stepping its first action, and replans
-    #: on a multiple of it; ``None`` declares none (one action at a time).
+    #: How many upcoming actions, 1 to 1024, the env wants at once: a run hands each chunk to its
+    #: ``plan(actions)`` and replans on a multiple of it.
     chunk: ClassVar[int | None] = None
-    #: Workflow edition this env was authored against (see :func:`rlmesh.current_workflow_edition`).
-    #: ``None`` runs at the oldest edition this build knows; nothing at deploy time overrides it.
+    #: The workflow edition the env was written for; ``None`` is the oldest this build knows.
     edition: ClassVar[str | None] = None
-    #: Another name for :attr:`edition`; one class setting both to different editions is an error.
-    workflow_edition: ClassVar[str | None] = None
-    #: Framework bridge pinned by a framework-specific subclass; ``None`` is numpy.
     _bridge: ClassVar[ValueBridge | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        # Stamp ``tags`` onto every env ``make()`` returns so a locally made env carries its contract.
         super().__init_subclass__(**kwargs)
         from ._editions import declared_on
 
@@ -101,7 +74,6 @@ class EnvFactory(ABC):
         @functools.wraps(user_make)
         def make(self: EnvFactory, *args: Any, **make_kwargs: Any) -> EnvLike[Any, Any]:
             cls = type(self)
-            # Bind before make(): the branch is read from make's signature with defaults applied.
             branch = (
                 _tag_binding(cls, user_make, self, args, make_kwargs)
                 if cls.tag_params
@@ -112,7 +84,7 @@ class EnvFactory(ABC):
             if tags is not None:
                 from .adapters import tag
 
-                # validate=False: a vectorized make() has batched spaces that differ from the per-lane tags.
+                # A vectorized make() has batched spaces, which per-lane tags do not fit.
                 env = tag(env, tags, validate=False)
             fragment: dict[str, object] = {}
             if branch is not None:
@@ -153,46 +125,29 @@ class EnvFactory(ABC):
 
     @classmethod
     def tags_for(cls, **params: Any) -> EnvTags | None:
-        """Return the :class:`~rlmesh.adapters.EnvTags` for one discriminant binding.
+        """The :class:`~rlmesh.adapters.EnvTags` for one value of each of ``tag_params``.
 
-        Override it alongside ``tag_params`` when the declared discriminants pick
-        between *different* contracts (e.g. an ``action_type`` that switches
-        end-effector deltas for absolute targets); ``params`` carries every
-        declared discriminant, defaults applied. The default returns ``tags``, so
-        a ``tag_params`` that only moves the *spaces* needs no override.
-
-        The binding whose values are ``make``'s own signature defaults is the
-        **default branch**, and its result must be ``tags`` -- that is the contract
-        a reader with no branch information sees.
+        Override it when they select different contracts. For ``make``'s own defaults it must return
+        ``tags``.
         """
         return cls.tags
 
     def prepare(self) -> None:  # noqa: B027
-        """Optional: setup before ``make()``.
+        """Optional: setup before ``make()``, such as a download.
 
-        It can run more than once: ``describe`` runs it for each build, and a
-        server whose lanes run in processes runs it once before starting them
-        and again in each lane's process, where the lanes run theirs at the
-        same time. Make it safe to run again, and by several processes at
-        once, for example by skipping a download that is already on disk.
+        It can run several times, also in several lane processes at once: skip what is already there.
         """
 
     @classmethod
     def describe(cls) -> dict[str, Any]:
-        """Return this factory's full metadata envelope (see :func:`rlmesh.describe`)."""
+        """This factory's metadata; see :func:`rlmesh.describe`."""
         from ._describe import describe
 
         return describe(cls, kind="env")
 
     @abstractmethod
     def make(self, **kwargs: Any) -> EnvLike[Any, Any]:
-        """Construct and return the environment.
-
-        Your override returns a plain env; the returned env is automatically
-        stamped with this factory's ``tags`` (in ``env.metadata``), so the tag
-        rides the environment -- a spec'd model can resolve its adapter from the
-        env alone, whether it is served or driven locally.
-        """
+        """Return a plain env; the factory's ``tags`` are added to its ``metadata``."""
         raise NotImplementedError
 
     def close(self) -> None:  # noqa: B027
@@ -209,14 +164,10 @@ class EnvFactory(ABC):
         device: object | None = None,
         **make_kwargs: Any,
     ) -> None:
-        """Serve this env at the participant address ``address`` (blocking): ``prepare()`` + ``make(**make_kwargs)``, publish ``tags``.
+        """Serve this env at ``address`` (blocking).
 
-        The named keywords are *serving* options, forwarded to
-        :func:`rlmesh.serve.serve_env` (``num_envs > 1`` fans ``make`` out into a
-        vector env; ``framework``/``device`` type and place the served obs/action
-        seam); every other keyword goes to ``make``. Naming them here keeps a make
-        kwarg from silently binding to a serving option -- a ``make`` parameter that
-        shares a serving option's name cannot ride through ``serve``.
+        The named keywords are those of :func:`rlmesh.serve.serve_env`; every other goes to ``make``, so
+        a ``make`` parameter of the same name cannot be given here.
         """
         from .serve import serve_env
 
@@ -234,46 +185,24 @@ class EnvFactory(ABC):
 def trial_index(
     options: Mapping[str, Any] | None, *, lane: int | None = None
 ) -> int | None:
-    """The reserved ``trial_index`` reset option, or ``None`` when absent.
+    """The ``trial_index`` reset option, or ``None`` when absent.
 
-    The ordinal of the episode a ``reset`` starts, 0-based and walked in order by
-    the runtime (from ``run(trial_index_base=...)``, 0 by default), so an env
-    can sweep a fixed list of initial states / goals exactly as its upstream
-    benchmark does instead of re-deriving one from a hashed seed. Delivered only
-    to an env that declared ``"trial_index"`` in
-    :attr:`EnvFactory.reset_options`; absent on a :meth:`Binding.reset`
-    that passed none::
-
-        class MyEnv(rlmesh.EnvFactory):
-            reset_options = ("trial_index",)
-
+    The ordinal of the episode a ``reset`` starts, so that an env can walk a fixed list of initial
+    states in order. Only an env that declares ``"trial_index"`` in
+    :attr:`EnvFactory.reset_options` gets it::
 
         def reset(self, *, seed=None, options=None):
             trial = rlmesh.trial_index(options)
-            n = len(self.init_states)
-            state = self.init_states[(trial if trial is not None else seed or 0) % n]
+            state = self.init_states[(trial or 0) % len(self.init_states)]
 
-    The option takes one of two forms. A reset covering one lane carries a bare
-    integer; a reset covering several lanes of a vector env carries a list, one
-    ordinal per lane being reset, in the same order as the reset's seeds. A
-    vector env reads its lanes with ``lane=``, the position among the lanes
-    this reset covers (not the env index, when only some lanes are reset)::
-
-        for i in range(len(lanes_being_reset)):
-            trial = rlmesh.trial_index(options, lane=i)
+    A reset of several lanes carries one ordinal per lane.
 
     Args:
-        options: The ``options`` mapping ``reset`` received, or ``None``.
-        lane: Position among the lanes this reset covers. ``None`` (the
-            default) reads the single-lane form; a bare integer also answers
-            ``lane=0``.
-
-    Returns:
-        The ordinal, or ``None`` when the key is absent or not an integer.
+        options: The ``options`` that ``reset`` received, or ``None``.
+        lane: The position among the lanes this reset covers, not the env index.
 
     Raises:
-        ValueError: The option is the multi-lane list and ``lane`` was not
-            given, or ``lane`` is outside the lanes the option covers.
+        ValueError: The option holds several lanes and ``lane`` is missing or outside them.
     """
     value = options.get("trial_index") if options is not None else None
     if value is None:
@@ -332,7 +261,6 @@ def _tag_binding(
     args: tuple[Any, ...],
     kwargs: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Resolve the branch a ``make`` call selects, before the call runs."""
     from .params import ParamError
 
     bound = inspect.signature(user_make).bind(instance, *args, **kwargs)
@@ -363,7 +291,6 @@ def _tag_branches(cls: type[EnvFactory]) -> list[dict[str, Any]]:
 
 
 def _check_chunk(cls: type[EnvFactory]) -> None:
-    """Reject a chunk no run accepts."""
     chunk = cast("object", cls.chunk)
     if chunk is None:
         return
@@ -379,7 +306,6 @@ def _check_chunk(cls: type[EnvFactory]) -> None:
 
 
 def _check_tick_hz(cls: type[EnvFactory]) -> None:
-    """Reject a step rate that is not a positive number."""
     rate = cast("object", cls.tick_hz)
     if rate is None:
         return
@@ -396,7 +322,6 @@ def _check_tick_hz(cls: type[EnvFactory]) -> None:
 
 
 def _check_render_params(cls: type[EnvFactory]) -> None:
-    """Reject a camera dial that is not two distinct ``make`` params."""
     dial = cast("tuple[object, ...]", cls.render_params)
     if not dial:
         return
@@ -420,11 +345,6 @@ def _check_render_params(cls: type[EnvFactory]) -> None:
 
 
 def render_binding(source: object, size: tuple[int, int] | None) -> dict[str, int]:
-    """``{height param: h, width param: w}`` for an env source's camera dial.
-
-    ``{}`` when ``size`` is ``None`` or the source declares no
-    :attr:`EnvFactory.render_params`.
-    """
     dial = cast("tuple[str, ...]", getattr(source, "render_params", ()) or ())
     if size is None or len(dial) != 2:
         return {}

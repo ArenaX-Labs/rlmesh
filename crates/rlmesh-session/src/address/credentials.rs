@@ -1,6 +1,3 @@
-//! Credentials for a session: paired, from the address's key or the daemon's,
-//! and the private files they live in.
-
 use std::net::SocketAddr;
 
 use rlmesh_protocol::auth::AddressKey;
@@ -17,15 +14,7 @@ fn paired(base: SocketAddr) -> Option<Credential> {
     crate::pairing::hosts_dir().and_then(|dir| crate::pairing::paired_credential(&dir, base))
 }
 
-/// The credential of a participant of the host at `base`: `key`, else the key
-/// of a host on this machine, else this machine's key from pairing with the
-/// host ([`crate::pairing::paired_credential`]). A host on this machine is one
-/// this process runs, one this user's other process left on file for its
-/// loopback address, or rlmeshd.
-///
-/// # Errors
-///
-/// A key file this user may not trust is an error, not passed over.
+/// A key file this user may not trust is an error, never passed over.
 pub fn credential(base: SocketAddr, key: Option<&AddressKey>) -> Result<Credential, SessionError> {
     let filed = match key.cloned().or_else(|| hosted_key(base)) {
         Some(key) => Some(key),
@@ -51,12 +40,8 @@ pub fn credential(base: SocketAddr, key: Option<&AddressKey>) -> Result<Credenti
         })
 }
 
-/// What a link to the host at `base` presents: the password `key` derives,
-/// else that of a host this process runs there or this user's other process
-/// left on file for it; without any, nothing (rlmeshd, a paired host). Never
-/// rlmeshd's key, which gates no link. Presenting it to a host that isn't the
-/// key's owner reveals no password (the link answers a nonce with an HMAC), and
-/// the handshake that follows refuses a host without the address's host key.
+/// Never rlmeshd's key, which gates no link. A host that is not the key's owner learns nothing:
+/// the link answers a nonce with an HMAC.
 pub fn link_auth(base: SocketAddr, key: Option<&AddressKey>) -> Option<LinkAuth> {
     let key = key
         .cloned()
@@ -76,18 +61,10 @@ pub(super) fn hosted_key(base: SocketAddr) -> Option<AddressKey> {
         .map(|(_, key)| key.clone())
 }
 
-/// The variable that names rlmeshd's state directory ([`daemon_dir`]).
 pub const STATE_DIR_VAR: &str = "RLMESH_STATE_DIR";
 
-/// The file in [`daemon_dir`] that holds the key of rlmeshd's device
-/// `local`: its address key (`{local secret}.{host key}`, [`AddressKey`]),
-/// 0600. This user's processes on its machine attach as `local` with it.
 pub const LOCAL_KEY: &str = "local.key";
 
-/// Where rlmeshd keeps its identity and device table:
-/// [`STATE_DIR_VAR`], else `rlmesh/daemon` in the user's state directory
-/// (`$XDG_STATE_HOME`, `~/.local/state`), or their local data directory
-/// where there is none.
 pub fn daemon_dir() -> Option<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os(STATE_DIR_VAR) {
         return Some(dir.into());
@@ -96,8 +73,7 @@ pub fn daemon_dir() -> Option<std::path::PathBuf> {
     Some(dir.join("rlmesh").join("daemon"))
 }
 
-/// rlmeshd's local key: `None` when it has none. A key file that does not parse is an error,
-/// never passed over for another credential.
+/// A key file that does not parse is an error, never passed over for another credential.
 fn daemon_key() -> Result<Option<AddressKey>, SessionError> {
     let Some(path) = daemon_dir().map(|dir| dir.join(LOCAL_KEY)) else {
         return Ok(None);
@@ -117,8 +93,7 @@ fn daemon_key() -> Result<Option<AddressKey>, SessionError> {
         .map_err(|err| SessionError::Config(format!("rlmeshd's key {}: {err}", path.display())))
 }
 
-/// Writes `contents` to `path` for this user only: the directory 0700 and
-/// the file 0600, written whole (renamed into place).
+/// Renamed into place, so nobody reads half of it.
 pub fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     let dir = path
         .parent()

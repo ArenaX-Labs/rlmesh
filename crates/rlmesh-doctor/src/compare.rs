@@ -1,7 +1,3 @@
-//! Pure verdict and comparison helpers the checks share: action spreads,
-//! replay divergence, conformance, the probe's actions and the
-//! contract-branch verdict.
-
 use rlmesh_spaces::spaces::SpaceKind;
 use rlmesh_spaces::{
     BoxBounds, BoxSpec, Conformance, DType, Scalar, SpaceSpec, SpaceValue, Tensor, assemble_value,
@@ -470,7 +466,7 @@ fn neutral_scalar(low: f64, high: f64, dtype: DType) -> Scalar {
 }
 
 fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> (Vec<f64>, Vec<f64>) {
-    let typed = |bytes: &[u8], fill: f64| -> Vec<f64> {
+    let edge = |bytes: &[u8], fill: f64| -> Vec<f64> {
         match decode_scalars(bytes, dtype) {
             Ok(scalars) if scalars.len() == numel => {
                 scalars.into_iter().map(|s| s.to_f64(dtype)).collect()
@@ -479,28 +475,11 @@ fn box_bounds(spec: &BoxSpec, numel: usize, dtype: DType) -> (Vec<f64>, Vec<f64>
             _ => vec![fill; numel],
         }
     };
-    let spread = |values: &[f64], fill: f64| -> Vec<f64> {
-        if values.len() == numel {
-            values.to_vec()
-        } else {
-            vec![fill; numel]
-        }
-    };
     match spec.bounds.as_ref() {
-        Some(BoxBounds::Uniform(bounds)) => (vec![bounds.low; numel], vec![bounds.high; numel]),
-        Some(BoxBounds::Elementwise(bounds)) => (
-            spread(&bounds.low, f64::NEG_INFINITY),
-            spread(&bounds.high, f64::INFINITY),
-        ),
-        Some(BoxBounds::TypedUniform(bounds)) => (
-            typed(&bounds.low, f64::NEG_INFINITY),
-            typed(&bounds.high, f64::INFINITY),
-        ),
-        Some(BoxBounds::TypedElementwise(bounds)) => (
-            typed(&bounds.low, f64::NEG_INFINITY),
-            typed(&bounds.high, f64::INFINITY),
-        ),
-        Some(BoxBounds::Unbounded(_)) | None => {
+        Some(BoxBounds::Uniform { low, high } | BoxBounds::Elementwise { low, high }) => {
+            (edge(low, f64::NEG_INFINITY), edge(high, f64::INFINITY))
+        }
+        Some(BoxBounds::Unbounded) | None => {
             (vec![f64::NEG_INFINITY; numel], vec![f64::INFINITY; numel])
         }
     }
@@ -516,17 +495,8 @@ pub(super) fn action_range(space: &SpaceSpec) -> Option<f64> {
                 DType::Unspecified => DType::Float32,
                 dtype => dtype,
             };
-            let typed = |bytes: &[u8]| -> Option<Vec<f64>> {
-                let scalars = decode_scalars(bytes, dtype).ok()?;
-                Some(scalars.into_iter().map(|s| s.to_f64(dtype)).collect())
-            };
-            let (low, high) = match spec.bounds.as_ref()? {
-                BoxBounds::Uniform(bounds) => (vec![bounds.low], vec![bounds.high]),
-                BoxBounds::Elementwise(bounds) => (bounds.low.clone(), bounds.high.clone()),
-                BoxBounds::TypedUniform(bounds) => (typed(&bounds.low)?, typed(&bounds.high)?),
-                BoxBounds::TypedElementwise(bounds) => (typed(&bounds.low)?, typed(&bounds.high)?),
-                BoxBounds::Unbounded(_) => return None,
-            };
+            let numel = space.shape.iter().product::<i64>().max(0) as usize;
+            let (low, high) = box_bounds(spec, numel, dtype);
             low.iter()
                 .zip(&high)
                 .map(|(low, high)| high - low)

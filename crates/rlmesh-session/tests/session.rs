@@ -550,13 +550,15 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!robot.estop_latched(), "never latched");
 
-    controller.estop("test button").await.expect("estop");
-    wait_until("the robot latched the signal", || robot.estop_latched()).await;
-    let latch = robot.local_estop().expect("latched");
-    assert_eq!(
-        (latch.code, latch.by.as_str()),
-        (ReasonCode::EstopSignal, "controller")
+    let unconfirmed = controller.estop("test button").await;
+    let unconfirmed = unconfirmed.expect_err("this robot has no loop that applies it");
+    assert!(
+        unconfirmed
+            .to_string()
+            .contains("not confirmed by robot (arm"),
+        "{unconfirmed}"
     );
+    wait_until("the robot latched the signal", || robot.estop_latched()).await;
     let stopped = operator
         .wait_for("ESTOP", WAIT, |s| s.mode == Mode::Estop && s.estop_latched)
         .await
@@ -579,7 +581,7 @@ async fn estop_latches_until_a_local_clear_then_disarm_and_arm() {
         CtlStatus::EstopLatched
     );
     assert_eq!(
-        status(operator.clear().await.expect_err("not local")),
+        status(operator.clear_estop().wait().await.expect_err("not local")),
         CtlStatus::Forbidden
     );
 
@@ -936,7 +938,7 @@ async fn a_second_participant_under_a_live_id_is_refused_until_the_first_leaves(
         .expect("the id is free again");
 }
 
-/// A TCP proxy to `target`, whose way there stops while `held`.
+/// Its way to `target` stops while `held`.
 fn proxy(target: std::net::SocketAddr, held: watch::Receiver<bool>) -> std::net::SocketAddr {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).expect("nonblocking");
@@ -1519,7 +1521,7 @@ async fn every_sample_reaches_the_callback_and_an_old_one_goes_stale() {
                 on_sample: Some({
                     let delays = delays.clone();
                     Arc::new(move |r| {
-                        assert!(r.delay_ns() >= 0, "same clock domain: {}", r.delay_ns());
+                        assert!(r.receive_ns >= r.capture_local_ns, "same clock domain");
                         delays.fetch_add(1, Ordering::Relaxed);
                     })
                 }),
@@ -1730,7 +1732,7 @@ async fn publishers_and_controllers_report_their_counters_to_observers() {
                 && r.run.is_none()
                 && r.streams
                     .iter()
-                    .any(|s| s.channel == ft_channel && s.produced() == 5)
+                    .any(|s| s.channel == ft_channel && s.published + s.coalesced == 5)
         });
         let from_controller = reports.iter().any(|r| {
             r.participant.as_str() == "controller"

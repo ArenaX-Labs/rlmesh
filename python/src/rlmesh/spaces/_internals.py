@@ -2,21 +2,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from types import MappingProxyType
-from typing import Any, cast
+from typing import cast
 
-from .._value_conversion import ValueBridge, identity_bridge
 from ..specs import SpaceSpec
-
-NATIVE_VALUE_BRIDGE: ValueBridge = identity_bridge
-
-EMPTY_SPACE_MAPPING: Mapping[str, object] = MappingProxyType({})
-
-
-def space_shape(value: object) -> list[int]:
-    if isinstance(value, int):
-        return [value]
-    return [int(dim) for dim in cast(Sequence[Any], value)]
 
 
 def shape(shape: Sequence[int] | None) -> list[int]:
@@ -28,7 +16,7 @@ def shape(shape: Sequence[int] | None) -> list[int]:
 def require_float(value: float | str | None, name: str) -> float:
     if value is None:
         raise TypeError(f"{name} is required")
-    # float() accepts 'nan'; a NaN bound makes every contains()/clamp comparison False, so reject it.
+    # Every comparison with a NaN bound is false.
     result = float(value)
     if math.isnan(result):
         raise ValueError(f"{name} must be a real number, not NaN")
@@ -36,16 +24,9 @@ def require_float(value: float | str | None, name: str) -> float:
 
 
 def dtype_name(dtype: object) -> str:
-    """Coerce any dtype-like to a name string for the Rust ``DType`` validator.
-
-    Framework-agnostic, importing nothing: numpy dtype objects expose ``.name``,
-    numpy/python scalar *types* expose ``__name__``, and ``torch``/``jax`` dtypes
-    stringify as ``"<framework>.<name>"`` so the last segment is the name. The
-    name is validated against our actual dtypes by the space constructor.
-    """
+    """Torch and JAX dtypes print as ``framework.name``; imports none of them."""
     if isinstance(dtype, str):
         return dtype
-    # Map builtin dtype=float/int explicitly: their __name__ is not a valid DType name.
     builtin = {float: "float64", int: "int64"}.get(dtype)  # type: ignore[arg-type]
     if builtin is not None:
         return builtin
@@ -54,11 +35,6 @@ def dtype_name(dtype: object) -> str:
 
 
 def require_spec_kind(spec: SpaceSpec, kind: str) -> SpaceSpec:
-    """Return ``spec`` when it is of ``kind``, else raise ``ValueError``.
-
-    The one ``Box(spec)`` / ``Discrete(spec)`` / ... rule: a spec of another
-    kind is refused, never wrapped or read as the wrong kind.
-    """
     if spec.kind != kind:
         raise ValueError(f"expected {kind} SpaceSpec, got {spec.kind!r}")
     return spec
@@ -73,9 +49,5 @@ def spec_to_dict(spec: SpaceSpec) -> dict[str, object]:
 
 
 def spec_to_json(spec: SpaceSpec) -> str:
-    """:func:`spec_to_dict` as strict JSON (non-finite bounds as ``null``).
-
-    The describe-envelope form, rendered in Rust by the same function a native
-    host uses, so the two producers cannot drift.
-    """
+    """Strict JSON: an infinite bound is ``null``."""
     return spec._to_json()

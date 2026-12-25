@@ -1,15 +1,4 @@
-//! The embodiment runtime language bindings wrap: one robot map declared,
-//! every part published, every commandable part served by an edge.
-//!
-//! [`Robot::declare`] sends the authored map, then declares a publisher for every part (an
-//! image publisher with its bitrate budget and JPEG encoder for `u8 [H, W, 3]` images) and one
-//! [`Edge`] per command group. Publishers exist from the start, so the host's publication plans
-//! are installed before any controller asks for a lease.
-//!
-//! The robot's control loop calls [`Robot::due`] once per control tick per command group: that
-//! call is the edge tick, so what it returns is exactly what the `_applied` stream records.
-//! Nothing calls back into the robot's code from another thread: a group handover is returned
-//! with the tick, the robot switches its control mode, then calls [`Robot::handover_done`].
+//! Nothing calls into the robot's code from another thread: a handover comes back with the tick.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,7 +11,7 @@ use bytes::Bytes;
 
 #[cfg(doc)]
 use crate::edge::core::EdgeCore;
-use crate::edge::core::{EdgeConfig, EdgeStats, EdgeTick};
+use crate::edge::core::{EdgeConfig, EdgeStats, EdgeTick, Rest};
 use crate::edge::error::EdgeError;
 use crate::edge::queue::QueuedAction;
 use crate::edge::runtime::Edge;
@@ -33,58 +22,41 @@ enum Outlet {
     Image(ImagePublisher),
 }
 
-/// A handover between two members of a command group, by path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handover {
-    /// The group.
     pub group: String,
-    /// The member that held the lease.
     pub from: String,
-    /// The member that holds it now.
     pub to: String,
 }
 
-/// What the robot does this control tick.
 #[derive(Clone, Debug)]
 pub struct Due {
-    /// The part the tick concerns (the group's active or last-driven
-    /// member).
+    /// The group's active or last-driven member.
     pub path: String,
-    /// The edge mode.
     pub mode: EdgeMode,
-    /// The command to dispatch to `path` (packed at its command stride,
-    /// validated and clamped), if any.
     pub action: Option<QueuedAction>,
-    /// The declared safe behaviour to run, if it must run.
+    /// The declared behaviour to run now.
     pub safe: Option<Arc<str>>,
-    /// Set on the tick a handover starts: switch the control mode, then
-    /// call [`Robot::handover_done`]. The group dispatches nothing until
-    /// then.
+    /// Switch the control mode, then call `handover_done`: the group dispatches nothing until then.
     pub handover: Option<Handover>,
 }
 
-/// A participant's declared parts and a publisher for each: what a robot
-/// publishes through, and a controller its annotations
-/// (`rlmesh.realtime.Controller(publishes=...)`).
 pub struct Published {
     owner: crate::wire::ParticipantId,
     parts: Vec<PartSpec>,
     paths: BTreeMap<ChannelId, String>,
     outlets: BTreeMap<String, Outlet>,
-    /// Who has the name: [`HELD`], [`LOST`] or [`TOLD`].
     name: AtomicU8,
 }
 
-/// The name is this process's.
 const HELD: u8 = 0;
 /// Another process has it, and a part this one drove is still owed its safe behaviour.
 const LOST: u8 = 1;
-/// Another process has it, and every call says so ([`Robot::give_up`]).
+/// Another process has it, and every call says so.
 const TOLD: u8 = 2;
 
 impl Published {
-    /// Declares `robot_json` (the authored map) through `participant`, then
-    /// a publisher for every part (an image publisher for `u8 [H, W, 3]`).
+    /// Publishers exist from the start: no lease is granted before their plans are installed.
     pub async fn declare(
         participant: &Participant,
         robot_json: &str,
@@ -127,27 +99,19 @@ impl Published {
         })
     }
 
-    /// The parts as the host normalised them, in authored order.
     pub fn parts(&self) -> &[PartSpec] {
         &self.parts
     }
 
-    /// The part at `path`.
     pub fn part(&self, path: &str) -> Option<&PartSpec> {
         self.parts.iter().find(|p| p.path.as_str() == path)
     }
 
-    /// The path of one of these streams.
     pub fn path_of(&self, channel: ChannelId) -> Option<&str> {
         self.paths.get(&channel).map(String::as_str)
     }
 
-    /// Publishes one sample of the part at `path`, captured at `capture_ns`
-    /// (this participant's clock), from each field's bytes in declaration order
-    /// (one for a single-field part; UTF-8 for text). Copies the values, so the
-    /// caller may reuse its buffers at once. Returns the sample's seq, or `None`
-    /// when the plan coalesced it or an image went to its encoder (which assigns
-    /// the seq when it sends).
+    /// `None` when the plan coalesced it, or an image went to its encoder.
     pub fn publish(
         &self,
         path: &str,
@@ -182,9 +146,6 @@ impl Published {
         }
     }
 
-    /// Publishes one value of the part at `path` already packed:
-    /// for a single-field part whose size is a multiple of 8, the field's
-    /// bytes. Sent without a further copy; an image goes to its encoder.
     pub fn publish_packed(
         &self,
         path: &str,
@@ -201,9 +162,6 @@ impl Published {
         }
     }
 
-    /// Publishes one frame of the camera at `path` already encoded as JPEG
-    /// (a camera's MJPEG output), sent without decoding: for a part declared
-    /// `encoding: jpeg`, at its declared size ([`ImagePublisher::offer_jpeg`]).
     pub fn publish_jpeg(
         &self,
         path: &str,
@@ -223,8 +181,7 @@ impl Published {
         }
     }
 
-    /// Whether a sample may go out: not once another process has the name, which is an error
-    /// only when no part is still owed its safe behaviour.
+    /// Once another process has the name: an error only when no part is owed its safe behaviour.
     fn open(&self) -> Result<bool, SessionError> {
         match self.name.load(Ordering::Acquire) {
             HELD => Ok(true),
@@ -240,7 +197,6 @@ impl Published {
     }
 }
 
-/// One declared robot: see the module docs.
 pub struct Robot {
     participant: Participant,
     published: Published,
@@ -249,8 +205,6 @@ pub struct Robot {
 }
 
 impl Robot {
-    /// Declares `robot_json` (the authored robot map) through
-    /// `participant`, then its publishers and edges.
     pub async fn declare(
         participant: Participant,
         robot_json: &str,
@@ -282,32 +236,26 @@ impl Robot {
         })
     }
 
-    /// The participant.
     pub fn participant(&self) -> &Participant {
         &self.participant
     }
 
-    /// Its parts and their publishers.
     pub fn published(&self) -> &Published {
         &self.published
     }
 
-    /// The parts as the host normalised them, in authored order.
     pub fn parts(&self) -> &[PartSpec] {
         self.published.parts()
     }
 
-    /// The part at `path`.
     pub fn part(&self, path: &str) -> Option<&PartSpec> {
         self.published.part(path)
     }
 
-    /// The path of one of this robot's streams.
     pub fn path_of(&self, channel: ChannelId) -> Option<&str> {
         self.published.path_of(channel)
     }
 
-    /// [`Published::publish`].
     pub fn publish(
         &self,
         path: &str,
@@ -317,7 +265,6 @@ impl Robot {
         self.published.publish(path, capture_ns, fields)
     }
 
-    /// [`Published::publish_packed`].
     pub fn publish_packed(
         &self,
         path: &str,
@@ -327,7 +274,6 @@ impl Robot {
         self.published.publish_packed(path, capture_ns, value)
     }
 
-    /// [`Published::publish_jpeg`].
     pub fn publish_jpeg(
         &self,
         path: &str,
@@ -350,21 +296,11 @@ impl Robot {
             })
     }
 
-    /// One control tick of the edge serving `path` (and every other member
-    /// of its command group): call it once per tick per group, at the
-    /// part's control rate. `None` when there is nothing to do: no command
-    /// to dispatch, no safe behaviour to run and no handover (Idle, or a
-    /// delta tick that dispatches nothing). A motor keeps its last command, so the safe
-    /// behaviour always comes between a command that stands and `None` ([`EdgeCore`]).
-    /// [`Self::due_at`] now, on the participant's clock.
+    /// Once per tick per group. A motor keeps its last command: its safe behaviour precedes `None`.
     pub fn due(&self, path: &str) -> Result<Option<Due>, SessionError> {
         self.due_at(path, self.participant.clock().now_ns())
     }
 
-    /// [`Self::due`] at an explicit edge time ([`Edge::tick_at`]): on the
-    /// wall clock a gap between two times longer than half of `hold_max` is
-    /// taken for a stall of the control loop, as a pause between two calls
-    /// of [`Self::due`] is.
     pub fn due_at(&self, path: &str, now_ns: i64) -> Result<Option<Due>, SessionError> {
         let tick = self.edges[self.edge_index(path)?].tick_at(now_ns);
         let due = self.due_of(tick);
@@ -375,12 +311,78 @@ impl Robot {
         Ok(due)
     }
 
-    /// The parts whose last command still stands, no safe behaviour having followed it: what a
-    /// control loop that ends has to stop.
+    /// Whether the command that the last [`Self::due`] gave for `path`'s group may still go to its
+    /// motor. A loop with several parts asks right before each write: a stop may have come since.
+    pub fn counts(&self, path: &str) -> Result<bool, SessionError> {
+        Ok(self.edges[self.edge_index(path)?].counts())
+    }
+
+    /// The command that the last [`Self::due`] gave for `path`'s group did not go to its motor,
+    /// because it no longer [counts](Self::counts): a hold then repeats the one before it.
+    pub fn take_back(&self, path: &str) -> Result<(), SessionError> {
+        self.edges[self.edge_index(path)?].take_back();
+        Ok(())
+    }
+
+    /// What a control loop has to make safe: the parts whose last command still stands, no safe
+    /// behaviour having followed it, and in an e-stop, for a loop that reports it
+    /// ([`Self::reports_safe`]), every part whose safe function has not worked since it began.
     pub fn standing(&self) -> Vec<String> {
-        let parts = self.edges.iter().filter_map(Edge::standing);
+        let parts = self.edges.iter().flat_map(Edge::standing);
         parts
             .filter_map(|part| self.path_of(part).map(str::to_string))
+            .collect()
+    }
+
+    /// A control loop begins (`true`) that says of each part whether its own safe function worked
+    /// ([`Self::made_safe`]), or ends. Meanwhile an e-stop is confirmed for a part only once that
+    /// function has worked. Without it, a second [`Self::due`] in the e-stop confirms that the
+    /// loop was told and came back.
+    pub fn reports_safe(&self, reports: bool) {
+        for edge in &self.edges {
+            edge.reports_safe(reports);
+        }
+    }
+
+    /// What a loop that reports has to make safe as it begins and as it ends: what
+    /// [`Self::standing`] says once an e-stop that no tick has seen yet is taken up, and the parts
+    /// that this robot, or an earlier process of its name, left with before it was back.
+    pub fn owed(&self) -> Vec<String> {
+        for edge in &self.edges {
+            edge.see_stop();
+        }
+        let mut owed = self.standing();
+        let safe = self.at(Rest::Safe);
+        let me = self.participant.id();
+        let left = self.participant.authority().and_then(|view| {
+            let device = view.participant(me)?.device.clone();
+            let mut left = view.left.into_iter();
+            left.find(|l| &l.robot == me && l.device == device)
+        });
+        for path in left.into_iter().flat_map(|l| l.parts) {
+            let mine = self.edge_of.contains_key(&path);
+            if mine && !owed.contains(&path) && !safe.contains(&path) {
+                owed.push(path);
+            }
+        }
+        owed
+    }
+
+    /// The safe function of the part at `path` has returned: it `worked`, or the part may still
+    /// move.
+    pub fn made_safe(&self, path: &str, worked: bool) -> Result<(), SessionError> {
+        let edge = &self.edges[self.edge_index(path)?];
+        if let Some(part) = self.part(path) {
+            edge.made_safe(part.channel, worked);
+        }
+        Ok(())
+    }
+
+    fn at(&self, rest: Rest) -> Vec<String> {
+        let parts = self.edges.iter().flat_map(Edge::rests);
+        parts
+            .filter(|(_, r)| *r == rest)
+            .filter_map(|(part, _)| self.path_of(part).map(str::to_string))
             .collect()
     }
 
@@ -402,10 +404,7 @@ impl Robot {
         })
     }
 
-    /// Takes over from `before`, the robot this one replaces on the same motors (it joined
-    /// again): `before` dispatches nothing more, and each command group it drove answers its
-    /// first [`Self::due`] here with its safe behaviour, whatever command waits. Call it before
-    /// anything ticks this robot. A group `before` never drove owes nothing.
+    /// Before any tick: each group `before` drove brakes here first, and `before` drives no more.
     pub fn follow(&self, before: &Robot) {
         for edge in &before.edges {
             let path = edge.channels().iter().find_map(|c| before.path_of(*c));
@@ -421,11 +420,7 @@ impl Robot {
         }
     }
 
-    /// Another process joined under this robot's name: this one drives and publishes nothing
-    /// more. Each command group it drove answers one more [`Self::due`] with its safe behaviour.
-    /// Once all have, a call with nothing left to answer fails with
-    /// [`SessionError::TakenOver`]: never before, or a loop that stops at the error would leave
-    /// a motor on its last command.
+    /// The error comes after the last safe behaviour: a loop may end at it.
     pub fn give_up(&self) {
         self.retire();
         // After the retire: who reads LOST also sees what each edge owes.
@@ -440,9 +435,7 @@ impl Robot {
         }
     }
 
-    /// Ends every edge before the robot closes: nothing dispatches again, and what is left to
-    /// tell the control loop is returned, per command group a command drove (its members' paths
-    /// and its safe behaviour).
+    /// What the loop is still owed: per driven group, its paths and its safe behaviour.
     pub fn retire(&self) -> Vec<(Vec<String>, Due)> {
         self.edges
             .iter()
@@ -461,43 +454,44 @@ impl Robot {
             .collect()
     }
 
-    /// The robot finished the handover of `path`'s group: it may dispatch
-    /// again.
     pub fn handover_done(&self, path: &str) -> Result<(), SessionError> {
         self.edges[self.edge_index(path)?].handover_done();
         Ok(())
     }
 
-    /// Latches this robot's e-stop locally, from any thread (the hook for
-    /// a hardware button): no network. The next [`Self::due`] of every
-    /// group purges its queue and returns Estop, every chunk is refused,
-    /// and the host is told (`Estop{ESTOP_LOCAL}`) in the background.
+    /// From any thread, with no network: the next `due` of every group returns Estop.
     pub fn estop(&self, reason: impl Into<String>) {
         self.participant.latch_estop(reason);
     }
 
-    /// Clears the local latch (only this process can) and tells the host
-    /// `Clear`, after any unsent `Estop`: the session ends in ESTOP,
-    /// unlatched, and disarm then arm resume it. The host may refuse
-    /// ([`ClearAnswer::wait`]).
+    /// The session stays in ESTOP until it is disarmed and armed. The host may refuse.
     pub fn clear_estop(&self) -> ClearAnswer {
         self.participant.clear_estop()
     }
 
-    /// The counters of the edge serving `path`.
+    #[cfg(test)]
+    fn suspend(&self) {
+        self.edges.iter().for_each(Edge::suspend);
+    }
+
     pub fn edge_stats(&self, path: &str) -> Result<EdgeStats, SessionError> {
         Ok(self.edges[self.edge_index(path)?].stats())
     }
 
     /// Detaches (releasing nothing: an embodiment holds no leases) and
-    /// closes, after the edges and publishers are undeclared.
+    /// closes, after the edges and publishers are undeclared. The host is told which parts were
+    /// not made safe, and names them to whoever e-stops the session.
     pub async fn detach(self) -> Result<(), SessionError> {
+        let mut moving = self.at(Rest::Moving);
+        moving.extend(self.at(Rest::Told));
+        let safe = self.at(Rest::Safe);
         let Self {
             participant,
             published,
             edges,
             ..
         } = self;
+        // The edges and publishers go before the detach, which removes their channels.
         drop(edges);
         let held = published.name.load(Ordering::Acquire) == HELD;
         drop(published);
@@ -506,6 +500,9 @@ impl Robot {
             participant.close().await;
             return Ok(());
         }
-        participant.detach().await
+        participant.leave(moving, safe).await
     }
 }
+
+#[cfg(test)]
+mod tests;

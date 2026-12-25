@@ -1,11 +1,9 @@
-//! Remote environment clients over one core supporting any number of lanes.
-
 use std::time::Duration;
 
 use crate::spaces::Space;
 use crate::{ConnectAddress, EnvContract, Error, Metadata, Result};
 
-/// How a Python server sends a Gymnasium env's registration; it is no part of the env's metadata.
+/// Sent by a Python server; no part of the env's metadata.
 const GYM_SPEC_KEY: &str = "rlmesh.gym.spec";
 
 macro_rules! client_common {
@@ -139,23 +137,6 @@ macro_rules! client_common {
             }
         }
 
-        impl Lendable for $Client {
-            fn remote_address(&self) -> &str {
-                &self.shared.address
-            }
-
-            fn lend(&mut self) -> Result<Box<EnvClientCore>> {
-                let core = self.core.take().ok_or_else(|| {
-                    Error::Runtime(concat!($name, " is in use by a run").to_string())
-                })?;
-                Ok(core)
-            }
-
-            fn give_back(&mut self, core: Box<EnvClientCore>) {
-                self.core = Some(core);
-            }
-        }
-
         impl Drop for $Client {
             fn drop(&mut self) {
                 if let Some(core) = self.core.take() {
@@ -181,9 +162,9 @@ mod link;
 mod single;
 mod vector;
 
-pub use client_core::{CoreConnect, EnvClientCore};
-pub(crate) use client_core::{decode_render_frame, decode_render_png};
-pub(crate) use link::{ENV_HELD, lockstep_error, view_options, view_outcome};
+pub(crate) use client_core::decode_render_png;
+pub use client_core::{CoreConnect, EnvClientCore, decode_render_frame};
+pub(crate) use link::{ENV_HELD, lockstep_error, no_env_at};
 pub use single::RemoteEnv;
 pub use vector::RemoteVectorEnv;
 pub(crate) use vector::reset_lanes_in;
@@ -244,7 +225,8 @@ impl RemoteEnvOptions {
     }
 }
 
-pub(crate) fn normalize_connect_address(address: Option<&str>) -> Result<String> {
+#[doc(hidden)]
+pub fn normalize_connect_address(address: Option<&str>) -> Result<String> {
     let address = address.ok_or_else(|| Error::invalid_argument("address is required"))?;
     Ok(ConnectAddress::env(address)?.as_str())
 }
@@ -253,7 +235,8 @@ pub(crate) fn normalize_timeout(timeout: Option<Duration>) -> Option<Duration> {
     timeout.filter(|timeout| !timeout.is_zero())
 }
 
-pub(crate) fn timeout_from_secs(value: Option<f64>, field: &str) -> Result<Option<Duration>> {
+#[doc(hidden)]
+pub fn timeout_from_secs(value: Option<f64>, field: &str) -> Result<Option<Duration>> {
     match value {
         None => Ok(None),
         Some(seconds) => Duration::try_from_secs_f64(seconds)
@@ -307,10 +290,4 @@ impl Shared {
             contract,
         })
     }
-}
-
-pub(crate) trait Lendable {
-    fn remote_address(&self) -> &str;
-    fn lend(&mut self) -> Result<Box<EnvClientCore>>;
-    fn give_back(&mut self, core: Box<EnvClientCore>);
 }

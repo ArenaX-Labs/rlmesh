@@ -1,5 +1,3 @@
-//! Reads the tags a peer's env publishes, which a later release may have written.
-//!
 //! This reader and the structs it fills are part of table 1, by which a Gym env's spaces become
 //! parts on the pair (`rlmesh`'s `lockstep/part_roles.rs`): a driver that reads other tags out of
 //! the same text builds other parts and refuses the env. After 0.2.0 it may learn new tags, never
@@ -12,13 +10,9 @@ use super::env_tags::{EnvTags, ObsLeaf, ObsNode};
 use super::parse::{key, parse_value};
 use super::strict::is_reserved_ext;
 
-/// The tags in `json`, and the path of each key and leaf type in it that this build does not know
-/// and skipped (`action.later`, `observation.cam.lens`). Keys marked ignorable (`x-`, `ext.`) are
-/// not listed. A key so marked beside the observations is a tag only where `observation`, the
-/// env's space, has it.
-///
-/// # Errors
-/// The path of a value this build cannot read, and what it reads there.
+/// Also gives the path of each key and leaf type this build does not know and skipped, but not of
+/// keys marked ignorable (`x-`, `ext.`). A key so marked beside the observations is a tag only
+/// where `observation`, the env's space, has it.
 pub fn read_peer_tags(
     mut json: Value,
     observation: Option<&SpaceSpec>,
@@ -34,11 +28,8 @@ pub fn read_peer_tags(
     Ok((tags, skipped))
 }
 
-/// The tags in `json` for a reader that must understand each key: only those marked ignorable
-/// (`x-`, `ext.`) are skipped, as [`read_peer_tags`] skips them.
-///
-/// # Errors
-/// The path of a value or an unmarked key this build cannot read.
+/// For a reader that must understand each key: only those marked ignorable (`x-`, `ext.`) are
+/// skipped.
 pub fn read_marked_tags(
     mut json: Value,
     observation: Option<&SpaceSpec>,
@@ -47,8 +38,6 @@ pub fn read_marked_tags(
     parse_value(json)
 }
 
-/// Takes the keys out of `json` that the tags' own structs would refuse: those this build does not
-/// know, or of these only the ones marked ignorable.
 fn take_unknown(
     json: &mut Value,
     space: Option<&SpaceSpec>,
@@ -78,7 +67,7 @@ fn list<'a>(keys: impl Iterator<Item = &'a String>, at: &str, skipped: &mut Vec<
         .extend(unmarked.map(|name| format!("{at}{}", key(name)).trim_start_matches('.').into()));
 }
 
-/// Takes every key but `known` out of the object at `at`, or every `marked` one of them.
+/// Every key but `known`, or only the `marked` ones of those.
 fn keep(json: &mut Value, at: &str, known: &[&str], marked: bool, skipped: &mut Vec<String>) {
     if let Some(object) = json.as_object_mut() {
         let stays = |name: &str| known.contains(&name) || (marked && !is_reserved_ext(name));

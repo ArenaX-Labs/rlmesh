@@ -1,5 +1,3 @@
-"""A sandbox start that is cut short leaves no container, whenever Docker answers."""
-
 from __future__ import annotations
 
 import atexit
@@ -16,8 +14,7 @@ import rlmesh
 from rlmesh._sandbox import _docker, _sources
 from rlmesh._sandbox import session as sandbox
 
-# `run` reports that it was asked, then answers only once the gate opens. `rm` reports the
-# container it was given next to the ones that exist.
+# `run` answers only once the gate opens; `rm` reports its container next to those that exist.
 _STAND_IN = """#!/bin/sh
 cd "$STAND_IN" || exit 9
 case "$1" in
@@ -53,7 +50,7 @@ class StandIn:
         return os.read(self._fds[event], 4096).decode().strip()
 
     def removed(self) -> str:
-        """The first container removed once it existed; a removal may also come before that."""
+        # A removal may also come before the container exists.
         while True:
             for report in self.next("removed").splitlines():
                 command, _, exist = report.partition(":")

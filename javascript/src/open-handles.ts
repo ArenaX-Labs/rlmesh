@@ -1,11 +1,9 @@
 import { RLMeshError } from "./error.js";
 
-/** Something that is open in this process. */
 interface Closable {
   close(): Promise<unknown>;
 }
 
-/** The exit status of a program that each signal ended. */
 const SIGNAL_STATUS = { SIGINT: 130, SIGTERM: 143 };
 type Signal = keyof typeof SIGNAL_STATUS;
 const SIGNALS = Object.keys(SIGNAL_STATUS) as Signal[];

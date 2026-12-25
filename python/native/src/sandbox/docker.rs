@@ -24,33 +24,11 @@ const OWNER_PID_NS_LABEL_KEY: &str = "rlmesh.sandbox.owner-pid-ns";
 
 const REAP_PS_FORMAT: &str = "{{.ID}}|{{.Label \"rlmesh.sandbox.owner-pid\"}}|{{.Label \"rlmesh.sandbox.owner-pid-ns\"}}|{{.State}}";
 
-#[derive(Debug, Clone)]
-pub struct BuildArtifact {
-    pub image_id: String,
-}
-
-#[derive(Clone)]
-pub struct StartedContainer {
-    pub container_id: String,
-    pub address: String,
-}
-
-impl std::fmt::Debug for StartedContainer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StartedContainer")
-            .field("container_id", &self.container_id)
-            .field("address", &rlmesh_session::address::redact(&self.address))
-            .finish()
-    }
-}
-
-pub fn ensure_image(spec: &EffectiveSandboxSpec) -> Result<BuildArtifact> {
-    ensure_image_tagged(spec, &spec.image_tag())
-}
-
-fn ensure_image_tagged(spec: &EffectiveSandboxSpec, image_tag: &str) -> Result<BuildArtifact> {
+/// The id of the image, built when there is none of this build hash.
+pub fn ensure_image(spec: &EffectiveSandboxSpec) -> Result<String> {
+    let image_tag = &spec.image_tag();
     if let Some(image_id) = inspect_image_id(image_tag)? {
-        return Ok(BuildArtifact { image_id });
+        return Ok(image_id);
     }
 
     let tempdir = tempfile::tempdir().context("failed to create sandbox build context")?;
@@ -88,25 +66,25 @@ fn ensure_image_tagged(spec: &EffectiveSandboxSpec, image_tag: &str) -> Result<B
         bail!("docker build failed:\n{}", command_output(&output));
     }
 
-    let image_id = inspect_image_id(image_tag)?
-        .ok_or_else(|| anyhow!("docker build completed but image id was not found"))?;
-    Ok(BuildArtifact { image_id })
+    inspect_image_id(image_tag)?
+        .ok_or_else(|| anyhow!("docker build completed but image id was not found"))
 }
 
-pub async fn run_container_async(
+/// The container's id and the address of the env in it.
+pub async fn run_container(
     spec: &EffectiveSandboxSpec,
-    artifact: &BuildArtifact,
-) -> Result<StartedContainer> {
+    image_id: &str,
+) -> Result<(String, String)> {
     let container_name = format!("rlmesh-sandbox-{}-{}", spec.slug(), Uuid::new_v4().simple());
     let bootstrap_json = render_bootstrap_json(spec)?;
     let host_port = free_session_port()?;
-    // The value rides docker's environment, never its argv.
+    // The secret rides docker's environment, never its argv.
     let (identity, key) = launch_identity()?;
     let output = out_of_ctrl_c_reach(&mut Command::new("docker"))
         .env(HOST_IDENTITY_VAR, identity.as_str())
         .args(docker_run_args(
             &container_name,
-            &artifact.image_id,
+            image_id,
             &bootstrap_json,
             std::process::id(),
             host_port,
@@ -123,18 +101,15 @@ pub async fn run_container_async(
     if let Err(err) = wait_for_ready(&address, &container_id, Duration::from_secs(30)).await {
         let hint = spec.rlmesh_package.skew_hint();
         let report = startup_failure_report(&container_id, &container_name, &err, hint.as_deref());
-        // Kill, not stop: the entrypoint (PID 1) ignores SIGTERM, so stop would wait out its grace period.
+        // PID 1 ignores SIGTERM, so a stop would wait out its grace period.
         let _ = discard_container(&container_id);
         return Err(report);
     }
 
-    Ok(StartedContainer {
-        container_id,
-        address,
-    })
+    Ok((container_id, address))
 }
 
-/// Keeps the terminal's Ctrl-C from ending `command`, which starts or removes a container.
+/// The terminal's Ctrl-C must not end a command that starts or removes a container.
 fn out_of_ctrl_c_reach(command: &mut Command) -> &mut Command {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
@@ -157,16 +132,13 @@ pub fn stop_container(container_id: &str) -> Result<()> {
     remove_container(container_id)
 }
 
-/// Best-effort reap of orphaned rlmesh-owned containers: only those whose
-/// recorded owner process is gone, never this process's; individual Docker
-/// failures are skipped.
-pub fn reap_orphaned_containers() -> Result<Vec<String>> {
+/// Only those whose owner process is gone.
+pub fn reap_orphaned_containers() -> Result<()> {
     let candidates = list_owned_containers()?;
     let self_pid = std::process::id();
     let self_pid_namespace = current_pid_namespace_id();
-    let mut reaped = Vec::new();
     for candidate in candidates {
-        // Never reap our own containers, even if the pid-liveness check is ambiguous.
+        // Never our own, even when the check below cannot tell.
         if candidate.owner_pid == Some(self_pid) {
             continue;
         }
@@ -182,11 +154,9 @@ pub fn reap_orphaned_containers() -> Result<Vec<String>> {
         if !is_orphan(&candidate.status, candidate.owner_pid, owner_liveness) {
             continue;
         }
-        if stop_container(&candidate.id).is_ok() {
-            reaped.push(candidate.id);
-        }
+        let _ = stop_container(&candidate.id);
     }
-    Ok(reaped)
+    Ok(())
 }
 
 fn stop_running_container(container_id: &str) -> Result<()> {
@@ -204,7 +174,6 @@ fn stop_running_container(container_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Kills and removes a container at once (`docker rm -f`).
 pub fn discard_container(container_id: &str) -> Result<()> {
     let output = out_of_ctrl_c_reach(&mut Command::new("docker"))
         .args(["rm", "-f", container_id])
@@ -409,8 +378,8 @@ enum BootstrapSpec {
 }
 
 impl BootstrapSpec {
-    fn from_effective_spec(spec: &EffectiveSandboxSpec) -> Result<Self> {
-        Ok(match &spec.resolved_source {
+    fn from_effective_spec(spec: &EffectiveSandboxSpec) -> Self {
+        match &spec.resolved_source {
             ResolvedEnvironmentSourceRef::Gym(source) => Self::Gym(GymBootstrapSpec {
                 env_id: source.env_id.clone(),
                 imports: spec.imports.clone(),
@@ -427,7 +396,7 @@ impl BootstrapSpec {
                 num_envs: spec.num_envs,
                 vectorization_mode: spec.vectorization_mode.as_str().to_string(),
             }),
-        })
+        }
     }
 }
 
@@ -505,8 +474,6 @@ fn confirmed_terminal_summary(inspected: Result<Option<ContainerState>>) -> Opti
 }
 
 fn render_dockerfile(spec: &EffectiveSandboxSpec) -> Result<String> {
-    validate_dockerfile_token("base_image", &spec.base_image)?;
-
     let source_copy = match &spec.resolved_source {
         ResolvedEnvironmentSourceRef::Gym(_) => "",
         ResolvedEnvironmentSourceRef::Hf(_) => "COPY source /opt/rlmesh/source\n",
@@ -540,7 +507,7 @@ ENTRYPOINT [\"python\", \"-m\", \"rlmesh._bootstrap.sandbox_env\"]\n",
 
 fn render_bootstrap_json(spec: &EffectiveSandboxSpec) -> Result<String> {
     serde_json::to_string(&BootstrapConfigFile {
-        spec: BootstrapSpec::from_effective_spec(spec)?,
+        spec: BootstrapSpec::from_effective_spec(spec),
     })
     .context("failed to serialize sandbox bootstrap payload")
 }
@@ -575,14 +542,6 @@ fn render_package_install_command(spec: &EffectiveSandboxSpec) -> String {
     }
 
     parts.join(" && ")
-}
-
-fn validate_dockerfile_token(label: &str, value: &str) -> Result<()> {
-    anyhow::ensure!(
-        !value.contains('\n') && !value.contains('\r'),
-        "{label} must not contain newlines"
-    );
-    Ok(())
 }
 
 fn command_output(output: &std::process::Output) -> String {
@@ -785,8 +744,7 @@ fn docker_run_args(
     args
 }
 
-/// A free port on 127.0.0.1 to publish a container's session host on. Free
-/// when checked: `docker run` reports a port taken since.
+/// Free when checked: `docker run` reports a port taken since.
 pub(crate) fn free_session_port() -> Result<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).context("no free local port")?;
     Ok(listener.local_addr()?.port())
@@ -827,26 +785,19 @@ fn list_owned_containers() -> Result<Vec<OwnedContainer>> {
 fn parse_owned_containers(raw: &str) -> Vec<OwnedContainer> {
     raw.lines()
         .filter_map(|line| {
-            let mut fields = line.split('|');
-            let id = fields.next()?.trim();
-            let owner_pid = fields.next().unwrap_or("").trim();
-            let owner_pid_namespace_or_status = fields.next().unwrap_or("").trim();
-            let status = fields.next();
-            let (owner_pid_namespace, status) = match status {
-                Some(status) => (
-                    (!owner_pid_namespace_or_status.is_empty())
-                        .then(|| owner_pid_namespace_or_status.to_string()),
-                    status.trim(),
-                ),
-                None => (None, owner_pid_namespace_or_status),
-            };
+            let mut fields = line.split('|').map(str::trim);
+            let id = fields.next()?;
+            let owner_pid = fields.next()?;
+            let owner_pid_namespace = fields.next()?;
+            let status = fields.next()?;
             if id.is_empty() || status.is_empty() {
                 return None;
             }
             Some(OwnedContainer {
                 id: id.to_string(),
                 owner_pid: owner_pid.parse::<u32>().ok(),
-                owner_pid_namespace,
+                owner_pid_namespace: (!owner_pid_namespace.is_empty())
+                    .then(|| owner_pid_namespace.to_string()),
                 status: status.to_string(),
             })
         })

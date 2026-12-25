@@ -58,16 +58,16 @@ fn nested_value(d: i64, m: (i64, i64), s: &str) -> SpaceValue {
 }
 
 #[test]
-fn single_roundtrip_declared_order_and_dtype_width() {
+fn one_lane_roundtrip_declared_order_and_dtype_width() {
     let spec = nested();
     let value = nested_value(300, (1, 2), "hi");
-    let leaves = encode_leaves(&value, &spec).unwrap();
+    let leaves = encode_leaf_slab(std::slice::from_ref(&value), &spec).unwrap();
     assert_eq!(
         leaves[0].len(),
         4,
         "Discrete encodes at declared dtype width"
     );
-    assert_eq!(decode_leaves(&leaves, &spec).unwrap(), value);
+    assert_eq!(decode_leaf_slab(&leaves, &spec, 1).unwrap(), [value]);
 }
 
 #[test]
@@ -102,14 +102,17 @@ fn box_and_multibinary_leaves_roundtrip_as_raw_bytes() {
     let lane = |x: i16, flags: [bool; 3]| {
         let data = [x.to_le_bytes(), (-x).to_le_bytes()].concat();
         SpaceValue::Tuple(vec![
-            SpaceValue::Box(native::Tensor::from_vec(data, vec![2], DType::Int16).unwrap()),
+            SpaceValue::Box(crate::Tensor::from_vec(data, vec![2], DType::Int16).unwrap()),
             SpaceValue::MultiBinary(flags.to_vec()),
         ])
     };
     let value = lane(300, [true, false, true]);
-    let leaves = encode_leaves(&value, &spec).unwrap();
+    let leaves = encode_leaf_slab(std::slice::from_ref(&value), &spec).unwrap();
     assert_eq!(leaves, [&[0x2C, 0x01, 0xD4, 0xFE][..], &[1, 0, 1][..]]);
-    assert_eq!(decode_leaves(&leaves, &spec).unwrap(), value);
+    assert_eq!(
+        decode_leaf_slab(&leaves, &spec, 1).unwrap(),
+        std::slice::from_ref(&value)
+    );
 
     let lanes = vec![value, lane(-1, [false, false, true])];
     let slab = encode_leaf_slab(&lanes, &spec).unwrap();
@@ -138,7 +141,7 @@ fn encode_rejects_out_of_dtype_range() {
     let spec = multidiscrete(DType::Uint8);
     let value = SpaceValue::MultiDiscrete(vec![300, 0]);
     assert!(matches!(
-        encode_leaves(&value, &spec),
+        encode_leaf_slab(std::slice::from_ref(&value), &spec),
         Err(LeafError::OutOfRange(_))
     ));
 }
@@ -149,11 +152,10 @@ fn encode_rejects_box_shape_mismatch() {
         .dtype(DType::Uint8)
         .build()
         .unwrap();
-    let value = SpaceValue::Box(
-        native::Tensor::from_vec(vec![0u8, 0u8], vec![1, 2], DType::Uint8).unwrap(),
-    );
+    let value =
+        SpaceValue::Box(crate::Tensor::from_vec(vec![0u8, 0u8], vec![1, 2], DType::Uint8).unwrap());
     assert!(matches!(
-        encode_leaves(&value, &spec),
+        encode_leaf_slab(std::slice::from_ref(&value), &spec),
         Err(LeafError::Encode(_))
     ));
 }
@@ -162,7 +164,7 @@ fn encode_rejects_box_shape_mismatch() {
 fn decode_rejects_wrong_leaf_length() {
     let spec = discrete(DType::Int32);
     assert!(matches!(
-        decode_leaves(&[Bytes::from_static(&[0u8; 3])], &spec),
+        decode_leaf_slab(&[Bytes::from_static(&[0u8; 3])], &spec, 1),
         Err(LeafError::LengthMismatch(_))
     ));
     let mb = SpaceSpec {
@@ -170,18 +172,18 @@ fn decode_rejects_wrong_leaf_length() {
         spec: Some(SpaceKind::MultiBinary(Default::default())),
         ..Default::default()
     };
-    assert!(decode_leaves(&[Bytes::from_static(&[1u8, 0, 1, 1])], &mb).is_err());
+    assert!(decode_leaf_slab(&[Bytes::from_static(&[1u8, 0, 1, 1])], &mb, 1).is_err());
     assert!(matches!(
-        decode_leaves(&[Bytes::from_static(&[1u8, 2, 0])], &mb),
+        decode_leaf_slab(&[Bytes::from_static(&[1u8, 2, 0])], &mb, 1),
         Err(LeafError::Decode(_))
     ));
 
     let md = multidiscrete(DType::Int16);
     assert!(matches!(
-        decode_leaves(&[Bytes::from_static(&[0u8; 6])], &md),
+        decode_leaf_slab(&[Bytes::from_static(&[0u8; 6])], &md, 1),
         Err(LeafError::LengthMismatch(_))
     ));
-    assert!(decode_leaves(&[Bytes::from_static(&[0u8; 2])], &md).is_err());
+    assert!(decode_leaf_slab(&[Bytes::from_static(&[0u8; 2])], &md, 1).is_err());
 }
 
 #[test]
@@ -204,7 +206,7 @@ fn image(lanes: usize) -> (SpaceSpec, Vec<SpaceValue>) {
     let values = (0..lanes)
         .map(|lane| {
             let pixels: Vec<u8> = (0..128).map(|i| (i + lane) as u8).collect();
-            SpaceValue::Box(native::Tensor::from_slice(&pixels, &[8, 8, 2], DType::Uint8).unwrap())
+            SpaceValue::Box(crate::Tensor::from_slice(&pixels, &[8, 8, 2], DType::Uint8).unwrap())
         })
         .collect();
     (spec, values)
@@ -222,7 +224,6 @@ fn a_single_lane_slab_is_the_tensor_s_own_buffer() {
     let (spec, values) = image(1);
     let slab = encode_leaf_slab(&values, &spec).unwrap();
     assert_eq!(slab[0].as_ptr(), pointer(&values[0]));
-    assert_eq!(slab, encode_leaves(&values[0], &spec).unwrap());
 }
 
 #[test]
@@ -232,7 +233,11 @@ fn several_lanes_are_copied_into_one_slab() {
     assert_eq!(slab[0].len(), 3 * 128);
     let lanes: Vec<Bytes> = values
         .iter()
-        .map(|value| encode_leaves(value, &spec).unwrap().remove(0))
+        .map(|value| {
+            encode_leaf_slab(std::slice::from_ref(value), &spec)
+                .unwrap()
+                .remove(0)
+        })
         .collect();
     assert_eq!(slab[0], lanes.concat());
     assert_eq!(decode_leaf_slab(&slab, &spec, 3).unwrap(), values);
@@ -255,8 +260,6 @@ fn a_lone_lane_shares_an_aligned_slab() {
     let decoded = decode_leaf_slab(std::slice::from_ref(&slab), &spec, 1).unwrap();
     assert_eq!(decoded, values);
     assert_eq!(pointer(&decoded[0]), slab.as_ptr());
-    let single = decode_leaves(std::slice::from_ref(&slab), &spec).unwrap();
-    assert_eq!(pointer(&single), slab.as_ptr());
 }
 
 #[test]
@@ -280,14 +283,14 @@ fn lanes_decoded_as_views_stack_and_encode_back_into_the_same_slab() {
     let lanes = decode_leaf_slab_views(&slabs, &spec, 3).unwrap();
     assert_eq!(lanes, values);
     assert_eq!(lanes, decode_leaf_slab(&slabs, &spec, 3).unwrap());
-    let tensors: Vec<native::Tensor> = lanes
+    let tensors: Vec<crate::Tensor> = lanes
         .iter()
         .map(|lane| match lane {
             SpaceValue::Box(tensor) => tensor.clone(),
             other => panic!("{other:?}"),
         })
         .collect();
-    let batch = native::Tensor::stack(&tensors).unwrap();
+    let batch = crate::Tensor::stack(&tensors).unwrap();
     assert_eq!(batch.storage().as_slice().as_ptr(), slabs[0].as_ptr());
     let again = encode_leaf_slab(&lanes, &spec).unwrap();
     assert_eq!(again, slabs);

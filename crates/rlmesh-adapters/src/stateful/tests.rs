@@ -175,97 +175,9 @@ fn bridge_dict_selects_referenced_top_level_keys() {
 }
 
 #[test]
-fn value_max_abs_diff_measures_numeric_drift() {
-    let tensor = |values: &[f32]| {
-        Value::Tensor(crate::apply::value::tensor_from_f32(
-            vec![values.len() as i64],
-            values,
-        ))
-    };
-    assert_eq!(
-        value_max_abs_diff(&Value::Number(1.0), &Value::Number(1.0)),
-        Some(0.0)
-    );
-    assert_eq!(
-        value_max_abs_diff(&Value::Number(1.0), &Value::Number(3.5)),
-        Some(2.5)
-    );
-    assert_eq!(
-        value_max_abs_diff(&tensor(&[1.0, 2.0]), &tensor(&[1.0, 2.0])),
-        Some(0.0)
-    );
-    assert_eq!(
-        value_max_abs_diff(&tensor(&[1.0, 2.0]), &tensor(&[1.0, 5.0])),
-        Some(3.0)
-    );
-    assert!(value_max_abs_diff(&tensor(&[1.0]), &tensor(&[1.0, 2.0])).is_none());
-    assert!(value_max_abs_diff(&Value::Number(1.0), &tensor(&[1.0])).is_none());
-}
-
-#[test]
-fn value_max_abs_diff_recurses_through_every_host_value_kind() {
-    let map = |entries: &[(&str, Value)]| {
-        Value::Map(
-            entries
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        )
-    };
-    for (left, right, want) in [
-        (Value::Int(3), Value::Int(-2), Some(5.0)),
-        (
-            Value::Int(i64::MAX),
-            Value::Int(i64::MIN),
-            Some(u64::MAX as f64),
-        ),
-        (Value::Bool(true), Value::Bool(true), Some(0.0)),
-        (Value::Bool(true), Value::Bool(false), Some(1.0)),
-        (Value::None, Value::None, Some(0.0)),
-        (
-            Value::List(vec![Value::Int(1), Value::Number(2.0)]),
-            Value::List(vec![Value::Int(4), Value::Number(2.5)]),
-            Some(3.0),
-        ),
-        (
-            Value::Tuple(vec![Value::Number(1.0)]),
-            Value::Tuple(vec![Value::Number(1.0), Value::Number(2.0)]),
-            None,
-        ),
-        (
-            Value::List(vec![Value::Number(1.0)]),
-            Value::Tuple(vec![Value::Number(1.0)]),
-            None,
-        ),
-        (
-            map(&[("a", Value::Number(1.0)), ("b", Value::Int(2))]),
-            map(&[("a", Value::Number(1.5)), ("b", Value::Int(0))]),
-            Some(2.0),
-        ),
-        (
-            map(&[("a", Value::Number(1.0))]),
-            map(&[("b", Value::Number(1.0))]),
-            None,
-        ),
-        (
-            map(&[("a", Value::Number(1.0))]),
-            map(&[("a", Value::Number(1.0)), ("b", Value::Number(1.0))]),
-            None,
-        ),
-        (Value::Int(1), Value::Number(1.0), None),
-    ] {
-        assert_eq!(
-            value_max_abs_diff(&left, &right),
-            want,
-            "{left:?} vs {right:?}"
-        );
-    }
-}
-
-#[test]
 fn an_env_action_tensor_converts_to_its_space_kind() {
     let action =
-        |values: &[f32]| crate::apply::value::tensor_from_f32(vec![values.len() as i64], values);
+        |values: &[f32]| crate::host::value::tensor_from_f32(vec![values.len() as i64], values);
     let space = |shape: Vec<i64>, kind: SpaceKind| SpaceSpec {
         shape,
         dtype: DType::Int64,
@@ -457,7 +369,7 @@ fn cam_stack(payload: &Value) -> (Vec<i64>, Vec<u8>) {
 
 #[test]
 fn a_dotted_key_and_the_nested_path_it_renders_like_keep_separate_windows() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
     use crate::path::NodePath;
 
     let dotted = NodePath::root().push_key("camera.rgb");
@@ -495,7 +407,7 @@ fn a_dotted_key_and_the_nested_path_it_renders_like_keep_separate_windows() {
     }
     let mut bytes = |path: &NodePath| {
         let Value::Tensor(tensor) =
-            crate::apply::lookup::resolve_source_mut(&mut payload, path).unwrap()
+            crate::host::lookup::resolve_source_mut(&mut payload, path).unwrap()
         else {
             panic!("stacked input is not a tensor")
         };
@@ -507,7 +419,7 @@ fn a_dotted_key_and_the_nested_path_it_renders_like_keep_separate_windows() {
 
 #[test]
 fn contiguous_stack_bytes_are_frozen() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = stacked_adapter(3);
     let mut buffers = FrameBuffers::new();
@@ -550,7 +462,7 @@ fn contiguous_stack_bytes_are_frozen() {
 
 #[test]
 fn a_strided_window_gathers_the_rldx_frame_table() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = strided_adapter(4, Some(vec![-6, -4, -2, 0]), StackPad::First, None);
     let mut buffers = FrameBuffers::new();
@@ -589,7 +501,7 @@ fn a_strided_window_gathers_the_rldx_frame_table() {
 
 #[test]
 fn a_black_pad_lands_on_the_plan_s_normalized_floor() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = strided_adapter(
         6,
@@ -615,7 +527,7 @@ fn a_black_pad_lands_on_the_plan_s_normalized_floor() {
         panic!("cam not a tensor");
     };
     assert_eq!(stacked.shape(), &[6, 1, 1, 3]);
-    let values = crate::apply::value::to_f64_vec(stacked);
+    let values = crate::host::value::to_f64_vec(stacked);
     assert_eq!(&values[..15], &[-1.0f64; 15]);
     assert_eq!(&values[15..], &[1.0f64; 3]);
     assert_eq!(buffers.state_bytes(), 26 * 3 * 4);
@@ -623,7 +535,7 @@ fn a_black_pad_lands_on_the_plan_s_normalized_floor() {
 
 #[test]
 fn observing_a_step_advances_the_window_exactly_like_assembling_one() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = strided_adapter(3, Some(vec![-4, -2, 0]), StackPad::First, None);
     let assembled = |buffers: &mut FrameBuffers, tag: u8| {
@@ -684,19 +596,19 @@ fn previous_adapter() -> ResolvedAdapter {
 }
 
 fn vector(values: &[f32]) -> Value {
-    Value::Tensor(crate::apply::value::tensor_from_f32(
+    Value::Tensor(crate::host::value::tensor_from_f32(
         vec![values.len() as i64],
         values,
     ))
 }
 
 fn assembled(adapter: &ResolvedAdapter, buffers: &mut FrameBuffers, step: i64) -> Vec<f32> {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
     let raw = [("g".to_owned(), vector(&[9.0]))].into_iter().collect();
     match assemble_obs(adapter, &raw, "ep", step, buffers, &NoCustoms, &NoEncodings)
         .expect("assemble")
     {
-        Value::Tensor(tensor) => crate::apply::value::to_f64_vec(&tensor)
+        Value::Tensor(tensor) => crate::host::value::to_f64_vec(&tensor)
             .into_iter()
             .map(|v| v as f32)
             .collect(),
@@ -754,7 +666,7 @@ fn a_missed_action_tick_is_loud() {
         "ep",
         1,
         &mut buffers,
-        &crate::apply::NoCustoms,
+        &crate::host::NoCustoms,
         &NoEncodings,
     )
     .expect_err("no action was recorded for step 0")
@@ -808,7 +720,7 @@ fn a_route_without_an_action_source_part_records_nothing() {
 
 #[test]
 fn assemble_obs_stacks_each_episode_independently_across_autoreset() {
-    use crate::apply::NoCustoms;
+    use crate::host::NoCustoms;
 
     let adapter = stacked_adapter(2);
     let stack = |adapter: &ResolvedAdapter, tag: u8, episode: &str, buffers: &mut FrameBuffers| {

@@ -1,14 +1,11 @@
-//! A model that calls other models from its predict: `self.inner.predict(obs)` inside a run, bind
-//! or serve of the outer model runs the inner model's own handler on the episode being predicted,
-//! whether the inner model is local or served.
-//!
-//! The outer model's handler is wrapped ([`NestedHandler`]), which drops the inner models' episodes
-//! and routes with its own. The outer predict sets the episode it answers as its thread's scope
-//! ([`scoped`]), which [`nested_predict`] reads.
+//! A model that calls other models from its predict. They answer the episode it is answering, which
+//! its predict leaves in this thread's scope.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
+
+use rlmesh::binding::lock::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use pyo3::exceptions::{PyLookupError, PyRuntimeError};
@@ -21,6 +18,7 @@ use rlmesh::binding::model::{
 };
 use rlmesh_spaces::{EnvContract, SpaceValue};
 
+use crate::model::LastPyError;
 use crate::spaces::{ValueBackend, py_any_to_space_value_with_backend, space_value_to_py_neutral};
 use crate::types::to_py_err;
 
@@ -28,10 +26,11 @@ struct Inner {
     handler: tokio::sync::Mutex<Box<dyn ModelHandler>>,
     setup: Option<Arc<dyn ModelRouteSetup>>,
     resolved: Mutex<HashSet<String>>,
+    last_error: LastPyError,
 }
 
 impl Inner {
-    fn resolved(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    fn resolved(&self) -> MutexGuard<'_, HashSet<String>> {
         self.resolved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -55,25 +54,40 @@ impl Inner {
     }
 }
 
-/// The inner models of one outer model, by the Python `id` of each.
 pub(crate) struct Nested {
     inners: HashMap<u64, Inner>,
+    /// The outer model's.
+    last_error: LastPyError,
 }
 
 impl Nested {
-    pub(crate) fn new(inners: Vec<(u64, Box<dyn ModelHandler>)>) -> Arc<Self> {
+    pub(crate) fn new(
+        inners: Vec<(u64, Box<dyn ModelHandler>, LastPyError)>,
+        last_error: LastPyError,
+    ) -> Arc<Self> {
         let inners = inners
             .into_iter()
-            .map(|(key, handler)| {
+            .map(|(key, handler, last_error)| {
                 let inner = Inner {
                     setup: handler.route_setup(),
                     handler: tokio::sync::Mutex::new(handler),
                     resolved: Mutex::default(),
+                    last_error,
                 };
                 (key, inner)
             })
             .collect();
-        Arc::new(Self { inners })
+        Arc::new(Self { inners, last_error })
+    }
+
+    /// `done` by `inner`, whose exit is the outer model's too.
+    fn passed_on(&self, inner: &Inner, done: rlmesh::Result<()>) -> rlmesh::Result<()> {
+        if done.is_err()
+            && let Some(raised) = inner.last_error.take()
+        {
+            self.last_error.keep_ending(&raised);
+        }
+        done
     }
 
     fn on_env<'a>(&'a self, env_id: &'a str) -> impl Iterator<Item = &'a Inner> {
@@ -89,8 +103,6 @@ thread_local! {
     static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
 }
 
-/// Runs `f` with `episode` of the env `contract` as this thread's scope for
-/// inner predicts (no scope without inner models, an episode or a contract).
 pub(crate) fn scoped<R>(
     nested: Option<&Arc<Nested>>,
     episode: Option<&EpisodeInfo>,
@@ -111,9 +123,8 @@ pub(crate) fn scoped<R>(
     f()
 }
 
-/// The inner model `key`'s action for `observation` (neutral, in the env's
-/// observation space), on the episode the outer model is answering. A
-/// `LookupError` when no predict of an outer model holding it is running.
+/// The inner model ``key``'s action for the episode its outer model is answering. Raises
+/// ``LookupError`` outside such a predict.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -162,15 +173,18 @@ pub fn nested_predict(
         env_contract: Some(Arc::clone(&contract)),
         ..Default::default()
     };
+    let last_error = nested.inners[&key].last_error.clone();
     let (sent, answer) = tokio::sync::oneshot::channel::<rlmesh::Result<PredictFrames>>();
     crate::model::model_runtime().spawn(async move {
         let inner = &nested.inners[&key];
         let _ = sent.send(inner.predict(request, &contract).await);
     });
-    let frames = py
-        .detach(|| answer.blocking_recv())
+    let frames = crate::gate::detach(py, || answer.blocking_recv())
         .map_err(|_| PyRuntimeError::new_err("the inner predict was dropped"))?
-        .map_err(to_py_err)?;
+        .map_err(|err| match last_error.take() {
+            Some(raised) if crate::types::ends_program(py, &raised) => raised,
+            _ => to_py_err(err),
+        })?;
     let action: SpaceValue = frames
         .actions
         .into_iter()
@@ -179,8 +193,6 @@ pub fn nested_predict(
     Ok(space_value_to_py_neutral(py, &action, &action_space)?.unbind())
 }
 
-/// An outer model's handler that also ends its inner models' episodes and
-/// routes, and closes them with it.
 pub(crate) struct NestedHandler {
     pub(crate) outer: Box<dyn ModelHandler>,
     pub(crate) nested: Arc<Nested>,
@@ -228,6 +240,10 @@ impl ModelHandler for NestedHandler {
         self.outer.take_group_size()
     }
 
+    async fn drives(&mut self) -> rlmesh::Result<rlmesh::binding::model::Drives> {
+        self.outer.drives().await
+    }
+
     fn route_setup(&self) -> Option<Arc<dyn ModelRouteSetup>> {
         Some(Arc::new(NestedSetup {
             outer: self.outer.route_setup(),
@@ -245,7 +261,8 @@ impl ModelHandler for NestedHandler {
             .await?;
         for inner in self.nested.on_env(env_id) {
             let mut handler = inner.handler.lock().await;
-            handler.reset_adapter(env_id, episode_ids.clone()).await?;
+            let done = handler.reset_adapter(env_id, episode_ids.clone()).await;
+            self.nested.passed_on(inner, done)?;
         }
         Ok(())
     }
@@ -253,7 +270,8 @@ impl ModelHandler for NestedHandler {
     async fn on_close(&mut self) -> rlmesh::Result<()> {
         let closed = self.outer.on_close().await;
         for inner in self.nested.inners.values() {
-            inner.handler.lock().await.on_close().await?;
+            let done = inner.handler.lock().await.on_close().await;
+            self.nested.passed_on(inner, done)?;
         }
         closed
     }
@@ -288,7 +306,8 @@ impl ModelRouteSetup for NestedSetup {
         }
         for inner in self.nested.on_env(env_id) {
             if let Some(setup) = &inner.setup {
-                setup.reset_adapter(env_id, episode_ids).await?;
+                let done = setup.reset_adapter(env_id, episode_ids).await;
+                self.nested.passed_on(inner, done)?;
             }
         }
         Ok(())
@@ -302,7 +321,8 @@ impl ModelRouteSetup for NestedSetup {
             if inner.resolved().remove(env_id)
                 && let Some(setup) = &inner.setup
             {
-                setup.release_adapter(env_id).await?;
+                let done = setup.release_adapter(env_id).await;
+                self.nested.passed_on(inner, done)?;
             }
         }
         Ok(())

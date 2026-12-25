@@ -1,14 +1,3 @@
-//! The describe envelope: the versioned JSON artifact that fully describes an
-//! `EnvFactory` or `Model`.
-//!
-//! A producer gathers the language-specific pieces (signature reflection,
-//! variants, spaces, runtime versions) into one JSON object;
-//! [`build_describe_envelope`] stamps the schema version, validates the wrapper
-//! and serializes the whole tree, the wrapper's fields in a fixed order and
-//! nested objects with sorted keys, so identical logical
-//! input gives identical bytes from any producer language. Sub-pieces are carried
-//! opaque: the envelope owns only the wrapper, the ordering and the serialization.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,8 +5,6 @@ use crate::keys::DESCRIBE_SCHEMA_VERSION;
 
 const MAX_PIECES_BYTES: usize = 4 << 20;
 
-/// What an envelope describes. An unknown kind is rejected; the wire form is `"env"` or
-/// `"model"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -49,6 +36,8 @@ struct Pieces {
     #[serde(default)]
     model_spec: Option<Value>,
     #[serde(default)]
+    spec_less: Option<Value>,
+    #[serde(default)]
     corners: Option<Value>,
     #[serde(default)]
     native_chunk: Option<Value>,
@@ -66,6 +55,7 @@ impl Pieces {
     fn check_kind(&self, kind: Kind) -> Result<(), EnvelopeError> {
         let offender = match kind {
             Kind::Env if self.model_spec.is_some() => Some("model_spec"),
+            Kind::Env if self.spec_less.is_some() => Some("spec_less"),
             Kind::Env if self.corners.is_some() => Some("corners"),
             Kind::Env if self.native_chunk.is_some() => Some("native_chunk"),
             Kind::Env if self.execution_horizon.is_some() => Some("execution_horizon"),
@@ -110,15 +100,13 @@ struct ModelEnvelope {
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<Value>,
     model_spec: Value,
+    /// A null `model_spec` alone does not say so: `load()` may still set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spec_less: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     corners: Option<Value>,
-    /// The model's declared native chunk length K, when it declares one; absent
-    /// for the elastic (undeclared) contract.
     #[serde(skip_serializing_if = "Option::is_none")]
     native_chunk: Option<Value>,
-    /// The execution horizon a built model's `load()` chose for its
-    /// checkpoint, which a run naming none executes at; absent when `load()`
-    /// set none (the spec's `timing.execution`, then 1, apply).
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_horizon: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,7 +117,6 @@ struct ModelEnvelope {
     runtime: Option<Value>,
 }
 
-/// Errors a producer can hit building an envelope.
 #[derive(Debug, thiserror::Error)]
 pub enum EnvelopeError {
     #[error("pieces blob is {0} bytes, over the {MAX_PIECES_BYTES}-byte limit")]
@@ -146,11 +133,8 @@ pub enum EnvelopeError {
     Serialize(serde_json::Error),
 }
 
-/// Build the canonical describe-envelope JSON string.
-///
-/// `kind` is `"env"` or `"model"`; `pieces_json` is the producer's sub-pieces as one JSON
-/// object. `generated_at`, when given, must be RFC 3339; omit it for a content-addressable
-/// artifact. The schema version is stamped here, never by the caller.
+/// The same pieces give the same bytes whatever order their keys come in, so envelopes without a
+/// `generated_at` compare by content.
 pub fn build_describe_envelope(
     kind: &str,
     pieces_json: &str,
@@ -188,6 +172,7 @@ pub fn build_describe_envelope(
             generated_at,
             target: pieces.target,
             model_spec: pieces.model_spec.unwrap_or(Value::Null),
+            spec_less: pieces.spec_less,
             corners: pieces.corners,
             native_chunk: pieces.native_chunk,
             execution_horizon: pieces.execution_horizon,

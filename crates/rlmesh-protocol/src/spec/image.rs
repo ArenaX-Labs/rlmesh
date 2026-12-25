@@ -1,17 +1,5 @@
-//! The image operations of bound camera and depth inputs and of v1
-//! adapters, one implementation with v1's pinned semantics: an un-suffixed kernel has cv2/torch semantics, an
-//! `_aa` kernel PIL's (an antialiased filter whose support widens with the
-//! downscale factor). `bilinear` is the 4-tap half-pixel-center sampler;
-//! `bilinear_aa`, `bicubic_aa` and `lanczos3_aa` are PIL's triangle, cubic
-//! (a = -0.5) and Lanczos-3 filters; `area` is cv2's `INTER_AREA`. All
-//! compute in float64 with one final round-half-to-even. Depth images are
-//! resampled nearest-neighbour and keep NaN.
-//!
-//! An aspect fit is v1's `fit`: `crop` scales uniformly to cover the target
-//! then center-crops; `pad` scales uniformly to fit inside it then
-//! letterboxes (zeros; NaN for depth); `stretch` scales each axis. A zoom
-//! (v1's fractional `crop`) resamples a centered box straight to the
-//! target, PIL's `resize(size, box=...)`.
+//! v1's pinned pixels: an un-suffixed kernel samples as cv2 and torch do, an `_aa` one as PIL does,
+//! in `f64` with one final round half to even.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -25,21 +13,16 @@ use std::collections::HashMap;
 use crate::spec::controller::Resample;
 use crate::spec::plan::Fit;
 
-/// An image: `height × width × channels`, row-major, one `T` per element.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image<T> {
-    /// Rows.
     pub height: usize,
-    /// Columns.
     pub width: usize,
-    /// Channels (1 for depth).
     pub channels: usize,
-    /// `height * width * channels` elements.
     pub data: Vec<T>,
 }
 
 impl<T: Copy> Image<T> {
-    /// A 180° rotation: rows and columns reversed (not a vertical flip).
+    /// Rows and columns reversed, not a vertical flip.
     pub fn rotate180(&self) -> Self {
         let mut data = Vec::with_capacity(self.data.len());
         for px in self.data.chunks_exact(self.channels.max(1)).rev() {
@@ -48,7 +31,6 @@ impl<T: Copy> Image<T> {
         Self { data, ..*self }
     }
 
-    /// The centered `height × width` window (each at most the source's).
     pub fn crop_center(&self, height: usize, width: usize) -> Self {
         let (top, left) = ((self.height - height) / 2, (self.width - width) / 2);
         let c = self.channels;
@@ -65,8 +47,6 @@ impl<T: Copy> Image<T> {
         }
     }
 
-    /// Centered in a `height × width` frame of `fill` (each at least the
-    /// source's).
     pub fn pad_center(&self, height: usize, width: usize, fill: T) -> Self {
         let (top, left) = ((height - self.height) / 2, (width - self.width) / 2);
         let c = self.channels;
@@ -84,7 +64,6 @@ impl<T: Copy> Image<T> {
         }
     }
 
-    /// Nearest-neighbour resample (half-pixel centres).
     pub fn resize_nearest(&self, height: usize, width: usize) -> Self {
         let pick = |dst: usize, src: usize, i: usize| {
             (((i as f64 + 0.5) * src as f64 / dst as f64) as usize).min(src - 1)
@@ -108,27 +87,19 @@ impl<T: Copy> Image<T> {
     }
 }
 
-/// The integer center-cut a training-time crop keeps of a `src`-long axis.
 pub fn crop_cut(src: usize, fraction: f64) -> usize {
     ((src as f64 * fraction).round() as usize).clamp(1, src.max(1))
 }
 
-/// One resample axis: `src` input pixels, the half-open source span
-/// `[start, end)` sampled from them, and `dst` output pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Roi {
-    /// Source pixels.
     pub src: usize,
-    /// First sampled source coordinate.
     pub start: f64,
-    /// End of the sampled span.
     pub end: f64,
-    /// Output pixels.
     pub dst: usize,
 }
 
 impl Roi {
-    /// The whole axis.
     pub fn full(src: usize, dst: usize) -> Self {
         Self {
             src,
@@ -138,7 +109,6 @@ impl Roi {
         }
     }
 
-    /// The centered `fraction` of the axis (`None`: the whole axis).
     pub fn zoom(src: usize, dst: usize, fraction: Option<f64>) -> Self {
         let Some(fraction) = fraction else {
             return Self::full(src, dst);
@@ -367,7 +337,6 @@ impl Image<u8> {
         }
     }
 
-    /// A resample of the `rows` × `cols` spans with `kernel`.
     pub fn resize_roi(&self, rows: Roi, cols: Roi, kernel: Resample) -> Self {
         if rows.is_identity() && cols.is_identity() {
             return self.clone();
@@ -382,7 +351,6 @@ impl Image<u8> {
         }
     }
 
-    /// A plain resample with `kernel`.
     pub fn resize(&self, height: usize, width: usize, kernel: Resample) -> Self {
         self.resize_roi(
             Roi::full(self.height, height),
@@ -391,7 +359,6 @@ impl Image<u8> {
         )
     }
 
-    /// Swaps the first and third channels.
     pub fn bgr(&self) -> Self {
         let mut data = self.data.clone();
         for px in data.chunks_exact_mut(self.channels.max(1)) {
@@ -403,8 +370,7 @@ impl Image<u8> {
     }
 }
 
-/// `low + (v / 255) * (high - low)` for every byte, in `f32`: the
-/// normalisation v1 pins for a `u8` image into `[low, high]`.
+/// In `f32`, as v1 pins it.
 pub fn normalise_table(low: f64, high: f64) -> [f32; 256] {
     let (low, high) = (low as f32, high as f32);
     core::array::from_fn(|v| low + (v as f32 / 255.0) * (high - low))
@@ -432,9 +398,7 @@ fn fitted(height: f64, width: f64, target: (usize, usize), fit: Fit) -> (usize, 
     }
 }
 
-/// Resamples a pixel image to `target` (height, width) through `fit`,
-/// sampling only the centered `zoom` fraction of each axis (`None`: the
-/// whole frame).
+/// `zoom` samples the centred fraction of each axis in one pass, PIL's `resize(size, box=...)`.
 pub fn fit_resize(
     image: &Image<u8>,
     target: (usize, usize),
@@ -462,8 +426,7 @@ pub fn fit_resize(
     }
 }
 
-/// Resamples a depth image nearest-neighbour through `fit`, padding with
-/// `fill` (NaN for metres, 0 for raw millimetres).
+/// Depth is never blended. `fill` is NaN for metres, 0 for raw millimetres.
 pub fn fit_resize_depth<T: Copy>(
     image: &Image<T>,
     target: (usize, usize),
@@ -497,7 +460,7 @@ mod tests {
         }
     }
 
-    /// Pinned bytes: the host and a device both take `sin` from libm; the platform `sin` gives 127 for the middle pixel.
+    /// The platform's `sin` would give 127 for the middle pixel; host and device take libm's.
     #[test]
     fn lanczos_resamples_to_pinned_bytes() {
         let stripes = Image {

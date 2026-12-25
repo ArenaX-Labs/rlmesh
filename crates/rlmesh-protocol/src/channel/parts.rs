@@ -1,12 +1,10 @@
-//! An answer over [`PART_BYTES`] in several replies: cut on the server, joined on the client.
-
 use alloc::collections::VecDeque;
 use core::ops::Range;
 
 use bytes::Bytes;
 
 use super::window::Stored;
-use super::{MAX_ANSWER_BYTES, PART_BYTES, Plain, Received};
+use super::{MAX_ANSWER_BYTES, PART_BYTES, PlainMessage, Received};
 use crate::crypto::Kind;
 use crate::prelude::*;
 use crate::segments::{SegmentBuf, Segments};
@@ -26,7 +24,7 @@ pub(super) fn count(len: usize) -> usize {
     len.div_ceil(PART_BYTES).max(1)
 }
 
-pub(super) fn cut(whole: &Plain, request_id: u64, index: u32, last: bool) -> Vec<Stored> {
+pub(super) fn cut(whole: &PlainMessage, request_id: u64, index: u32, last: bool) -> Vec<Stored> {
     let mut out = Segments::new();
     whole.write(&mut out);
     let mut rest = VecDeque::from(out.finish());
@@ -39,7 +37,7 @@ pub(super) fn cut(whole: &Plain, request_id: u64, index: u32, last: bool) -> Vec
             let data = take(&mut rest, PART_BYTES);
             Stored {
                 kind: Kind::ChannelReply,
-                plain: Plain::segments(codec::encode_channel_part(
+                plain: PlainMessage::segments(codec::encode_channel_part(
                     request_id,
                     index,
                     last && !more,
@@ -126,7 +124,7 @@ impl core::fmt::Debug for Joining {
 }
 
 impl Joining {
-    /// The whole answer once its last part is in. A wrong part leaves `joining` as it was.
+    /// A wrong part leaves `joining` as it was.
     pub(super) fn take(
         joining: &mut Option<Self>,
         part: &ChannelPart,
@@ -175,17 +173,13 @@ impl Joining {
     }
 }
 
-/// An answer all of whose parts arrived.
 pub struct Joined {
     parts: Vec<Data>,
     server: ServerKind,
 }
 
 impl Joined {
-    /// Reads it, which copies all of it: not under the client's lock.
-    ///
-    /// # Errors
-    /// [`WireError`] for parts that join to no answer of its server's kind.
+    /// Copies all of it: not under the client's lock.
     pub fn answer(&self) -> Result<Answer, WireError> {
         let mut segments = Vec::new();
         for part in &self.parts {

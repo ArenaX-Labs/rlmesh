@@ -226,7 +226,6 @@ fn an_older_candidate_attaching_after_a_newer_generation_took_effect_is_refused(
     );
 }
 
-/// Each generation `outputs` put in effect or took out of it, in order.
 fn seals(outputs: &[Output]) -> Vec<String> {
     outputs
         .iter()
@@ -282,7 +281,11 @@ fn an_attach_publishes_its_generation_before_its_reply_and_a_restart_only_the_ne
 fn a_generation_that_detaches_or_is_lost_is_published_gone() {
     type Leave = fn(&mut Host, &mut Client) -> Vec<Output>;
     fn detach(host: &mut Host, client: &mut Client) -> Vec<Output> {
-        let (reply, outputs) = host.call_with(T0 + MS, client, 2, Command::Detach);
+        let leave = Command::Detach {
+            moving: Vec::new(),
+            safe: Vec::new(),
+        };
+        let (reply, outputs) = host.call_with(T0 + MS, client, 2, leave);
         reply.result.expect("detached");
         outputs
     }

@@ -1,6 +1,3 @@
-//! A served env on the pair channel: what a driver sends to reach it, what either side sends at
-//! rest, and how a killed or restarted driver hands the env on.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
 mod common;
@@ -27,10 +24,9 @@ fn actions(seq: u8) -> Vec<SpaceValue> {
 }
 
 async fn serve(name: &str) -> (String, PairProbe, CancellationToken) {
-    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"), false)
+    let binding = rlmesh::lockstep::bind_env(&format!("127.0.0.1:0/{name}"))
         .await
         .unwrap();
-    assert!(!binding.is_session());
     let probe = binding.pair_probe().expect("a pair server");
     let address = binding.address();
     let cancel = CancellationToken::new();
@@ -239,6 +235,11 @@ async fn a_killed_driver_frees_the_env_and_a_restarted_one_takes_over_a_hung_one
     killed.signal("-KILL");
     let freed = freed_within(&probe, Duration::from_secs(2)).await;
     println!("freed {freed:?} after the kill");
+    assert_eq!(
+        probe.stats().unwrap().links_lost,
+        1,
+        "freed by its link closing"
+    );
     drop(killed);
     let env = rlmesh::lockstep::connect(&address, over_the_wire())
         .await
@@ -317,25 +318,27 @@ async fn a_second_driver_in_one_process_is_told_the_env_is_held() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_recorded_env_and_an_env_in_a_running_session_serve_over_the_session() {
-    let recorded = rlmesh::lockstep::bind_env("127.0.0.1:0/rec", true)
-        .await
-        .unwrap();
-    assert!(recorded.is_session());
-    let joined = rlmesh::lockstep::bind_env(&recorded.address().replace("/rec", "/beside"), false)
-        .await
-        .unwrap();
-    assert!(
-        joined.is_session(),
-        "an address of a running session joins it"
-    );
-    joined.close().await;
-    recorded.close().await;
+async fn an_env_never_joins_a_robot_session_that_runs() {
+    let host = rlmesh_session::address::host_at(
+        "127.0.0.1:0".parse().unwrap(),
+        "lab",
+        Duration::from_secs(1),
+        false,
+    )
+    .await
+    .unwrap();
+    let invite = host.address.participant_invite("beside");
+    let (keyless, _) = invite.split_once('#').unwrap();
+    for beside in [invite.as_str(), keyless] {
+        let refused = rlmesh::lockstep::bind_env(beside).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("is taken: "), "{refused}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_env_runs_only_lanes_its_connection_has_reset() {
-    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes")
         .await
         .unwrap();
     let address = binding.address();

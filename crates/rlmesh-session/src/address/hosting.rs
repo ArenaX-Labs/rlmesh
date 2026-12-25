@@ -1,5 +1,3 @@
-//! The hosting rule: joining a host, or hosting the session in this process.
-
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -19,18 +17,13 @@ use crate::error::SessionError;
 use crate::host::{BoardData, HostConfig};
 use crate::server::SessionServer;
 use crate::transport::{
-    LINK_USER, LinkAuth, Transport, TransportConfig, TransportTuning, free_local_base,
+    LINK_USER, LinkAuth, Transport, TransportConfig, TransportTuning, open_on_free_port,
 };
 use crate::wire::TenantId;
 
-/// A session reached by the hosting rule: its address, and the host when
-/// this process hosts it (kept with this value, stopped by [`Self::close`]).
 pub struct Placed {
-    /// Where participants join, with the key when this process hosts it.
     pub address: SessionAddress,
     pub(super) hosted: Option<(SessionServer, Transport)>,
-    /// The key it left for this user's other processes, when it hosts on
-    /// loopback.
     key_file: Option<KeyFile>,
 }
 
@@ -44,9 +37,7 @@ impl fmt::Debug for Placed {
 }
 
 impl Placed {
-    /// The session at `address`, joined rather than hosted: what a
-    /// participant that must not host in another's place (a driver dialing
-    /// a keyed address) reaches it as.
+    /// For one that must not host in another's place, such as a driver dialing a keyed address.
     pub fn joined(address: SessionAddress) -> Self {
         Self {
             address,
@@ -55,13 +46,10 @@ impl Placed {
         }
     }
 
-    /// Whether this process hosts the session.
     pub fn hosts(&self) -> bool {
         self.hosted.is_some()
     }
 
-    /// Its participants' link health, when this process hosts it (empty
-    /// otherwise).
     pub async fn health(&self) -> Vec<crate::ParticipantHealth> {
         let Some((server, _)) = &self.hosted else {
             return Vec::new();
@@ -76,7 +64,6 @@ impl Placed {
             .unwrap_or_default()
     }
 
-    /// Stops the host, if this process runs it (participants see it leave).
     pub async fn close(&mut self) -> Result<(), SessionError> {
         self.key_file.take();
         if let Some((host, transport)) = self.hosted.take() {
@@ -166,7 +153,6 @@ async fn reach(addr: SocketAddr) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// The system's error when this process cannot open a few sockets more, with what helps.
 fn no_sockets() -> Option<SessionError> {
     let opened: Result<Vec<_>, _> = (0..8).map(|_| tokio::net::TcpSocket::new_v4()).collect();
     let err = opened.err()?;
@@ -256,7 +242,7 @@ async fn probe(addr: SocketAddr) -> Option<Foreign> {
     (!head.is_empty()).then(|| foreign(&head))
 }
 
-pub(super) async fn or_not_session(base: SocketAddr, error: SessionError) -> SessionError {
+pub(crate) async fn or_not_session(base: SocketAddr, error: SessionError) -> SessionError {
     match foreign_at(base).await {
         Some(foreign) => not_session(base, foreign),
         None => error,
@@ -284,10 +270,8 @@ pub(crate) fn not_session(base: SocketAddr, foreign: Foreign) -> SessionError {
     })
 }
 
-/// Links to the host at `base` as a Zenoh client within `timeout`, with no
-/// password (a LAN host's, as rlmeshd's pairing endpoint is reached).
 pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, SessionError> {
-    open_client(base, None, tokio::time::Instant::now() + timeout, false)
+    open_client(base, None, tokio::time::Instant::now() + timeout)
         .await
         .map_err(|err| match err {
             SessionError::Zenoh(_) => SessionError::Timeout(timeout, format!("a host at {base}")),
@@ -296,8 +280,6 @@ pub async fn connect(base: SocketAddr, timeout: Duration) -> Result<Transport, S
         })
 }
 
-/// [`open_client`] with one link for every class and `tuning`'s link settings: a pair
-/// channel's client.
 pub(crate) async fn open_one_link(
     base: SocketAddr,
     link: Option<LinkAuth>,
@@ -311,9 +293,8 @@ pub(super) async fn open_client(
     base: SocketAddr,
     link: Option<LinkAuth>,
     deadline: tokio::time::Instant,
-    one_link: bool,
 ) -> Result<Transport, SessionError> {
-    open_client_tuned(base, link, deadline, one_link, TransportTuning::default()).await
+    open_client_tuned(base, link, deadline, false, TransportTuning::default()).await
 }
 
 async fn open_client_tuned(
@@ -323,6 +304,7 @@ async fn open_client_tuned(
     one_link: bool,
     tuning: TransportTuning,
 ) -> Result<Transport, SessionError> {
+    crate::transport::refuse_forked_child()?;
     let delayed = async {
         tokio::time::sleep(PROBE_AFTER).await;
         while !listening(base).await {
@@ -429,17 +411,8 @@ async fn join_client(
     }
 }
 
-/// Hosts session `name` in this process on `base` (port 0: OS-assigned),
-/// and every other session of [`TENANT`] its participants name, under fresh
-/// keys (or the ones its launcher passed in [`HOST_IDENTITY_VAR`]): the
-/// returned address carries them, the invite for other processes.
-///
-/// It listens on loopback only, unless `insecure` or a launcher passed its keys. On loopback,
-/// and when launched on any interface, every link must present the password the key derives;
-/// an `insecure` host beyond loopback gates no link, and the handshake alone admits. Parts are
-/// authenticated, not encrypted; `rlmesh host` encrypts beyond loopback. Boards are offered the
-/// datagram path as [`BOARD_DATA_VAR`](crate::host::BOARD_DATA_VAR) says, else as
-/// [`BoardData::default`] does, on UDP at `base`'s port number.
+/// On loopback only, unless `insecure` or a launcher passed its keys. An `insecure` host beyond
+/// loopback gates no link: the handshake alone admits. Parts are authenticated, not encrypted.
 pub async fn host_at(
     base: SocketAddr,
     name: &str,
@@ -456,23 +429,12 @@ pub async fn host_at(
     .await
 }
 
-/// How a host this process starts runs, beyond its address and lease
-/// grace ([`host_at_with`], [`place_with`]). The default is what
-/// [`host_at`] and [`place`] do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostingOptions {
-    /// How boards carry their realtime parts (`None`: as
-    /// [`BOARD_DATA_VAR`](crate::host::BOARD_DATA_VAR) says, else [`BoardData::default`]).
     pub board_data: Option<BoardData>,
 }
 
 impl HostingOptions {
-    /// The board data path in force: the one chosen, else the
-    /// environment's, else the default.
-    ///
-    /// # Errors
-    /// [`SessionError::Config`] for a [`BOARD_DATA_VAR`](crate::host::BOARD_DATA_VAR) value `rlmesh host`
-    /// would refuse, with its message.
     pub fn board_data(&self) -> Result<BoardData, SessionError> {
         match self.board_data {
             Some(chosen) => Ok(chosen),
@@ -483,10 +445,6 @@ impl HostingOptions {
     }
 }
 
-/// [`host_at`] with `options`.
-///
-/// # Errors
-/// As [`host_at`], and [`HostingOptions::board_data`]'s.
 pub async fn host_at_with(
     base: SocketAddr,
     name: &str,
@@ -542,9 +500,6 @@ pub async fn host_at_with(
     })
 }
 
-/// Opens a host's listener on `base` (port 0: a free local port), which
-/// every class of every participant dials, every link gated by `password`
-/// (Zenoh `usrpwd`) when there is one.
 pub async fn open_listener(
     base: SocketAddr,
     password: Option<&zeroize::Zeroizing<String>>,
@@ -552,7 +507,6 @@ pub async fn open_listener(
     open_listener_tuned(base, password, TransportTuning::default()).await
 }
 
-/// [`open_listener`] with `tuning`'s link settings besides the gate: a pair server's listener.
 pub(crate) async fn open_listener_tuned(
     base: SocketAddr,
     password: Option<&zeroize::Zeroizing<String>>,
@@ -570,23 +524,10 @@ pub(crate) async fn open_listener_tuned(
             }),
         ..tuning
     };
-    let open = |base| TransportConfig::host_tcp(base).with_tuning(tuning.clone());
     let opened = if base.port() == 0 {
-        let mut last = SessionError::Config("no free local ports".into());
-        let mut found = None;
-        for _ in 0..16 {
-            let free = free_local_base(base.ip())?;
-            match Transport::open(&open(free)).await {
-                Ok(transport) => {
-                    found = Some((transport, free));
-                    break;
-                }
-                Err(err) => last = err,
-            }
-        }
-        found.ok_or(last)
+        open_on_free_port(base.ip(), &tuning).await
     } else {
-        Transport::open(&open(base))
+        Transport::open(&TransportConfig::host_tcp(base).with_tuning(tuning))
             .await
             .map(|transport| (transport, base))
     };
@@ -596,7 +537,6 @@ pub(crate) async fn open_listener_tuned(
     opened
 }
 
-/// Why a server cannot listen at `base` for session `name`, when something listens there already.
 pub(crate) async fn taken(base: SocketAddr, name: &str) -> Option<SessionError> {
     if base.port() == 0 || !listening(base).await {
         return None;
@@ -728,20 +668,11 @@ fn discard_dictionary(path: &std::path::Path) {
     }
 }
 
-/// Reaches the session `address` names by the hosting rule: joins the local
-/// host on [`well_known_port`] (or the address's explicit local port) when one
-/// listens, else hosts the session in this process there; a bind that loses a
-/// race joins the winner. Another machine's host is joined. Leases in a session
-/// this process hosts lapse `lease_grace` after their holder's last heartbeat.
+/// A bind that loses a race joins the winner.
 pub async fn place(address: &Address, lease_grace: Duration) -> Result<Placed, SessionError> {
     place_with(address, lease_grace, &HostingOptions::default()).await
 }
 
-/// [`place`], a session hosted here run with `options` (a joined one
-/// ignores them).
-///
-/// # Errors
-/// As [`place`], and [`HostingOptions::board_data`]'s when it hosts.
 pub async fn place_with(
     address: &Address,
     lease_grace: Duration,

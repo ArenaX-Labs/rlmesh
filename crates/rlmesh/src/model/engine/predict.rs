@@ -1,6 +1,3 @@
-//! The blocking predict pipelines: one route's direct predict and a grouped
-//! request's fused cross-route batch.
-
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

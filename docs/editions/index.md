@@ -22,20 +22,20 @@ class MyEnv(rlmesh.EnvFactory):
     def make(self): ...
 ```
 
-| Language | Where the declaration goes                                           |
-| -------- | -------------------------------------------------------------------- |
-| Python   | `edition` on an `EnvFactory` or `Model` subclass                     |
-| Rust     | `fn edition()` on `EnvFactory` or `Policy`                           |
-| C        | `workflow_edition` in the factory attributes or the model vtable     |
-| C++      | The static `workflow_edition()` method on the factory or policy type |
+| Language | Where the declaration goes                                  |
+| -------- | ----------------------------------------------------------- |
+| Python   | `edition` on an `EnvFactory` or `Model` subclass            |
+| Rust     | `fn edition()` on `EnvFactory` or `Policy`                  |
+| C        | `edition` in the factory attributes or the model vtable     |
+| C++      | The static `edition()` method on the factory or policy type |
 
-In Python and Rust, `workflow_edition` is another name for `edition`. Both names work, and neither is deprecated. One class that sets both to different editions is an error that names both values. Python raises it when the class is defined. Rust raises it when the factory or policy runs, serves or is described. C and C++ use only `workflow_edition`.
+Earlier releases called it `workflow_edition`. A Python class that still sets that name raises `ValueError`, and a C++, Rust or C program that uses it does not compile.
 
 The describe label and the handshake carry the resolved edition under `workflow_edition`, because other software reads it by that name.
 
-In Python, a plain environment and a policy that `Model(policy)` wraps declare an edition the same way, with an attribute on their type. On a type that is not an `EnvFactory` or `Model`, `edition` counts only when it has the `YYYY.MM` shape, because the type may use that name for something else. `workflow_edition` counts on any type. In Rust and C, a plain environment declares nothing, and `Model::new` reads the wrapped policy's declaration.
+In Python, a plain environment and a policy that `Model(policy)` wraps declare an edition the same way, with an attribute on their type or on the instance. An environment inside a Gymnasium wrapper, as `gym.make` returns it, is heard too. The environments of a `SyncVectorEnv`, one that a factory makes, and a policy given as a bound method or a `functools.partial` are not. On a type that is not an `EnvFactory` or `Model`, `edition` counts only when it has the `YYYY.MM` shape, because the type may use that name for something else. In Rust and C, a plain environment declares nothing, and `Model::new` reads the wrapped policy's declaration.
 
-A subclass's declaration wins over its base's, under either name.
+A subclass's declaration wins over its base's.
 
 A blank value declares nothing. A participant checks its declaration when it runs, serves or is described. Every language resolves it the same way.
 

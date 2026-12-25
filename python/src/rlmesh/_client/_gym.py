@@ -1,12 +1,9 @@
-"""The Gymnasium face of the remote clients."""
-
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from ..spaces import to_gymnasium_space
 from ..spaces._internals import spec_details
 from ..specs import SpaceSpec
 
@@ -34,16 +31,10 @@ __all__ = [
     "GymEnv",
     "GymVectorEnv",
     "action_converter",
-    "gym_space",
     "observation_converter",
 ]
 
 Convert = Callable[[Any], Any]
-
-
-def gym_space(spec: SpaceSpec) -> Any:
-    """The env's original Gymnasium space, rebuilt from its contract."""
-    return to_gymnasium_space(spec)
 
 
 def _identity(value: Any) -> Any:
@@ -85,8 +76,11 @@ def observation_converter(space: Any, batched: bool = False) -> Convert | None:
     return None
 
 
+_MISFIT = "the action does not fit its space"
+
+
 def _refuse(where: str, what: str) -> TypeError:
-    return TypeError(f"{where}: {what}")
+    return TypeError(f"{_MISFIT}: {where}: {what}")
 
 
 def _cast(value: Any, dtype: Any, where: str) -> Any:
@@ -102,7 +96,7 @@ def _cast(value: Any, dtype: Any, where: str) -> Any:
             number = outside.flat[0]
             held = np.iinfo(dtype)
             raise ValueError(
-                f"{where}: {number} does not fit the space's {dtype}, "
+                f"{_MISFIT}: {where}: {number} does not fit the space's {dtype}, "
                 f"which holds {held.min} to {held.max}"
             )
         return cast_array
@@ -112,10 +106,7 @@ def _cast(value: Any, dtype: Any, where: str) -> Any:
 def action_converter(
     space: Any, spec: SpaceSpec, batch: int | None = None, where: str = "$"
 ) -> Convert:
-    """Gymnasium actions to arrays; the native codec checks shapes, keys and integers.
-
-    ``batch`` is the leading lane count of a vector env's actions.
-    """
+    """Checks what an array conversion would lose; the native codec checks shapes and keys."""
     if gym is None:
         return _identity
     import numpy as np

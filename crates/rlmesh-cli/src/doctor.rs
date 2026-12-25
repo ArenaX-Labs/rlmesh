@@ -1,6 +1,3 @@
-//! `rlmesh doctor` and `rlmesh bench`: run an image on this machine and probe
-//! it with `rlmesh_doctor`, the served-peer checks.
-
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -36,9 +33,10 @@ pub(crate) fn doctor(
         ProbeKind::Model => probe_model(image, describe),
     })?;
     report.checks.insert(0, image_config_check(&config));
+    let mistyped = rlmesh::binding::settings::mistyped();
     report
         .checks
-        .extend(broken_settings.as_ref().map(settings_check));
+        .extend(settings_checks(broken_settings, &mistyped));
     if kind == ProbeKind::Env {
         report.env.repo = image.image.clone();
     }
@@ -260,16 +258,9 @@ fn describe_label(config: &ImageConfig) -> Option<serde_json::Value> {
 }
 
 fn image_kind(config: &ImageConfig) -> ProbeKind {
-    let labelled = config
-        .labels
-        .get(DESCRIBE_LABEL)
-        .and_then(|raw| image_check::parse_describe_label(raw).ok())
-        .and_then(|label| label.kind);
-    match labelled {
+    match config.kind() {
         Some(Kind::Env) => ProbeKind::Env,
-        Some(Kind::Model) => ProbeKind::Model,
-        None if image_check::parse_serve_command(config).env => ProbeKind::Env,
-        None => ProbeKind::Model,
+        _ => ProbeKind::Model,
     }
 }
 
@@ -287,13 +278,18 @@ fn image_config_check(config: &ImageConfig) -> ProbeCheck {
         .metric("warnings", report.warnings.len() as f64)
 }
 
-/// A warning, as it says nothing about the image.
-fn settings_check(error: &anyhow::Error) -> ProbeCheck {
-    ProbeCheck::new(
-        "settings",
-        CheckStatus::Warn,
-        format!("{error}: every command that uses the platform refuses to run"),
-    )
+/// Warnings, as they say nothing about the image.
+fn settings_checks(broken: Option<anyhow::Error>, mistyped: &[rlmesh::Error]) -> Vec<ProbeCheck> {
+    let broken =
+        broken.map(|error| format!("{error}: every command that uses the platform refuses to run"));
+    let mistyped = mistyped
+        .iter()
+        .map(|error| format!("{error}: what reads it on this machine refuses to serve or run"));
+    broken
+        .into_iter()
+        .chain(mistyped)
+        .map(|detail| ProbeCheck::new("settings", CheckStatus::Warn, detail))
+        .collect()
 }
 
 fn failed(report: &ProbeReport) -> bool {
@@ -396,11 +392,16 @@ mod tests {
     #[test]
     fn a_broken_variable_is_a_finding_that_fails_no_image() {
         let mut report = adapter_less_report();
-        let error = anyhow::anyhow!("RLMESH_API_KEY is not valid Unicode");
-        report.checks.push(settings_check(&error));
+        let broken = anyhow::anyhow!("RLMESH_API_KEY is not valid Unicode");
+        let mistyped = [rlmesh::Error::invalid_argument("POLICY is unknown")];
+        report
+            .checks
+            .extend(settings_checks(Some(broken), &mistyped));
         let text = rendered(&report);
         assert!(
-            text.contains("settings") && text.contains("RLMESH_API_KEY is not valid Unicode"),
+            text.contains("settings")
+                && text.contains("RLMESH_API_KEY is not valid Unicode")
+                && text.contains("POLICY is unknown"),
             "{text}"
         );
         assert!(!failed(&report));

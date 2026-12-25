@@ -1,19 +1,9 @@
 //! Who advances a run's ticks, how often the model replans, and what lateness costs.
 //!
-//! A run follows one [`Clock`]:
-//!
-//! - [`Clock::stepped`]: the runner advances the ticks and the world waits for the model, so
-//!   nothing is ever late. A latency charges each chunk after an episode's first a fixed number
-//!   of ticks: it is computed from the observation that many ticks before it takes effect,
-//!   while the chunk before it plays.
-//! - [`Clock::wall`]: the world advances the ticks whether or not the model has answered, and
-//!   latency is real.
-//!
-//! `replan_every` and `latency` take ticks or a time ([`Span`]). Ticks always work. A time is
-//! resolved to ticks at the env's tick rate, its step rate: the rate the env declares under
-//! [`ENV_TICK_HZ_KEY`](crate::ENV_TICK_HZ_KEY) in its metadata, else the one the clock gives
-//! ([`Stepped::tick_hz`]). A time on an env with neither is refused, and so is a given rate that
-//! contradicts the env's.
+//! `replan_every` and `latency` take ticks or a time ([`Span`]). A time is resolved to ticks at the
+//! env's step rate: the rate the env declares under [`ENV_TICK_HZ_KEY`](crate::ENV_TICK_HZ_KEY),
+//! else the one the clock gives ([`Stepped::tick_hz`]). A time on an env with neither is refused,
+//! and so is a given rate that contradicts the env's.
 //!
 //! ```
 //! use std::time::Duration;
@@ -111,19 +101,15 @@ impl fmt::Display for Span {
     }
 }
 
-/// Who advances a run's ticks, how often the model replans, and what lateness costs.
-///
-/// Build one with [`Clock::stepped`] or [`Clock::wall`]; each takes only the settings that
-/// clock gives a meaning to. The default is [`Clock::stepped`] with no settings: the model's
-/// own cadence and no latency.
+/// Who advances a run's ticks. The default is [`Clock::stepped`] with no settings: the model's own
+/// cadence and no latency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Clock {
     /// The runner advances the ticks; the world waits for the model.
     Stepped(Stepped),
     /// The world advances the ticks; late work is dropped.
     ///
-    /// Experimental: accepted by no entry point yet. `Model::run` refuses it, and a wall-clock
-    /// robot runs through the realtime controller.
+    /// Experimental: `Model::run` drives a robot on it, at the robot's address.
     Wall(Wall),
 }
 
@@ -134,14 +120,16 @@ impl Default for Clock {
 }
 
 impl Clock {
-    /// The stepped clock: the runner advances the ticks and the world waits for the model.
+    /// The stepped clock: the world waits for the model, so nothing is ever late.
     pub fn stepped() -> Stepped {
         Stepped::default()
     }
 
     /// The wall clock: the world advances the ticks whether or not the model has answered.
     ///
-    /// Experimental: accepted by no entry point yet.
+    /// Experimental: `Model::run` drives a robot on it, at the robot's address. Ctrl-C ends
+    /// every such run in the process and gives the robots' parts back; a second one ends the
+    /// process.
     pub fn wall() -> Wall {
         Wall::default()
     }
@@ -164,7 +152,6 @@ impl fmt::Display for Clock {
     }
 }
 
-/// A tick rate given to a clock, compared and hashed by its bits.
 #[derive(Clone, Copy, Debug)]
 struct TickHz(f64);
 
@@ -286,7 +273,7 @@ impl Stepped {
         Ok((schedule, summary))
     }
 
-    /// `refused`, naming what the caller wrote for each setting it did not write in ticks.
+    /// Names what the caller wrote for each setting it did not write in ticks.
     fn refusal(
         &self,
         refused: &impl fmt::Display,
@@ -354,11 +341,12 @@ impl fmt::Display for Stepped {
 
 /// The wall clock's settings: [`Clock::wall`].
 ///
-/// Experimental: accepted by no entry point yet.
+/// Experimental.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Wall {
     replan_every: Option<Span>,
     tick_hz: Option<TickHz>,
+    max_age: Option<Duration>,
 }
 
 impl Wall {
@@ -369,11 +357,25 @@ impl Wall {
         self
     }
 
-    /// The robot's tick rate, in ticks per second, for one that declares none: as
-    /// [`Stepped::tick_hz`].
+    /// The rate the model was trained to act at, in actions per second: each chunk's actions are
+    /// this far apart. Unset, `tick_hz` in the timing of the model's spec. A run with neither is
+    /// refused: a robot's own rate says nothing about the model's.
     #[must_use]
     pub fn tick_hz(mut self, tick_hz: f64) -> Self {
         self.tick_hz = Some(TickHz(tick_hz));
+        self
+    }
+
+    /// The oldest input a start takes: a start with an older one among the inputs the model reads
+    /// is skipped and counted as `stale_input`. Shorter than the time between starts, the robot
+    /// sends its samples more often to meet it. A bound shorter than the time between a part's
+    /// own samples is refused. A part
+    /// that declares a shorter bound of its own keeps it. Unset, each part's own bound, else
+    /// three of its sample periods. A text never goes stale. A start before an input's first
+    /// sample is skipped and counted as `waiting_for`, with or without a bound.
+    #[must_use]
+    pub fn max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = Some(max_age);
         self
     }
 
@@ -385,6 +387,11 @@ impl Wall {
     /// The tick rate given, if any.
     pub fn tick_hz_given(&self) -> Option<f64> {
         self.tick_hz.map(|hz| hz.0)
+    }
+
+    /// The staleness bound given, if any.
+    pub fn max_age_given(&self) -> Option<Duration> {
+        self.max_age
     }
 }
 
@@ -408,6 +415,9 @@ impl fmt::Display for Wall {
         }
         if let Some(hz) = self.tick_hz {
             args.push(format!("tick_hz={}", number(hz.0)));
+        }
+        if let Some(age) = self.max_age {
+            args.push(format!("max_age={}", span_arg(Span::Time(age))));
         }
         write!(f, "Clock.wall({})", args.join(", "))
     }
@@ -582,13 +592,8 @@ impl ClockSummary {
 }
 
 impl ClockSummary {
-    /// The clock on one line, without how the env took the ticks ([`transport`](Self::transport)),
-    /// for a record that keeps that apart: what [`Display`](fmt::Display) shows on the lines
-    /// `clock`, `replan`, `latency`, `late` and `note`, in that order.
-    ///
-    /// ```text
-    /// stepped clock, 50 Hz ticks (env); replan every 8 ticks (160 ms); model chunk 16; env chunk 4; latency 2 ticks simulated (40 ms), elapsed actions dropped; late: never (the world waits)
-    /// ```
+    /// The clock on one line, without its [`transport`](Self::transport), for a record that keeps
+    /// that apart.
     pub fn one_line(&self) -> String {
         let lines = self.lines();
         let mut text = format!(
@@ -612,7 +617,11 @@ impl ClockSummary {
             ClockKind::Stepped => ("stepped", "never (the world waits)"),
             ClockKind::Wall => ("wall", "its elapsed head is dropped"),
         };
-        let from = if self.tick_hz_given { "given" } else { "env" };
+        let from = match (self.tick_hz_given, self.kind) {
+            (true, _) => "given",
+            (false, ClockKind::Stepped) => "env",
+            (false, ClockKind::Wall) => "spec",
+        };
         let ticks = match self.tick_hz {
             Some(hz) => format!("{} Hz ticks ({from})", number(hz)),
             None => "ticks at no declared rate".to_string(),
@@ -620,12 +629,14 @@ impl ClockSummary {
         let model_chunk = self
             .model_chunk
             .map_or_else(|| "not declared".to_string(), |chunk| chunk.to_string());
-        let replan = format!(
-            "replan every {}{}; model chunk {model_chunk}; env chunk {}",
+        let mut replan = format!(
+            "replan every {}{}; model chunk {model_chunk}",
             ticks_text(self.replan_every),
             millis(self.replan_every),
-            self.env_chunk
         );
+        if self.kind == ClockKind::Stepped {
+            replan.push_str(&format!("; env chunk {}", self.env_chunk));
+        }
         let latency = match self.kind {
             ClockKind::Stepped if self.latency == 0 => {
                 "latency none (the model is charged no ticks)".to_string()
@@ -652,7 +663,6 @@ impl ClockSummary {
     }
 }
 
-/// The parts of a clock's text.
 struct Lines {
     name: &'static str,
     ticks: String,
@@ -738,32 +748,25 @@ pub fn merge_clocks<'c>(
     })
 }
 
-/// A stepped run's clock before it connects: what the caller asked for, and the model's own
-/// cadence, chunk length and corners.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClockPlan {
     pub(crate) stepped: Stepped,
-    /// The model's own cadence, `None` when it declares none (the env's chunk then decides).
+    /// `None` when it declares none: the env's chunk then decides.
     pub(crate) default_replan: Option<u32>,
     pub(crate) model_chunk: Option<u32>,
-    /// `Some(false)` for a model that defines no chunked predict: it replans every tick.
+    /// `Some(false)` replans every tick.
     pub(crate) has_chunk: Option<bool>,
 }
 
 impl ClockPlan {
-    /// The clock resolved against the env the run connected to. Warns when a cadence that
-    /// was a time turns out above 1 for a model with no chunked predict.
+    /// Warns when a cadence that was a time turns out above 1 for a model with no chunked predict.
     pub(crate) fn resolve(
         &self,
         contract: &rlmesh_spaces::EnvContract,
     ) -> Result<(ChunkSchedule, ClockSummary)> {
         let env_chunk = declared_env_chunk(contract).map_err(Error::invalid_argument)?;
         if env_chunk > 1 && self.has_chunk == Some(false) {
-            return Err(Error::invalid_argument(format!(
-                "the model defines no predict_chunk() and replans every tick; the env plays \
-                 {env_chunk} ticks per call and needs them ahead: give the model a \
-                 predict_chunk() of at least {env_chunk} actions"
-            )));
+            return Err(no_chunks(env_chunk));
         }
         let (schedule, mut summary) = self.stepped.resolve(&ClockInputs {
             declared_hz: declared_tick_hz(contract),
@@ -792,8 +795,7 @@ impl ClockPlan {
         Ok((schedule, summary))
     }
 
-    /// `schedule` and `summary` checked against the chunk length the route declared when it
-    /// resolved, for a model whose length the run did not know or knew otherwise.
+    /// For a model whose chunk length the run did not know or knew otherwise.
     pub(crate) fn with_route_chunk(
         &self,
         schedule: ChunkSchedule,
@@ -818,9 +820,9 @@ impl ClockPlan {
         ))
     }
 
-    /// Refuses `schedule` for a route that reads observation history when the run would
-    /// compute one observation twice, judged on the schedule the model actually follows: a
-    /// model with no chunked predict replans every tick and is charged at most one tick.
+    /// Refuses a run that would compute one observation twice. Judged on the schedule the model
+    /// actually follows: one with no chunked predict replans every tick and is charged at most one
+    /// tick.
     pub(crate) fn check_route(
         &self,
         schedule: ChunkSchedule,
@@ -862,8 +864,6 @@ impl ClockPlan {
         )))
     }
 
-    /// Warns before the run connects when the cadence is known in ticks and above 1 for a
-    /// model with no chunked predict.
     pub(crate) fn warn_known_unchunked(&self) -> Result<()> {
         match self.known_replan() {
             Some(replan_every) if replan_every > 1 && self.has_chunk == Some(false) => {
@@ -873,9 +873,7 @@ impl ClockPlan {
         }
     }
 
-    /// Refuses before the run connects what is already known to break the schedule's rules:
-    /// every setting given in ticks, and a time when the clock gives the tick rate. A cadence
-    /// the env's chunk decides is checked once the run connects.
+    /// Before the run connects. A cadence the env's chunk decides is checked once it has.
     pub(crate) fn check_known(&self) -> Result<()> {
         let Some(replan_every) = self.known_replan().filter(|_| self.known_before_connect()) else {
             let most = rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY;
@@ -901,7 +899,6 @@ impl ClockPlan {
             .map(|_| ())
     }
 
-    /// The replan cadence when it is already known in ticks before the run connects.
     pub(crate) fn known_replan(&self) -> Option<u32> {
         match self.stepped.replan_every {
             None => self
@@ -922,7 +919,14 @@ impl ClockPlan {
     }
 }
 
-/// Warns that the model replans every tick, though the clock asked for `replan_every` ticks.
+pub(crate) fn no_chunks(env_chunk: u32) -> Error {
+    Error::invalid_argument(format!(
+        "the model defines no predict_chunk() and replans every tick; the env plays {env_chunk} \
+         ticks per call and needs them ahead: give the model a predict_chunk() of at least \
+         {env_chunk} actions"
+    ))
+}
+
 pub(crate) fn unchunked_warning(replan_every: u32) -> Result<()> {
     crate::warnings::warn(
         crate::WarningCategory::UserWarning,
@@ -933,26 +937,15 @@ pub(crate) fn unchunked_warning(replan_every: u32) -> Result<()> {
     )
 }
 
-/// Why `Model.run` refuses the wall clock.
-pub(crate) fn wall_refusal(wall: &Wall) -> Error {
-    Error::invalid_argument(format!(
-        "{wall} is not run by Model.run yet: the wall clock drives a robot through \
-         rlmesh.realtime.Controller, an opt-in preview (bind it to the robot, then run your \
-         predict for a duration), because Model.run cannot yet match a model's spec to a \
-         robot's parts. Model.run drives an env or a lockstep robot on Clock.stepped()"
-    ))
-}
-
-/// What a clock resolves against when the run connects.
 pub(crate) struct ClockInputs {
-    /// The env's declared tick rate: `Err` names a declaration that is not a positive number.
+    /// `Err` names a declaration that is not a positive number.
     pub(crate) declared_hz: std::result::Result<Option<f64>, String>,
     pub(crate) env_chunk: u32,
     pub(crate) model_chunk: Option<u32>,
     pub(crate) default_replan: u32,
 }
 
-/// `value` as its author wrote it: JSON, which has no infinity or NaN.
+/// JSON has no infinity or NaN.
 fn as_declared(value: &rlmesh_spaces::MetaValue) -> String {
     match value {
         rlmesh_spaces::MetaValue::Float(float) if !float.is_finite() => float.to_string(),
@@ -960,7 +953,6 @@ fn as_declared(value: &rlmesh_spaces::MetaValue) -> String {
     }
 }
 
-/// The tick rate `contract` declares under [`ENV_TICK_HZ_KEY`](crate::ENV_TICK_HZ_KEY):
 /// `Ok(None)` when it declares none, `Err` when the declaration is not a positive number.
 pub(crate) fn declared_tick_hz(
     contract: &rlmesh_spaces::EnvContract,
@@ -986,9 +978,7 @@ pub(crate) fn declared_tick_hz(
     }
 }
 
-/// The chunk `contract` declares under [`ENV_CHUNK_KEY`](crate::ENV_CHUNK_KEY): 1 when it
-/// declares none, `Err` when the declaration is not a positive integer up to
-/// [`MAX_REPLAN_EVERY`](rlmesh_protocol::chunk_schedule::MAX_REPLAN_EVERY).
+/// 1 when it declares none.
 pub(crate) fn declared_env_chunk(
     contract: &rlmesh_spaces::EnvContract,
 ) -> std::result::Result<u32, String> {
@@ -1008,8 +998,6 @@ pub(crate) fn declared_env_chunk(
     }
 }
 
-/// Puts `tick_hz`, a rate a pair env described, into `contract`'s metadata when it declares
-/// none there.
 pub(crate) fn adopt_tick_hz(contract: &mut rlmesh_spaces::EnvContract, tick_hz: f64) {
     if !(tick_hz.is_finite() && tick_hz > 0.0) {
         return;
@@ -1023,9 +1011,8 @@ pub(crate) fn adopt_tick_hz(contract: &mut rlmesh_spaces::EnvContract, tick_hz: 
     }
 }
 
-/// The rate a run's times resolve at, and whether the clock gave it: the env's, else the
-/// clock's. Pushes a problem for a given rate that is not positive or contradicts the env's,
-/// and for a malformed declaration when a rate is needed.
+/// The env's, else the clock's, and whether the clock gave it. A malformed declaration is a problem
+/// only when a rate is needed.
 fn settle_rate(
     given: Option<f64>,
     declared: &std::result::Result<Option<f64>, String>,
@@ -1067,9 +1054,20 @@ fn settle_rate(
 
 const TICKS_ALWAYS_WORK: &str = "Ticks always work";
 
-/// Half the resolution of a time a caller can write (a microsecond): a time this close to a
-/// whole number of ticks is that many ticks.
+/// Half the resolution of a time a caller can write (a microsecond): a time this close to a whole
+/// number of ticks is that many ticks.
 const TIME_SLACK_SECS: f64 = 0.5e-6;
+
+pub(crate) fn wall_ticks(span: Span, tick_hz: f64) -> Result<u32> {
+    let mut problems = Vec::new();
+    match to_ticks("replan_every", span, Some(tick_hz), false, &mut problems) {
+        Some(0) => Err(Error::invalid_argument(
+            "replan_every 0: a wall-clock run starts a chunk every 1 tick or more",
+        )),
+        Some(ticks) => Ok(ticks),
+        None => Err(Error::invalid_argument(problems.join("; "))),
+    }
+}
 
 fn to_ticks(
     name: &str,

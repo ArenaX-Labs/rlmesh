@@ -1,10 +1,10 @@
-use std::collections::{BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::spec::{BindError, ControllerSpec, RunOptions};
-use crate::wire::{AuthoritySnapshot, ParticipantId, RobotClock, RunCounters};
+use crate::wire::{AuthoritySnapshot, ParticipantId, RunCounters};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
@@ -15,7 +15,7 @@ use crate::report::run_counters;
 use crate::schedule::StartSchedule;
 
 use super::leases::{Leases, keep_leases};
-use super::rebind::{Bound, Rebinder, Sources, watch_sources};
+use super::rebind::{Bound, Rebinder, Sources, differs, watch_sources};
 use super::run::watch_pending;
 use super::{Controller, ControllerConfig};
 
@@ -86,84 +86,9 @@ pub enum ControllerError {
     /// The session failed.
     #[error(transparent)]
     Session(#[from] SessionError),
-    /// The binding's one robot runs on the lockstep clock: it steps only
-    /// when driven, so it is run through its lockstep exchange, not this
-    /// controller (`rlmesh::realtime::bind` does).
-    #[error(
-        "robot {0} runs in lockstep: it steps only when driven, so this controller \
-         cannot run it (rlmesh::realtime::bind runs a controller on either clock)"
-    )]
-    Lockstep(ParticipantId),
-}
-
-const LOCKSTEP_PROBE: Duration = Duration::from_millis(500);
-
-pub(crate) async fn serves_lockstep(participant: &Participant, key: &str) -> bool {
-    let Ok(replies) = participant
-        .transport()
-        .control()
-        .get(key)
-        .timeout(LOCKSTEP_PROBE)
-        .await
-    else {
-        return false;
-    };
-    replies.recv_async().await.is_ok()
-}
-
-fn lone_lockstep_robot(
-    participant: &Participant,
-    robot: Option<&ParticipantId>,
-) -> Option<ParticipantId> {
-    let view = participant.authority()?;
-    let target = match robot {
-        Some(robot) => robot.clone(),
-        None => {
-            let me = participant.id();
-            let owners: BTreeSet<&ParticipantId> = view
-                .parts
-                .iter()
-                .map(|p| &p.owner)
-                .filter(|owner| *owner != me)
-                .collect();
-            let [only] = owners.into_iter().collect::<Vec<_>>()[..] else {
-                return None;
-            };
-            only.clone()
-        }
-    };
-    (view.clock_of(&target) == Some(RobotClock::Lockstep)).then_some(target)
-}
-
-fn lockstep_robot(
-    participant: &Participant,
-    robots: &BTreeSet<&ParticipantId>,
-) -> Result<Option<ParticipantId>, BindError> {
-    let view = participant.authority();
-    let clock = |robot: &ParticipantId| view.as_ref().and_then(|v| v.clock_of(robot));
-    let lockstep: Vec<&ParticipantId> = robots
-        .iter()
-        .copied()
-        .filter(|robot| clock(robot) == Some(RobotClock::Lockstep))
-        .collect();
-    match (lockstep.as_slice(), robots.len()) {
-        ([], _) => Ok(None),
-        ([robot], 1) => Ok(Some((*robot).clone())),
-        _ => {
-            let names = |set: Vec<&ParticipantId>| {
-                set.iter()
-                    .map(|r| r.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            Err(BindError::Options(format!(
-                "the controller binds robots {}, and {} runs in lockstep: a controller runs one \
-                 lockstep robot at a time, alone; bind it to that robot only",
-                names(robots.iter().copied().collect()),
-                names(lockstep),
-            )))
-        }
-    }
+    /// A part is not declared as [`ControllerConfig::fixed_parts`] has it any more.
+    #[error("{0}: it changed while this run was starting. Start it again")]
+    Changed(String),
 }
 
 impl Controller {
@@ -206,20 +131,11 @@ impl Controller {
                 .await
                 .map_err(|e| e.into_error(config.bind_timeout, &first))?;
         }
-        if let Some(lockstep) = robot
-            .as_ref()
-            .and_then(|robot| lone_lockstep_robot(&participant, Some(robot)))
-        {
-            return Err(ControllerError::Lockstep(lockstep));
-        }
         let binding = loop {
             match participant.bind(spec, options) {
                 Ok(binding) => break binding,
                 Err(err) => {
                     let Some(waiting) = err.waiting_for() else {
-                        if let Some(lockstep) = lone_lockstep_robot(&participant, None) {
-                            return Err(ControllerError::Lockstep(lockstep));
-                        }
                         return Err(err.into());
                     };
                     waits
@@ -229,15 +145,10 @@ impl Controller {
                 }
             }
         };
-        let robots: BTreeSet<&ParticipantId> = binding
-            .inputs
-            .iter()
-            .filter_map(|r| r.part.as_ref())
-            .chain(binding.actions.iter().filter_map(|r| r.part.as_ref()))
-            .map(|p| &p.owner)
-            .collect();
-        if let Some(lockstep) = lockstep_robot(&participant, &robots)? {
-            return Err(ControllerError::Lockstep(lockstep));
+        if let Some(parts) = &config.fixed_parts
+            && let Some(why) = differs(&binding, parts)
+        {
+            return Err(ControllerError::Changed(why));
         }
         participant.declare_bound(&binding).await?;
         let inputs = Inputs::open(&participant, &binding).await?;
@@ -245,6 +156,7 @@ impl Controller {
             spec: spec.clone(),
             options: options.clone(),
             retry_for: config.bind_timeout,
+            fixed_parts: config.fixed_parts,
             bound: Mutex::new(Arc::new(Bound {
                 binding: Arc::new(binding.clone()),
                 inputs,
@@ -299,9 +211,8 @@ impl Controller {
             schedule,
             events,
             runtime: tokio::runtime::Handle::current(),
-            wait_timeout: config.bind_timeout,
             stop: AtomicBool::new(false),
-            phase_offset_ns: AtomicI64::new(0),
+            waited: Mutex::default(),
             runs: AtomicU64::new(0),
             cancel,
             tasks,

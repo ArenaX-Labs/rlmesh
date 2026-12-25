@@ -1,18 +1,11 @@
 """Start a session host in another process and dial it.
 
-A process that serves an env or a model (``python -m rlmesh.serve`` in a
-container) hosts its session beyond loopback only under keys its launcher
-passed it: the launcher makes a host identity, passes it to the process in
-``RLMESH_HOST_IDENTITY``, and dials the keyed address the identity's key
-forms::
+A process that serves in a container is reachable from outside only under keys its launcher
+gave it: make an identity, pass it in ``RLMESH_HOST_IDENTITY``, and dial the address its key
+forms. ``rlmesh host-identity`` does the same from a shell.
 
-    import os, subprocess
-    from rlmesh import launch
-
-The identity is a secret: pass it through the environment, never argv, and
-keep it out of logs. The keyed address is a credential too: its holder joins
-the session, from this machine or any other that reaches the host's ports.
-``rlmesh host-identity`` does the same from a shell.
+The identity is a secret: pass it through the environment, never argv, and keep it out of logs.
+The keyed address is a credential too: whoever holds it can join the session.
 """
 
 from __future__ import annotations
@@ -23,26 +16,16 @@ from ._rlmesh import launched_address as _launched_address
 
 __all__ = ["HOST_IDENTITY_VAR", "identity_key", "launch_identity", "launched_address"]
 
-#: The variable a launched process reads its host identity from.
 HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 
 
 def launch_identity() -> tuple[str, str]:
-    """Fresh host keys: ``(identity, key)``.
-
-    ``identity`` is the ``RLMESH_HOST_IDENTITY`` value to start the host with
-    (a secret); ``key`` is the address key its participants join by.
-    """
+    """Fresh host keys: ``(identity, key)``, the secret for the host and the key of its address."""
     return _launch_identity()
 
 
 def identity_key(identity: str) -> str:
-    """The address key of the host identity ``identity``.
-
-    The key :func:`launch_identity` returned with it, for a launcher that keeps
-    only the identity. Raises ``ValueError`` on text that is not an identity,
-    without repeating it.
-    """
+    """The address key of ``identity``. Text that is none raises ``ValueError``, which does not repeat it."""
     return _identity_key(identity)
 
 
@@ -51,8 +34,7 @@ def launched_address(
 ) -> str:
     """The keyed address of a session on a host run under ``identity``.
 
-    ``session`` is where participants reach the host, ``host:port`` (its base
-    port, the default session) or ``host:port/session``; with ``participant``,
-    that participant's address in it, as ``RemoteEnv`` / ``Model`` take it.
+    ``session`` is ``host:port`` or ``host:port/session``; ``participant`` adds an env's or a
+    model's name to it.
     """
     return _launched_address(identity, session, participant)

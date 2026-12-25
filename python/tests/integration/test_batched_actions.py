@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 from collections.abc import Callable
 from typing import Any
@@ -144,47 +145,214 @@ def test_a_number_for_each_lane(answer: Any) -> None:
     assert got == [[1], [2]]
 
 
-PAIR = spaces.Tuple((spaces.Box(-1e3, 1e3, (2,), np.float32), spaces.Discrete(9)))
+NUMBER = spaces.Discrete(999)
+PAIR = spaces.Tuple((spaces.Box(-1e3, 1e3, (2,), np.float32), NUMBER))
+TUPLES = {
+    "pair": PAIR,
+    "in a dict": spaces.Dict({"both": PAIR, "grip": NUMBER}),
+    "in a tuple": spaces.Tuple((spaces.Tuple((NUMBER,) * 3), PAIR)),
+}
 
 
-def parts(lanes: int) -> list[tuple[Any, int]]:
-    return [(np.float32([lane * 10, lane * 10 + 1]), lane) for lane in range(lanes)]
+def rows_for(space: spaces.Space[Any], count: int) -> list[Any]:
+    def value(of: Any, row: int, start: int) -> Any:
+        if isinstance(of, spaces.Dict):
+            return {
+                key: value(part, row, start + n)
+                for n, (key, part) in enumerate(of.items())
+            }
+        if isinstance(of, spaces.Tuple):
+            return tuple(
+                value(part, row, start * 5 + n) for n, part in enumerate(of.spaces)
+            )
+        number = row * 100 + start
+        return np.float32([number, number + 0.5]) if of.shape else number
+
+    return [value(space, row, 1) for row in range(1, count + 1)]
 
 
-@pytest.mark.parametrize("lanes", [1, 2, 3])
-def test_a_tuple_for_a_tuple_space_holds_its_batched_parts(lanes: int) -> None:
-    left, right = zip(*parts(lanes), strict=True)
-    wanted = [[plain(action)] for action in parts(lanes)]
-    for answer in (
-        (np.stack(left), np.array(right)),
-        (list(left), list(right)),
-        [np.stack(left), np.array(right)],
-    ):
-        assert taken("numpy", "predict_batch", answer, lanes, PAIR) == wanted
+def by_parts(rows: Any, space: Any) -> Any:
+    if isinstance(space, spaces.Dict):
+        return {
+            key: by_parts([row[key] for row in rows], of) for key, of in space.items()
+        }
+    if isinstance(space, spaces.Tuple):
+        return tuple(map(by_parts, zip(*rows, strict=True), space.spaces))
+    return np.stack(rows)
 
 
-@pytest.mark.parametrize("lanes", [1, 3])
-def test_a_list_of_tuples_for_a_tuple_space_is_the_lanes(lanes: int) -> None:
-    wanted = [[plain(action)] for action in parts(lanes)]
-    assert taken("numpy", "predict_batch", parts(lanes), lanes, PAIR) == wanted
+def played(answer: Any, space: Any, steps: int, replan_every: int) -> list[Any]:
+    env = Takes(space, steps)
+    policy = type(
+        "Policy", (rlmesh.numpy.Model,), {"predict_chunk": lambda self, _: answer}
+    )()
+    try:
+        policy.run(env, clock=rlmesh.Clock.stepped(replan_every=replan_every))
+    finally:
+        policy.close()
+    return env.taken
 
 
-def test_a_list_that_may_be_the_lanes_or_the_parts_is_refused() -> None:
-    with pytest.raises(Exception, match="can mean the lanes or the parts"):
-        taken("numpy", "predict_batch", parts(2), 2, PAIR)
-
-
-@pytest.mark.parametrize("lanes", [1, 2, 3])
-def test_a_dict_space_takes_a_list_for_each_key_or_a_dict_for_each_lane(
-    lanes: int,
+@pytest.mark.parametrize("space", TUPLES.values(), ids=TUPLES)
+@pytest.mark.parametrize("lanes", [2, 3, 4])
+@pytest.mark.parametrize("corner", ["predict", "predict_batch"])
+def test_a_tuple_is_the_parts_and_a_list_has_a_tuple_for_each_lane(
+    corner: str, lanes: int, space: Any
 ) -> None:
-    space = spaces.Dict({"arm": PAIR[0], "both": PAIR})
-    rows = [{"arm": arm, "both": (arm, grip)} for arm, grip in parts(lanes)]
-    arms, grips = zip(*parts(lanes), strict=True)
-    wanted = [[plain(row)] for row in rows]
-    columns = {"arm": list(arms), "both": (np.stack(arms), np.array(grips))}
+    rows = rows_for(space, lanes)
+    for answer in (by_parts(rows, space), rows):
+        got = taken("numpy", corner, answer, lanes, space)
+        assert got == [[plain(row)] for row in rows]
+
+
+@pytest.mark.parametrize("space", TUPLES.values(), ids=TUPLES)
+@pytest.mark.parametrize("length", [1, 2, 3])
+def test_a_tuple_is_the_parts_and_a_list_has_a_tuple_for_each_step(
+    length: int, space: Any
+) -> None:
+    rows = rows_for(space, length)
+    for answer in (by_parts(rows, space), rows):
+        for replan_every in {1, length}:
+            wanted = [plain(rows[tick % replan_every]) for tick in range(length)]
+            assert played(answer, space, length, replan_every) == wanted
+
+
+@pytest.mark.parametrize("space", TUPLES.values(), ids=TUPLES)
+@pytest.mark.parametrize("replan_every", [1, 2])
+@pytest.mark.parametrize("lanes", [1, 2, 3])
+def test_a_chunk_for_each_lane(lanes: int, replan_every: int, space: Any) -> None:
+    rows = rows_for(space, 2 * lanes)
+    chunks = [rows[2 * lane : 2 * lane + 2] for lane in range(lanes)]
+    wanted = [
+        [plain(chunk[tick % replan_every]) for tick in range(2)] for chunk in chunks
+    ]
+    for answer in ([by_parts(chunk, space) for chunk in chunks], chunks):
+        got = taken(
+            "numpy",
+            "predict_chunk_batch",
+            answer,
+            lanes,
+            space,
+            replan_every=replan_every,
+            steps=2,
+        )
+        assert got == wanted
+
+
+@pytest.mark.parametrize("lanes", [2, 3])
+@pytest.mark.parametrize("corner", ["predict", "predict_batch", "predict_chunk"])
+def test_anything_else_for_a_tuple_space_is_refused(corner: str, lanes: int) -> None:
+    rows = rows_for(PAIR, lanes)
+    refused: list[Any] = [
+        [list(row) for row in rows],
+        list(by_parts(rows, PAIR)),
+        [list(part) for part in zip(*rows, strict=True)],
+    ]
+    if lanes != len(PAIR.spaces):
+        refused.append(tuple(rows))
+    for answer in refused:
+        for space, given in (
+            (PAIR, answer),
+            (TUPLES["in a dict"], {"both": answer, "grip": rows[0][1:] * lanes}),
+        ):
+            with pytest.raises(
+                Exception, match="for a Tuple space of 2 parts return a tuple"
+            ):
+                if corner == "predict_chunk":
+                    played(given, space, lanes, 1)
+                else:
+                    taken("numpy", corner, given, lanes, space)
+
+
+@pytest.mark.parametrize(
+    ("pair", "given"),
+    [
+        ((1, 2, 99), "2 items, got 3"),
+        ((1,), "2 items, got 1"),
+        (1, "must be a tuple or list"),
+    ],
+    ids=["more", "fewer", "none"],
+)
+@pytest.mark.parametrize("corner", ["predict", "predict_batch", "predict_chunk"])
+def test_an_action_with_another_number_of_parts_is_refused(
+    corner: str, pair: Any, given: str
+) -> None:
+    both = spaces.Dict({"both": spaces.Tuple((NUMBER, NUMBER))})
+    for space, right, wrong in (
+        (both, {"both": (1, 2)}, {"both": pair}),
+        (spaces.Tuple((NUMBER, both)), (3, {"both": (1, 2)}), (3, {"both": pair})),
+    ):
+        with pytest.raises(Exception, match=given):
+            if corner == "predict_chunk":
+                played([right, wrong], space, 2, 2)
+            else:
+                taken("numpy", corner, [right, wrong], 2, space)
+
+
+@pytest.mark.parametrize("lanes", [1, 2, 3])
+def test_a_neutral_model_splits_the_parts_too(lanes: int) -> None:
+    rows = rows_for(PAIR, lanes)
+    arms, grips = zip(*rows, strict=True)
+    tensor = rlmesh.Tensor(np.stack(arms).tobytes(), [lanes, 2], "float32")
+    for answer in (rows, (arms, grips), (tensor, list(grips))):
+        got = taken("rlmesh", "predict_batch", answer, lanes, PAIR)
+        assert got == [[plain(row)] for row in rows]
+    with pytest.raises(Exception, match="for a Tuple space of 2 parts return a tuple"):
+        taken("rlmesh", "predict_batch", [tensor, list(grips)], lanes, PAIR)
+
+
+@pytest.mark.parametrize("corner", ["predict", "predict_batch"])
+def test_a_dict_space_takes_a_list_for_each_key_or_a_dict_for_each_lane(
+    corner: str,
+) -> None:
+    space = spaces.Dict({"arm": PAIR[0], "grip": NUMBER})
+    rows = rows_for(space, 2)
+    columns = {key: [row[key] for row in rows] for key in space}
     for answer in (rows, columns):
-        assert taken("numpy", "predict_batch", answer, lanes, space) == wanted
+        assert taken("numpy", corner, answer, 2, space) == [
+            [plain(row)] for row in rows
+        ]
+    with pytest.raises(Exception, match="grip"):
+        taken("numpy", corner, [rows[0], {"arm": rows[1]["arm"]}], 2, space)
+
+
+@pytest.mark.parametrize("vectorized", [False, True])
+@pytest.mark.parametrize(
+    "actions",
+    [
+        (np.array([10, 20]), np.array([11, 21])),
+        [(10, 11), (20, 21)],
+        ((10, 11), (20, 21)),
+    ],
+    ids=["parts", "list", "tuple"],
+)
+def test_a_remote_vector_env_reads_a_tuple_action_as_gymnasium_does(
+    actions: Any, vectorized: bool
+) -> None:
+    space = spaces.Tuple((spaces.Discrete(99), spaces.Discrete(99)))
+
+    def lanes() -> list[Takes]:
+        return [Takes(space, 9), Takes(space, 9)]
+
+    def vector(envs: list[Takes]) -> Any:
+        return SyncVectorEnv(
+            [lambda env=env: env for env in envs],
+            autoreset_mode=AutoresetMode.NEXT_STEP,
+        )
+
+    local, served = lanes(), lanes()
+    with contextlib.closing(vector(local)) as env:
+        env.reset()
+        env.step(actions)
+    server = rlmesh.EnvServer(vector(served) if vectorized else served, "127.0.0.1:0")
+    server.start()
+    try:
+        with contextlib.closing(rlmesh.numpy.RemoteVectorEnv(server.address)) as env:
+            env.reset()
+            env.step(actions)
+    finally:
+        server.shutdown()
+    assert [env.taken for env in served] == [env.taken for env in local]
 
 
 @pytest.mark.parametrize("framework", ["numpy", "torch", "jax"])

@@ -1,5 +1,3 @@
-//! Environment factories with type-level declarations, and catalog variants.
-
 use std::fmt;
 use std::time::Instant;
 
@@ -59,11 +57,9 @@ impl fmt::Debug for MadeEnv {
     }
 }
 
-/// Builds environments.
-///
-/// Implement [`make`](Self::make) and override the associated functions to declare the factory's
-/// contract. The provided [`EnvFactoryExt::make_env`] stamps what `make` returns (tags, branch,
-/// reset options), and every library path uses it.
+/// Builds environments: implement [`make`](Self::make), and override the associated functions to
+/// declare the contract. [`EnvFactoryExt::make_env`] stamps what `make` returns with its tags,
+/// branch and reset options.
 pub trait EnvFactory: Sized {
     /// The contract's tags (default `None`).
     fn tags() -> Option<EnvTags> {
@@ -84,12 +80,6 @@ pub trait EnvFactory: Sized {
     /// The workflow edition this env was authored against (default `None`: the
     /// oldest edition this build knows).
     fn edition() -> Option<String> {
-        None
-    }
-
-    /// Another name for [`edition`](Self::edition). Declaring both with different
-    /// editions is an error naming both.
-    fn workflow_edition() -> Option<String> {
         None
     }
 
@@ -194,10 +184,8 @@ pub trait EnvFactoryExt: EnvFactory + sealed::Sealed {
         )
     }
 
-    /// Host this factory's env on `address`, blocking. Runs the branch check
-    /// and `prepare()`, makes one env (or `num_envs` lanes), resolves the
-    /// edition, publishes the describe envelope on the handshake, and serves
-    /// in the foreground. The factory is not closed.
+    /// Host this factory's env on `address`, blocking: the branch check, `prepare()`, one env (or
+    /// `num_envs` lanes), then the serve in the foreground. The factory is not closed.
     fn serve(&mut self, address: &str, options: EnvFactoryServeOptions) -> Result<()> {
         serve_host(self, address, options, &crate::describe::Host::rust())
     }
@@ -261,8 +249,7 @@ pub(crate) fn prepare_serve<F: EnvFactory>(
     check_branch_table::<F>()?;
     factory.prepare()?;
     let num_envs = options.num_envs.max(1);
-    let declared = crate::editions::declared_edition(F::edition(), F::workflow_edition())?;
-    let edition = crate::editions::resolve_workflow_edition(declared.as_deref())?;
+    let edition = crate::editions::resolve_workflow_edition(F::edition().as_deref())?;
     let server_options = EnvServerOptions {
         address: Some(address.to_string()),
         options: Some(ServeOptions::default()),
@@ -410,7 +397,8 @@ pub(crate) fn branches<F: EnvFactory>() -> Vec<Kwargs> {
     branches
 }
 
-pub(crate) fn check_branch_table<F: EnvFactory>() -> Result<()> {
+#[doc(hidden)]
+pub fn check_branch_table<F: EnvFactory>() -> Result<()> {
     let params = F::tag_params();
     if params.is_empty() {
         return Ok(());

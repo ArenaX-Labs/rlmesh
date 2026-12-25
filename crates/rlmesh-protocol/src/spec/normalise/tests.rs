@@ -613,7 +613,14 @@ fn declarations_at_their_limits_bind_and_past_them_are_refused() {
                 "safe": "stop", "limits": {{"pos": {{"max_norm": {max_norm}}}}}}}}}"#
         )
     };
+    let turned = |command: &str, rotation: &str, limit: &str| {
+        format!(
+            r#"{{"tcp": {{"kind": "pose", "frame": "b", "child": "t", "hz": 1, "safe": "stop",
+                "command": "{command}", "rotation": "{rotation}", "limits": {{"rot": {limit}}}}}}}"#
+        )
+    };
     for ok in [
+        turned("delta", "axis_angle", r#"{"max_norm": 0.5}"#),
         format!(
             r#"{{"arm": {{"kind": "joints", "names": ["{}"], "hz": 1}}}}"#,
             long(128)
@@ -650,6 +657,26 @@ fn declarations_at_their_limits_bind_and_past_them_are_refused() {
         (camera(r#", "fov_deg": 0"#), "fov_deg 0"),
         (camera(r#", "fov_deg": 360"#), "fov_deg 360"),
         (tcp("0"), "max_norm 0"),
+        (
+            turned("delta", "axis_angle", "[-0.5, 0.5]"),
+            "keeps its axis",
+        ),
+        (
+            turned("delta", "axis_angle", "[[-1, 1], [-1, 1], [-1, 1]]"),
+            "keeps its axis",
+        ),
+        (
+            turned("delta", "quat_xyzw", "[-0.5, 0.5]"),
+            "keeps its axis",
+        ),
+        (
+            turned("absolute", "quat_xyzw", "[-0.5, 0.5]"),
+            "robot's driver",
+        ),
+        (
+            turned("absolute", "euler_xyz", "[-3, 3]"),
+            "makes another rotation",
+        ),
         (
             r#"{"arm": {"kind": "joints", "count": 1, "hz": 0}}"#.to_string(),
             "hz",

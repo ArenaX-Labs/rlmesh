@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .._rlmesh import (
-    sandbox_host_identity,
+    launch_identity,
     sandbox_reap_orphans,
     sandbox_session_port,
     sandbox_start_env,
@@ -34,7 +34,7 @@ _OUT_OF_REACH: dict[str, Any] = {
 #: How long a program that ends without a shell waits for Docker, to remove a container it gave up.
 _LAST_WAIT_SECONDS = 10.0
 
-#: Whether there is a shell to guard a start; Windows has none.
+#: Windows has none.
 _HAS_SHELL = os.name == "posix" and shutil.which("sh") is not None
 
 #: Runs its arguments, then leaves a shell that removes the container named by ``$0`` unless it reads
@@ -49,29 +49,24 @@ exit $status
 
 
 class Docker:
-    """The Docker CLI, the native sandbox calls and the container port probes."""
-
     start_build = staticmethod(sandbox_start_env)
     stop = staticmethod(sandbox_stop_env)
     reap_orphans = staticmethod(sandbox_reap_orphans)
     session_port = staticmethod(sandbox_session_port)
-    host_identity = staticmethod(sandbox_host_identity)
+    host_identity = staticmethod(launch_identity)
 
     def available(self) -> bool:
-        """Whether the Docker CLI is on ``PATH``."""
         return shutil.which("docker") is not None
 
     def run(
-        self, cmd: list[str], *, timeout: float, env: Mapping[str, str] | None
+        self, cmd: list[str], *, timeout: float
     ) -> subprocess.CompletedProcess[str]:
-        """Run a Docker CLI command, its environment extended by ``env``."""
         return subprocess.run(
             cmd,
             capture_output=True,
             text=True,
             check=False,
             timeout=timeout,
-            env=None if env is None else {**os.environ, **env},
         )
 
     def start(
@@ -79,13 +74,10 @@ class Docker:
     ) -> subprocess.CompletedProcess[str]:
         """Run ``cmd``, a ``docker run -d`` that names its container ``name``.
 
-        The container stays only if this returns with exit status 0. When it
-        fails, or a timeout, a Ctrl-C or the end of this process cuts it short,
-        the container is removed as soon as ``docker run`` has ended. That runs
-        in a session of its own, so the terminal's Ctrl-C does not reach it.
-
-        Without a shell, a thread of this process removes the container, and
-        the process waits up to 10 seconds for it at its end.
+        The container stays only if this returns with exit status 0. When it fails, or a timeout, a Ctrl-C
+        or the end of this process cuts it short, the container is removed once ``docker run`` has ended;
+        that runs in a session of its own, out of reach of the terminal's Ctrl-C. Without a shell a
+        thread of this process removes it.
         """
         if not _HAS_SHELL:
             return self._start_unguarded(cmd, name=name, timeout=timeout, env=env)
@@ -181,8 +173,7 @@ class Docker:
             **_OUT_OF_REACH,
         )
 
-    def accepts(self, base: tuple[str, int]) -> bool:
-        """Whether something listens at ``base``."""
+    def is_listening(self, base: tuple[str, int]) -> bool:
         try:
             with socket.create_connection(base, timeout=0.5):
                 return True

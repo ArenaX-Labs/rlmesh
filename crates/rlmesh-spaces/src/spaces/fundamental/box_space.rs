@@ -1,8 +1,8 @@
 mod space;
 mod value;
 
-pub use space::BoxSpaceBuilder;
 pub(crate) use space::validate_box_at;
+pub use space::{BoundSide, BoxSpaceBuilder, bound_scalar};
 pub(crate) use value::conform_box;
 
 #[cfg(test)]

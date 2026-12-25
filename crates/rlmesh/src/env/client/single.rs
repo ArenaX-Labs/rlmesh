@@ -1,7 +1,5 @@
-//! [`RemoteEnv`]: the client for one remote env.
-
 use super::client_core::{EnvClientCore, cancellable, connect_core, teardown};
-use super::{Lendable, RemoteEnvOptions, Shared};
+use super::{RemoteEnvOptions, Shared};
 use crate::drive::{block_on_library, in_library, refuse_in_async_context};
 use crate::spaces::{Space, SpaceSpec};
 use crate::{EnvContract, Error, InfoDict, Metadata, Result, Value};
@@ -28,7 +26,7 @@ impl RemoteEnv {
     ) -> Result<(Value, InfoDict)> {
         refuse_in_async_context("RemoteEnv::reset")?;
         let subscriptions = self.admit(cancel.as_ref())?;
-        block_on_library(self.reset_in(seed, options, Some(subscriptions)))
+        block_on_library(self.reset_in(seed, options, subscriptions))
     }
 
     #[allow(clippy::type_complexity)]
@@ -39,7 +37,7 @@ impl RemoteEnv {
     ) -> Result<(Value, f64, bool, bool, InfoDict)> {
         refuse_in_async_context("RemoteEnv::step")?;
         let subscriptions = self.admit(cancel.as_ref())?;
-        block_on_library(self.step_in(action, Some(subscriptions)))
+        block_on_library(self.step_in(action, subscriptions))
     }
 
     /// Dial and handshake. Invalid options are the ValueError class, a dial
@@ -84,8 +82,7 @@ impl RemoteEnv {
         seed: Option<i64>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
-        refuse_in_async_context("RemoteEnv::reset")?;
-        block_on_library(self.reset_in(seed, options, None))
+        self.reset_cancel(seed, options, None)
     }
 
     /// The async twin of [`reset`](Self::reset).
@@ -94,19 +91,16 @@ impl RemoteEnv {
         seed: Option<i64>,
         options: Option<&InfoDict>,
     ) -> Result<(Value, InfoDict)> {
-        in_library(self.reset_in(seed, options, None)).await
+        let subscriptions = self.admit(None)?;
+        in_library(self.reset_in(seed, options, subscriptions)).await
     }
 
     async fn reset_in(
         &mut self,
         seed: Option<i64>,
         options: Option<&InfoDict>,
-        subscriptions: Option<Vec<crate::ext::CancelSubscription>>,
+        subscriptions: Vec<crate::ext::CancelSubscription>,
     ) -> Result<(Value, InfoDict)> {
-        let subscriptions = match subscriptions {
-            Some(s) => s,
-            None => self.admit(None)?,
-        };
         let options = options.cloned();
         self.io_subscribed(subscriptions, move |core| {
             Box::pin(async move {
@@ -122,18 +116,14 @@ impl RemoteEnv {
     /// Apply one action: `(observation, reward, terminated, truncated,
     /// info)`; `info` carries `episode_ids` and `completed_episodes` (`1` on
     /// the step that ends an episode, else `0`, including a step after the
-    /// end; through a robot's Gym view, `1` on every step the robot reports
-    /// terminated or truncated).
+    /// end).
     ///
-    /// It fails (the RuntimeError class) before this client's first `reset`, unless it drives a
-    /// robot, after a `reset` that failed, and after a step that may have run unseen (it timed
-    /// out, was cancelled, or its connection was lost), until the next `reset` that succeeds. A
-    /// robot needs no first `reset`, which may move it: after a connection lost in a step, a new
-    /// client's first step may repeat that step on the robot.
+    /// It fails (the RuntimeError class) before this client's first `reset`, after a `reset` that
+    /// failed, and after a step that may have run unseen (it timed out, was cancelled, or its
+    /// connection was lost), until the next `reset` that succeeds.
     #[allow(clippy::type_complexity)]
     pub fn step(&mut self, action: Value) -> Result<(Value, f64, bool, bool, InfoDict)> {
-        refuse_in_async_context("RemoteEnv::step")?;
-        block_on_library(self.step_in(action, None))
+        self.step_cancel(action, None)
     }
 
     /// The async twin of [`step`](Self::step).
@@ -142,19 +132,16 @@ impl RemoteEnv {
         &mut self,
         action: Value,
     ) -> Result<(Value, f64, bool, bool, InfoDict)> {
-        in_library(self.step_in(action, None)).await
+        let subscriptions = self.admit(None)?;
+        in_library(self.step_in(action, subscriptions)).await
     }
 
     #[allow(clippy::type_complexity)]
     async fn step_in(
         &mut self,
         action: Value,
-        subscriptions: Option<Vec<crate::ext::CancelSubscription>>,
+        subscriptions: Vec<crate::ext::CancelSubscription>,
     ) -> Result<(Value, f64, bool, bool, InfoDict)> {
-        let subscriptions = match subscriptions {
-            Some(s) => s,
-            None => self.admit(None)?,
-        };
         let stepped = self
             .io_subscribed(subscriptions, move |core| {
                 Box::pin(async move {

@@ -9,30 +9,18 @@ use crate::timing::{self, TimingError};
 mod robot;
 pub use robot::*;
 
-/// Success.
 pub const RLMESH_DEVICE_OK: c_int = 0;
-/// A null argument.
 pub const RLMESH_DEVICE_ERR_ARG: c_int = -1;
-/// The platform's randomness failed.
 pub const RLMESH_DEVICE_ERR_RNG: c_int = -2;
-/// The crypto failed where it can't (a bug, or memory corrupted).
 pub const RLMESH_DEVICE_ERR_CRYPTO: c_int = -3;
-/// A config field is invalid: an address without its key, a name that isn't one, a map the
-/// host would refuse, a zero heartbeat period.
 pub const RLMESH_DEVICE_ERR_CONFIG: c_int = -4;
-/// Not running yet, or the stream's key hasn't arrived: nothing was sent.
 pub const RLMESH_DEVICE_ERR_NOT_READY: c_int = -5;
-/// A value not in its part's packed layout.
 pub const RLMESH_DEVICE_ERR_INVALID: c_int = -6;
-/// `RLMESH_DEVICE_ERR_NO_MEMORY`.
 pub const RLMESH_DEVICE_ERR_NO_MEMORY: c_int = -7;
 
-/// The platform's microsecond clock.
 pub type NowUs = unsafe extern "C" fn() -> u64;
-/// The platform's cryptographic randomness: fills `len` bytes, 0 on success.
 pub type Random = unsafe extern "C" fn(buf: *mut u8, len: usize) -> c_int;
 
-/// The crate's version: major, minor and patch, a byte each.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_device_version() -> u32 {
     let n = |s: &str| s.parse::<u32>().unwrap_or(0);
@@ -41,7 +29,6 @@ pub extern "C" fn rlmesh_device_version() -> u32 {
         | n(env!("CARGO_PKG_VERSION_PATCH"))
 }
 
-/// `rlmesh_device_timing_t`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RlmeshDeviceTiming {
@@ -64,8 +51,6 @@ impl Rng for CRng {
     }
 }
 
-/// Runs [`timing::run`] on the platform's clock and randomness.
-///
 /// # Safety
 /// `out` is null or valid for a write; the callbacks are sound to call.
 #[unsafe(no_mangle)]

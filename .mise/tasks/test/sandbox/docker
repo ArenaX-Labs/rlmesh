@@ -28,14 +28,16 @@ tree=$({
   git ls-files --others --exclude-standard -z | xargs -0 -r sha256sum
 } | sha256sum | cut -d' ' -f1)
 stamp=target/sandbox-docker-gate/wheel-tree
-wheels() { compgen -G "python/dist/rlmesh-${version}-cp311-abi3-manylinux*.whl" | xargs -r stat -c '%n %Y'; }
+arch=$(uname -m | sed 's/^arm64$/aarch64/;s/^amd64$/x86_64/')
+wheel="$PWD/python/dist/rlmesh-${version}-cp311-abi3-manylinux_2_17_${arch}.manylinux2014_${arch}.whl"
+built() { cksum "$wheel" 2>/dev/null || true; }
 rebuild=()
-if [ "${usage_rebuild:-false}" = true ] || [ "$(cat "$stamp" 2>/dev/null)" != "$tree $(wheels)" ]; then
+if [ "${usage_rebuild:-false}" = true ] || [ "$(cat "$stamp" 2>/dev/null)" != "$tree $(built)" ]; then
   rebuild=(--force)
 fi
 mise run build:python:docker "${rebuild[@]}"
 mkdir -p "$(dirname "$stamp")"
-echo "$tree $(wheels)" >"$stamp"
+echo "$tree $(built)" >"$stamp"
 
 run="rlmesh-gate-$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.\n-' '-')-$$"
 state="$(mktemp -d "${TMPDIR:-/tmp}/rlmesh-docker-gate.XXXXXX")"
@@ -48,6 +50,7 @@ cleanup() {
 trap cleanup EXIT
 
 export RLMESH_DOCKER_GATE_RUN="$run"
+export RLMESH_DOCKER_GATE_WHEEL="${RLMESH_DOCKER_GATE_WHEEL:-$wheel}"
 export RLMESH_STATE_DIR="$state"
 export RLMESH_DOCKER_GATE_STARTS="${usage_starts:-10}"
 export RLMESH_DOCKER_GATE_RUNS="${usage_runs:-3}"

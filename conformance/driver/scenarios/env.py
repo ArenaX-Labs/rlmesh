@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import signal
 from typing import Any
 
@@ -194,6 +195,10 @@ def attributes_arrive(t: Trial) -> None:
     t.check("default id", got_id, UNKNOWN_ID)
 
 
+def _without_place(text: str) -> str:
+    return re.sub(r" \([^()/\\]+:\d+ in \S+\)$", "", text)
+
+
 def _failure(t: Trial, phase: str, recoverable: bool) -> None:
     text = f"scripted {phase} failure {t.number() % 1000}"
     env_script = script(
@@ -218,9 +223,10 @@ def _failure(t: Trial, phase: str, recoverable: bool) -> None:
 
         error = t.raises(act)
         t.record("class", type(error).__name__)
-        t.record("text", str(error))
+        got = _without_place(str(error))
+        t.record("text", got)
         t.check("class", type(error).__name__, want.__name__)
-        t.check("text", str(error), f"[INTERNAL] {phase} failed: {text}")
+        t.check("text", got, f"[INTERNAL] {phase} failed: {text}")
         owner = f"rlmesh.{type(error).__name__}"
         t.touched.update({f"{owner}.is_recoverable", f"{owner}.code"})
         t.check("recoverable", getattr(error, "is_recoverable", None), recoverable)
@@ -601,4 +607,6 @@ def declared_edition_is_checked(t: Trial) -> None:
         "factory.describe", factory=factory_script(t, edition="1999.01")
     )
     t.record("class", error.cls)
-    t.record("text", error.text)
+    start = error.text.find('workflow edition "1999.01"')
+    t.check("names the edition", start >= 0, True)
+    t.record("text", error.text[start:])

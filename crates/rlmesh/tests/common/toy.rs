@@ -1,10 +1,11 @@
-//! A deterministic toy env, a model for it, a hook that records every step, and counts of this
-//! process's sockets.
+//! The model acts on the observation alone, so a run is a function of its seeds.
+
+use std::sync::{Arc, Mutex};
 
 use rlmesh::spaces::{Discrete, DiscreteOptions, Space};
-use rlmesh::{Env, Flow, InfoDict, Model, ModelOptions, RunHooks, StepEvent, Value};
+use rlmesh::{Env, Flow, InfoDict, Metadata, Model, ModelOptions, RunHooks, StepEvent, Value};
 
-/// Observations walk from the seed; the reward depends on the observation and the action.
+#[derive(Default)]
 pub struct Toy {
     seed: i64,
     t: i64,
@@ -12,7 +13,7 @@ pub struct Toy {
 
 impl Toy {
     pub fn new() -> Self {
-        Self { seed: 0, t: 0 }
+        Self::default()
     }
 
     fn observation(&self) -> Value {
@@ -69,7 +70,60 @@ impl Env for Toy {
     }
 }
 
-/// Acts on the observation alone, so a run is a function of its seeds.
+/// Declares its chunk and tick rate, and notes the length of each plan it is handed.
+#[derive(Default)]
+pub struct Declaring {
+    pub toy: Toy,
+    pub chunk: Option<i64>,
+    pub tick_hz: Option<f64>,
+    pub plans: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Env for Declaring {
+    fn observation_space(&self) -> Space {
+        self.toy.observation_space()
+    }
+
+    fn action_space(&self) -> Space {
+        self.toy.action_space()
+    }
+
+    fn id(&self) -> Option<String> {
+        self.toy.id()
+    }
+
+    fn metadata(&self) -> Option<Metadata> {
+        let mut metadata = Metadata::new();
+        if let Some(chunk) = self.chunk {
+            metadata.insert(rlmesh::ENV_CHUNK_KEY, Value::Int(chunk));
+        }
+        if let Some(tick_hz) = self.tick_hz {
+            metadata.insert(rlmesh::ENV_TICK_HZ_KEY, Value::Float(tick_hz));
+        }
+        Some(metadata)
+    }
+
+    fn reset(
+        &mut self,
+        seed: Option<i64>,
+        options: Option<&InfoDict>,
+    ) -> rlmesh::Result<(Value, InfoDict)> {
+        self.toy.reset(seed, options)
+    }
+
+    fn step(
+        &mut self,
+        action: Option<Value>,
+    ) -> rlmesh::Result<(Value, f64, bool, bool, InfoDict)> {
+        self.toy.step(action)
+    }
+
+    fn plan(&mut self, actions: &[Value]) -> rlmesh::Result<()> {
+        self.plans.lock().unwrap().push(actions.len());
+        Ok(())
+    }
+}
+
 pub fn model() -> Model {
     Model::new(
         |observation: Value| match observation {
@@ -81,7 +135,6 @@ pub fn model() -> Model {
     .unwrap()
 }
 
-/// Every step of a run: episode, seed, step, observation, action, reward, terminated.
 #[derive(Default)]
 pub struct Steps {
     pub rows: Vec<String>,
@@ -105,8 +158,7 @@ impl RunHooks for Steps {
     }
 }
 
-/// The TCP and UDP sockets this process holds open (Linux), else 0. A Unix socket pair (the
-/// signal driver's) is not a link.
+/// A Unix socket pair (the signal driver's) is not a link. 0 on other systems than Linux.
 pub fn sockets() -> usize {
     let inet: std::collections::HashSet<String> = [
         "/proc/net/tcp",
@@ -139,13 +191,12 @@ pub fn sockets() -> usize {
         .unwrap_or(0)
 }
 
-/// Established TCP connections this process holds to `port` (Linux): the links a driver in this
-/// process has open to a server there. The server's accepted side is not counted: a client in
-/// another process still retrying a port the kernel has since handed to this server would count.
+/// The driver's side only: a client in another process still retrying a port the kernel has since
+/// handed to this server would count on the accepted side.
 ///
-/// The kernel writes `/proc/net/tcp` a chunk at a time, so a read while other sockets open or
-/// close can list a socket twice or miss it: sockets count once by inode, and a count stands
-/// once two reads in a row agree.
+/// The kernel writes `/proc/net/tcp` a chunk at a time, so a read while other sockets open or close
+/// can list a socket twice or miss it: sockets count once by inode, and a count stands once two
+/// reads in a row agree.
 pub fn links_to(port: u16) -> usize {
     let read = || -> std::collections::BTreeSet<String> {
         let held: std::collections::HashSet<String> = std::fs::read_dir("/proc/self/fd")

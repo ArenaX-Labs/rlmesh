@@ -1,14 +1,5 @@
-//! A `MetaMap` (Gym `info`, reset `options`, env metadata) to and from JSON,
-//! losslessly.
-//!
-//! Plain values map to plain JSON; what JSON cannot say is tagged:
-//!
-//! - an integer is a JSON integer and a float always has a fraction or exponent (`1.0`);
-//! - a non-finite float is `{"$f64": "nan" | "inf" | "-inf"}`;
-//! - bytes are `{"$bytes": "<base64>"}`;
-//! - a numeric or bool array is `{"$tensor": {"dtype", "shape", "data": "<base64 of its
-//!   little-endian bytes>"}}`, and an object array `{"$array": {"shape", "items"}}`;
-//! - a map key starting with `$` is written with one more `$`.
+//! A `MetaMap` as JSON, losslessly: what JSON cannot say is tagged (`$f64`, `$bytes`, `$tensor`,
+//! `$array`), and a map key starting with `$` is written with one more.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -20,18 +11,15 @@ const BYTES: &str = "$bytes";
 const TENSOR: &str = "$tensor";
 const ARRAY: &str = "$array";
 
-/// A map as JSON text.
 pub fn to_json(map: &MetaMap) -> String {
     map_value(map).to_string()
 }
 
-/// An optional map as JSON text: empty text is no map at all (an unset
-/// `info`), `{}` an empty one, so the two stay apart.
+/// Empty text is no map at all, `{}` an empty one.
 pub fn optional_to_json(map: Option<&MetaMap>) -> String {
     map.map(to_json).unwrap_or_default()
 }
 
-/// The inverse of [`optional_to_json`].
 pub fn optional_from_json(text: &str) -> Result<Option<MetaMap>, String> {
     if text.is_empty() {
         return Ok(None);
@@ -39,7 +27,7 @@ pub fn optional_from_json(text: &str) -> Result<Option<MetaMap>, String> {
     from_json(text).map(Some)
 }
 
-/// A map from JSON text (empty text is an empty map).
+/// Empty text is an empty map.
 pub fn from_json(text: &str) -> Result<MetaMap, String> {
     if text.is_empty() {
         return Ok(MetaMap::default());
@@ -48,7 +36,6 @@ pub fn from_json(text: &str) -> Result<MetaMap, String> {
     map_from_value(value)
 }
 
-/// A map as a JSON object.
 pub fn map_value(map: &MetaMap) -> Value {
     let mut object = Map::new();
     for (key, value) in map {
@@ -62,7 +49,6 @@ pub fn map_value(map: &MetaMap) -> Value {
     Value::Object(object)
 }
 
-/// The inverse of [`map_value`].
 pub fn map_from_value(value: Value) -> Result<MetaMap, String> {
     match value {
         Value::Object(object) => object_map(object),
@@ -70,7 +56,6 @@ pub fn map_from_value(value: Value) -> Result<MetaMap, String> {
     }
 }
 
-/// A `MetaValue` as JSON.
 pub fn value(value: &MetaValue) -> Value {
     match value {
         MetaValue::Null => Value::Null,
@@ -130,7 +115,6 @@ fn object_map(object: Map<String, Value>) -> Result<MetaMap, String> {
     Ok(map)
 }
 
-/// JSON as a `MetaValue`.
 pub fn meta(value: Value) -> Result<MetaValue, String> {
     Ok(match value {
         Value::Null => MetaValue::Null,

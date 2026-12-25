@@ -59,7 +59,7 @@ const PARTS = {
   task: { kind: "text" },
 };
 
-test("a Python controller drives a Node robot, which holds when it stops", async () => {
+test("a Python model drives a Node robot, which holds when it stops", async () => {
   const session = `127.0.0.1:${await freePort()}`;
   await using robot = await connectRobot(
     { name: "arm7", parts: { arm: ARM, gripper: PARTS.gripper } },
@@ -211,6 +211,21 @@ test("an e-stop latches at once, and a robot that stopped on its own waits for r
   await robot.rearm();
   await assert.rejects(robot.keep("a test"), { code: "FAILED", message: /records nothing/ });
   assert.equal(robot.mode, "armed");
+});
+
+test("the counts of a part say when its loop has applied an e-stop", async (t) => {
+  await using host = await hostSession();
+  const parts = { arm: ARM };
+  const robot = await connectRobot({ name: "arm7", parts }, { session: host });
+  t.after(() => robot.close().catch(() => {}));
+  await robot.arm();
+  robot.estop("button");
+  const seen = () => robot.edgeStats("arm").modes.estop;
+  assert.equal(seen(), 0);
+  const looped = robot.control({ arm: { command: () => {}, safe: () => {} } });
+  await until("the loop to come back", () => seen() > 1);
+  await robot.close();
+  await looped;
 });
 
 test("a clear answers for the host, and an e-stop after it stands", async (t) => {

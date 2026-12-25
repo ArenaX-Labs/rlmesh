@@ -3,6 +3,23 @@
 pub(crate) mod sizing;
 pub(crate) mod status;
 
+/// Exports the function that frees a handle, or does nothing for NULL.
+macro_rules! free {
+    ($(#[$doc:meta])* $name:ident, $ty:ty) => {
+        $(#[$doc])*
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(handle: *mut $ty) {
+            crate::abi::status::guard_value((), || {
+                if !handle.is_null() {
+                    // SAFETY: the header asks for a handle this library made and nobody has freed.
+                    drop(unsafe { Box::from_raw(handle) });
+                }
+            });
+        }
+    };
+}
+pub(crate) use free;
+
 pub(crate) fn ignore_sigpipe() {
     #[cfg(unix)]
     {
@@ -24,11 +41,8 @@ pub(crate) fn ignore_sigpipe() {
     }
 }
 
-/// Binary ABI generation, independent of the package semver.
 pub const RLMESH_ABI_VERSION: u32 = 7;
 
-/// The linked library's ABI generation (see [`RLMESH_ABI_VERSION`]). A consumer
-/// compares this against the `RLMESH_ABI_VERSION` macro it compiled against.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_abi_version() -> u32 {
     RLMESH_ABI_VERSION

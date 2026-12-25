@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 
 import gymnasium as gym
@@ -7,6 +8,10 @@ import numpy as np
 import pytest
 import rlmesh
 from live_support import wait_until
+
+CLOSE_FAILED = (
+    r"serve failed: close failed: boom \(test_env_server_parity\.py:\d+ in close\)"
+)
 
 
 class _Env:
@@ -35,7 +40,7 @@ def test_a_failed_close_is_an_rlmesh_exception_with_the_serve_prefix():
     server.start()
     with pytest.raises(rlmesh.RLMeshException) as raised:
         server.shutdown()
-    assert str(raised.value) == "serve failed: close failed: boom"
+    assert re.fullmatch(CLOSE_FAILED, str(raised.value))
 
 
 def test_a_foreground_serve_failure_has_the_serve_prefix(tmp_path, monkeypatch):
@@ -57,7 +62,7 @@ def test_a_foreground_serve_failure_has_the_serve_prefix(tmp_path, monkeypatch):
     worker.join(10)
     assert len(result) == 1
     assert isinstance(result[0], rlmesh.RLMeshException)
-    assert str(result[0]) == "serve failed: close failed: boom"
+    assert re.fullmatch(CLOSE_FAILED, str(result[0]))
 
 
 def test_shutdown_from_a_callback_under_start_only_triggers_the_drain():

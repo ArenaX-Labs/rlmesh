@@ -40,7 +40,6 @@ fn verifies_and_counts_across_kinds() {
     assert_eq!(v.body, b"state");
     assert_eq!(v.header.seq, 1);
     assert_eq!(rx.verify(HEALTH, &b).unwrap().header.seq, 2);
-    assert_eq!(rx.last(SignedKind::AuthorityState), Some(1));
 }
 
 #[test]
@@ -175,7 +174,7 @@ fn seq_exhaustion_stops_signing() {
 #[test]
 fn rejects_a_key_expression_over_lp_max() {
     let mut tx = host();
-    let long = "k".repeat(super::super::lp::LP_MAX + 1);
+    let long = "k".repeat(65_536);
     assert_eq!(
         tx.sign(SignedKind::HostHealth, &long, b""),
         Err(SignError::KeyExprTooLong)

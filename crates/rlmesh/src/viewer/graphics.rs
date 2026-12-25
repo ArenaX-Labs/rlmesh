@@ -1,10 +1,8 @@
-//! Image → terminal-bytes encoders: the native inline-image protocols — Kitty
-//! (Kitty, Ghostty) and iTerm2 (iTerm2, WezTerm) — with a truecolor ANSI
-//! half-block fallback, plus env-based protocol detection.
-
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use image::RgbImage;
 use image::imageops::FilterType;
 
@@ -18,11 +16,8 @@ const MAX_GRAPHICS_PX: u32 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Graphics {
-    /// No graphics protocol — render with half-blocks.
     None,
-    /// Kitty graphics protocol (Kitty, Ghostty).
     Kitty,
-    /// iTerm2 inline-images protocol (iTerm2, WezTerm).
     Iterm,
 }
 
@@ -80,7 +75,7 @@ pub(crate) fn render_image(
             let Some(png) = frame::encode(src, FrameFormat::Png) else {
                 return;
             };
-            let b64 = base64_encode(&png);
+            let b64 = STANDARD.encode(&png);
             if matches!(g, Graphics::Kitty) {
                 let (cw, ch2) = fit(
                     img.width(),
@@ -167,43 +162,9 @@ fn iterm_emit(b64: &str, cols: u16, rows: u16, out: &mut String) {
     );
 }
 
-fn base64_encode(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
-        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
-        let n = (u32::from(chunk[0]) << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[(n >> 18 & 63) as usize] as char);
-        out.push(ALPHABET[(n >> 12 & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(n >> 6 & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn base64_matches_rfc4648_vectors() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
-        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
-    }
 
     #[test]
     fn fit_preserves_aspect_within_bounds() {

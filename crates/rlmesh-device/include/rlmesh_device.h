@@ -54,7 +54,6 @@ int rlmesh_device_timing(rlmesh_device_now_us_fn now_us, rlmesh_device_random_fn
  * rlmesh_device_robot_unsent). */
 #define RLMESH_DEVICE_ERR_NO_MEMORY (-7)
 
-/* The board as a robot in a session. */
 typedef struct rlmesh_device_robot rlmesh_device_robot_t;
 
 typedef struct rlmesh_device_robot_config_t {
@@ -63,7 +62,6 @@ typedef struct rlmesh_device_robot_config_t {
   const char* address;
   /* This robot's name (NULL takes the address's). */
   const char* name;
-  /* The robot's map, as authored JSON. */
   const char* robot_json;
   /* The heartbeat period; 0 is refused. */
   uint32_t heartbeat_ms;
@@ -71,7 +69,6 @@ typedef struct rlmesh_device_robot_config_t {
   rlmesh_device_random_fn random;
 } rlmesh_device_robot_config_t;
 
-/* Action kinds. */
 #define RLMESH_DEVICE_SUBSCRIBE 1
 #define RLMESH_DEVICE_TOKEN 2
 #define RLMESH_DEVICE_QUERY 3
@@ -129,13 +126,10 @@ typedef struct rlmesh_device_robot_status_t {
   uint8_t refused_status;
   /* 0 none yet, 1 disarmed, 2 armed, 3 active, 4 safe, 5 e-stop. */
   uint8_t mode;
-  /* This attach's generation. */
   uint32_t generation;
-  /* The authority epoch. */
   uint64_t epoch;
-  /* Heartbeat echoes received. */
   uint64_t echoes;
-  /* Command chunks the edges accepted. */
+  /* Over every attach. */
   uint64_t chunks_accepted;
   /* The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal. */
   uint8_t estop;
@@ -149,7 +143,6 @@ typedef struct rlmesh_device_robot_status_t {
 /* No part, in a tick. */
 #define RLMESH_DEVICE_NO_PART 0xFF
 
-/* Edge modes. */
 #define RLMESH_DEVICE_IDLE 0
 #define RLMESH_DEVICE_DRIVING 1
 #define RLMESH_DEVICE_HOLD 2
@@ -193,7 +186,7 @@ void rlmesh_device_robot_fault(const rlmesh_device_robot_t* robot, char* out, si
 /* The host to connect to (owned by the robot), and in *port its port, which
  * every class dials. */
 const char* rlmesh_device_robot_host(const rlmesh_device_robot_t* robot, uint16_t* port);
-/* The index of the part at path in the robot's map, or -1. */
+/* Its index in the robot's map, or -1. */
 int rlmesh_device_robot_part(const rlmesh_device_robot_t* robot, const char* path);
 /* Runs the timers and hands out the next action: 1 with *out written, 0 when
  * there is none for now. */
@@ -213,7 +206,6 @@ int rlmesh_device_robot_sample(rlmesh_device_robot_t* robot, uint8_t sub, const 
  * input (a heartbeat, a retry, a query's deadline, a part's next control tick):
  * 0 when that is now, UINT64_MAX when nothing is scheduled. */
 uint64_t rlmesh_device_robot_next_due(const rlmesh_device_robot_t* robot, uint64_t now_us);
-/* This robot's view of the session is this subscription. */
 #define RLMESH_DEVICE_SUB_VIEW 0
 /* Part i's commands (action chunks) are subscription RLMESH_DEVICE_SUB_COMMANDS
  * + i. */
@@ -255,7 +247,7 @@ int rlmesh_device_robot_follow(rlmesh_device_robot_t* robot, const rlmesh_device
  * nothing has driven yet while the robot isn't running. */
 int rlmesh_device_robot_tick(rlmesh_device_robot_t* robot, uint8_t part, uint64_t now_us,
                              rlmesh_device_tick_t* out);
-/* The robot finished the handover of part's group: it may dispatch again. */
+/* The group may dispatch again. */
 int rlmesh_device_robot_handover_done(rlmesh_device_robot_t* robot, uint8_t part);
 /* Publishes a sample of part, captured at capture_us (this board's clock): value
  * is its fields one after another, each starting at a multiple of 8 bytes. The
@@ -272,8 +264,7 @@ const char* rlmesh_device_refusal_name(uint8_t code);
 /* Chunks refused for the refusal code over every attach, this one included;
  * code 0 counts every reason. */
 uint64_t rlmesh_device_robot_refusals_total(const rlmesh_device_robot_t* robot, uint8_t code);
-/* Attaches the host accepted, in any session: one more each time the robot
- * joined again. */
+/* One more each time the robot joined again, in any session. */
 uint32_t rlmesh_device_robot_attaches(const rlmesh_device_robot_t* robot);
 /* Heartbeats and samples the robot skipped sending because the heap had no room
  * for them, over every attach. */
@@ -297,14 +288,11 @@ typedef struct rlmesh_device_publishing_t {
 int rlmesh_device_robot_publishing(const rlmesh_device_robot_t* robot, uint8_t part,
                                    rlmesh_device_publishing_t* out);
 
-/* Lateness buckets of rlmesh_device_chunk_timing_t. */
 #define RLMESH_DEVICE_LATE_BUCKETS 8
 
-/* How one commanded part's chunks arrived this attach. */
 typedef struct rlmesh_device_chunk_timing_t {
   /* Chunks that reached its edge, whatever became of them. */
   uint64_t received;
-  /* Chunks it accepted. */
   uint64_t accepted;
   /* Gaps in the seqs of accepted chunks under one lease token. */
   uint32_t lost;
@@ -338,7 +326,6 @@ int rlmesh_device_robot_datagram_failed(rlmesh_device_robot_t* robot, uint64_t n
  * its next attach. */
 int rlmesh_device_robot_use_datagram(rlmesh_device_robot_t* robot, int on);
 
-/* The robot's end of the datagram path this attach. */
 typedef struct rlmesh_device_datagram_stats_t {
   /* The path carries its realtime parts now. */
   uint8_t active;

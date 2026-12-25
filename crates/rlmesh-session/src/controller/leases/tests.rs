@@ -60,6 +60,7 @@ fn snapshot(revision: u64, leases: Vec<Lease>, ended: Vec<LeaseEnd>) -> Authorit
         ended,
         last_stop: LastStop::default(),
         held: Vec::new(),
+        left: Vec::new(),
     }
 }
 
@@ -340,6 +341,11 @@ async fn a_lease_lost_while_a_rebind_installs_the_next_keeps_the_next_ones_sende
     let _ = group.request_some(&[PART], next.binding, None, 2 * MS);
     group.on_reply_some(&[PART], &reply(Ok(()), reissued), None, 2 * MS);
     *leases.group() = group;
+    let unopened = leases.sending(2 * MS);
+    assert!(
+        unopened.is_empty(),
+        "sent under an earlier lease: {unopened:?}"
+    );
     let sending = sender(&next).await;
     leases.publishers().insert(PART, sending);
     go.send(()).expect("go");
@@ -474,4 +480,187 @@ fn a_grant_that_ran_out_on_its_way_unparks_the_part_unless_it_was_taken_meanwhil
     leases.on_grant_reply(&model, &[PART], &late, None, 830 * MS);
     let held = leases.group().lease(PART, 830 * MS).is_some();
     assert_eq!((held, parked(&leases).len()), (false, 1));
+}
+
+#[derive(PartialEq)]
+pub(super) enum Point {
+    Lease,
+    Sender,
+}
+
+struct HeldBack {
+    point: Point,
+    controller: ParticipantId,
+    channel: ChannelId,
+    arrived: tokio::sync::oneshot::Sender<()>,
+    go: tokio::sync::oneshot::Receiver<()>,
+}
+
+static HELD_BACK: Mutex<Vec<HeldBack>> = Mutex::new(Vec::new());
+
+pub(super) async fn held_back(point: Point, me: &ParticipantId, channels: &[ChannelId]) {
+    let gate = {
+        let mut gates = HELD_BACK.lock().expect("gates");
+        let here = gates.iter().position(|gate| {
+            gate.point == point && &gate.controller == me && channels.contains(&gate.channel)
+        });
+        here.map(|i| gates.swap_remove(i))
+    };
+    if let Some(gate) = gate {
+        let _ = gate.arrived.send(());
+        let _ = gate.go.await;
+    }
+}
+
+const EYE: &str = r#"{
+    "eyes": {"kind": "joints", "names": ["pan", "tilt"], "fields": ["pos"], "hz": 100,
+             "command": "position", "safe": "hold", "hold_max_ms": 100}
+}"#;
+
+const EYES: &str = r#"{
+    "hz": 50,
+    "actions": {
+        "one": {"kind": "joints", "at": "eye-1:eyes", "command": "position", "hz": 100},
+        "two": {"kind": "joints", "at": "eye-2:eyes", "command": "position", "hz": 100}
+    }
+}"#;
+
+struct Eyes {
+    controller: Controller,
+    two: ChannelId,
+    arrived: tokio::sync::oneshot::Receiver<()>,
+    go: tokio::sync::oneshot::Sender<()>,
+    _robots: Vec<crate::edge::Robot>,
+    _host: crate::SessionHost,
+}
+
+async fn two_eyes_held_back_at(point: Point, name: &str) -> Eyes {
+    let ip = "127.0.0.1".parse().expect("ip");
+    let (transport, base) = crate::transport::open_local_listener(ip)
+        .await
+        .expect("transport");
+    let mut address = crate::address::SessionAddress::new(base, name).expect("address");
+    let mut config = crate::HostConfig::new(address.tenant.clone(), address.session);
+    config.health_log = None;
+    address.key = Some(crate::address::AddressKey::of(&config.identity));
+    let host = crate::SessionHost::start(transport, config)
+        .await
+        .expect("host");
+    let join = async |name: &str, role: Role, priority: PriorityClass| {
+        let wait = Duration::from_secs(20);
+        address
+            .join_with(name, vec![role], priority, wait, |_| {})
+            .await
+            .expect("joined")
+    };
+    let mut robots = Vec::new();
+    for name in ["eye-1", "eye-2"] {
+        let joined = join(name, Role::Embodiment, PriorityClass::Scripted).await;
+        let robot = crate::edge::Robot::declare(joined, EYE, crate::edge::EdgeConfig::default());
+        robots.push(robot.await.expect("declared"));
+    }
+    robots[0].participant().arm().await.expect("armed");
+    let joined = join(name, Role::Controller, PriorityClass::Model).await;
+    let controller = Controller::bind(
+        Arc::new(joined),
+        &crate::spec::ControllerSpec::parse(EYES).expect("spec"),
+        &crate::spec::RunOptions::named(name),
+        crate::ControllerConfig::default(),
+    )
+    .await
+    .expect("bound");
+    let binding = controller.binding();
+    let two = binding
+        .action("two")
+        .and_then(|action| action.part.as_ref());
+    let two = two.expect("the second eye").channel;
+    let ((arrive, arrived), (go, going)) = (
+        tokio::sync::oneshot::channel(),
+        tokio::sync::oneshot::channel(),
+    );
+    HELD_BACK.lock().expect("gates").push(HeldBack {
+        point,
+        controller: id(name),
+        channel: two,
+        arrived: arrive,
+        go: going,
+    });
+    controller.want_leases();
+    Eyes {
+        controller,
+        two,
+        arrived,
+        go,
+        _robots: robots,
+        _host: host,
+    }
+}
+
+async fn commands_both(controller: &Controller) {
+    let commanding = async {
+        while controller.under().is_none() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), commanding)
+        .await
+        .expect("every lease with its sender");
+    let gaze = || {
+        crate::spec::apply::Value::Tensor(crate::spec::apply::Tensor::from_f64(
+            crate::wire::DType::F32,
+            vec![1, 2],
+            &[0.25; 2],
+        ))
+    };
+    let values = [("one".into(), gaze()), ("two".into(), gaze())];
+    let sent = controller
+        .send(&values, &[], controller.participant().session_now_ns())
+        .expect("sent");
+    let numbered = |(_, sent): &(String, crate::Sent)| matches!(sent, crate::Sent::Seq(_));
+    assert!(sent.iter().all(numbered), "{sent:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_controller_whose_second_lease_is_late_commands_neither_robot_until_it_comes() {
+    let eyes = two_eyes_held_back_at(Point::Lease, "late-lease").await;
+    eyes.arrived.await.expect("the second request");
+    assert!(eyes.controller.holds_any() && !eyes.controller.holds());
+    assert!(eyes.controller.under().is_none());
+
+    eyes.go.send(()).expect("held back");
+    commands_both(&eyes.controller).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_controller_that_holds_every_lease_commands_nothing_until_every_sender_is_open() {
+    let eyes = two_eyes_held_back_at(Point::Sender, "late-sender").await;
+    eyes.arrived.await.expect("the second sender");
+    assert!(eyes.controller.holds());
+    assert!(eyes.controller.under().is_none());
+
+    eyes.go.send(()).expect("held back");
+    commands_both(&eyes.controller).await;
+
+    let leases = &eyes.controller.leases;
+    assert!(leases.publishers().remove(&eyes.two).is_some());
+    leases.wake.notify_one();
+    commands_both(&eyes.controller).await;
+}
+
+#[test]
+fn a_parked_part_says_when_its_taker_has_left() {
+    let part = crate::controller::Parked {
+        part: "arm:arm".into(),
+        by: id("operator"),
+        priority: PriorityClass::Operator,
+    };
+    let mut view = snapshot(1, Vec::new(), Vec::new());
+    let gone = part.waits(Some(&view));
+    assert!(
+        gone.ends_with("operator has left without that, so start this run again"),
+        "{gone}"
+    );
+    view.roster.push(info("operator", true));
+    assert_eq!(part.waits(Some(&view)), part.message());
+    assert_eq!(part.waits(None), part.message());
 }

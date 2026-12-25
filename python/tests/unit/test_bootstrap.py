@@ -206,8 +206,10 @@ def make_env(**kwargs):
     assert type(env).__name__ == "TinyEnv"
 
 
-def test_load_predict_resolves_nested_callable(monkeypatch: pytest.MonkeyPatch) -> None:
-    from rlmesh._bootstrap.loaders import load_predict
+def test_an_entrypoint_may_name_a_nested_callable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rlmesh._entrypoint import resolve_entrypoint
 
     module = ModuleType("fake_model_module")
     module.policy = SimpleNamespace(  # type: ignore[attr-defined]
@@ -215,7 +217,7 @@ def test_load_predict_resolves_nested_callable(monkeypatch: pytest.MonkeyPatch) 
     )
     monkeypatch.setitem(sys.modules, "fake_model_module", module)
 
-    predict = load_predict("fake_model_module:policy.nested")
+    predict = resolve_entrypoint("fake_model_module:policy.nested")
 
     assert predict(3) == {"obs": 3}
 
@@ -359,7 +361,7 @@ def test_a_factory_spec_carries_the_factory_declaration(
     from rlmesh._bootstrap.loaders import declared_edition
 
     module = ModuleType("fake_declaring_factory")
-    module.Factory = type("Factory", (), {"workflow_edition": "2026.12"})  # type: ignore[attr-defined]
+    module.Factory = type("Factory", (), {"edition": "2026.12"})  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "fake_declaring_factory", module)
     spec = {"kind": "factory", "entrypoint": "fake_declaring_factory:Factory"}
     assert declared_edition(spec) == "2026.12"

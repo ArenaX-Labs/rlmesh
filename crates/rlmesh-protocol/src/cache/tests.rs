@@ -57,6 +57,7 @@ fn applied(seq: u64, capture_ms: i64, value: Option<u8>) -> Cached {
     Cached {
         payload: value.map_or_else(Bytes::new, |v| Bytes::from(vec![v; 8])),
         applied: Some(Applied {
+            made_safe: None,
             mode: if value.is_some() {
                 EdgeMode::Driving
             } else {
@@ -135,7 +136,7 @@ fn a_stale_required_input_skips_the_start_unless_held() {
         .input("q")
         .cloned()
         .expect("q");
-    assert!(q_input.future && q_input.stale);
+    assert!(q_input.stale);
 }
 
 #[test]

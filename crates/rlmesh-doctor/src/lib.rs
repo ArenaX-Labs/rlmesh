@@ -1,7 +1,4 @@
-//! `rlmesh doctor` and `rlmesh bench`: checks and benchmarks against a served
-//! env or model on one machine.
-
-#![allow(missing_docs)]
+//! `rlmesh doctor` and `rlmesh bench`: checks and benchmarks against a served env or model.
 
 mod bench;
 mod compare;
@@ -24,13 +21,11 @@ pub use report::{
 };
 pub use synth::SYNTHETIC_ENV_ID;
 
-/// The file a report is written to beside its preview.
 pub const PROBE_REPORT: &str = "probe-report.json";
 
-/// How long a served env or model gets to answer its first call.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Checks whose Fail says the image is not runnable at all.
+/// A Fail here says the image is not runnable at all.
 pub const BLOCKING_CHECK_NAMES: [&str; 7] = [
     "handshake",
     "resolve",
@@ -42,7 +37,6 @@ pub const BLOCKING_CHECK_NAMES: [&str; 7] = [
 ];
 
 impl ProbeReport {
-    /// The first blocking check that failed, as `name: detail`.
     pub fn blocker(&self) -> Option<String> {
         BLOCKING_CHECK_NAMES.iter().find_map(|name| {
             self.checks
@@ -53,8 +47,6 @@ impl ProbeReport {
     }
 }
 
-/// The report of a subject that never came up to answer its handshake:
-/// `detail` says why, and every other check is skipped.
 pub fn failed_handshake(subject: ProbeSubject, detail: &str) -> ProbeReport {
     let (name, names) = match subject {
         ProbeSubject::Model => ("handshake", model::MODEL_CHECK_NAMES),
@@ -142,8 +134,6 @@ fn peer_from_describe(describe: Option<&serde_json::Value>) -> ProbePeer {
     }
 }
 
-/// Whether the env at `address` answers: one bind, closed at once. How a
-/// caller that started the env waits for it to come up.
 pub fn env_answers(address: &str) -> Result<(), String> {
     let mut binding = rlmesh::bind(
         rlmesh::RANDOM_SAMPLE,
@@ -155,8 +145,6 @@ pub fn env_answers(address: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the model at `address` answers a connect within `timeout`, as the
-/// Python sandbox waits for a model container.
 pub fn model_answers(address: &str, timeout: Duration) -> Result<(), String> {
     let id = format!("doctor-{}", uuid::Uuid::new_v4().simple());
     rlmesh::binding::block_on_library(async {

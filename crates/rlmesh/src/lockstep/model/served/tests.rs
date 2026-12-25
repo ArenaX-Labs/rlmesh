@@ -71,7 +71,6 @@ mod limits {
     use crate::model::handler::ModelHandler;
     use crate::model::types::ModelObservation;
 
-    /// Answers every row with a zero action, whatever its observation.
     struct Zeros;
 
     #[async_trait::async_trait]
@@ -137,7 +136,7 @@ mod counted {
     use rlmesh_session::channel::core::DEFAULT_LIMITS;
     use rlmesh_session::wire::ChannelLimits;
     use rlmesh_spaces::{
-        AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec, UniformBounds,
+        AutoresetMode, BoxBounds, BoxSpec, DType, EnvContract, SpaceKind, SpaceSpec,
     };
 
     use super::limits::serve;
@@ -152,10 +151,7 @@ mod counted {
             shape: vec![4],
             dtype: DType::Uint8,
             spec: Some(SpaceKind::Box(BoxSpec {
-                bounds: Some(BoxBounds::Uniform(UniformBounds {
-                    low: 0.0,
-                    high: 255.0,
-                })),
+                bounds: Some(BoxBounds::uniform(0.0, 255.0, DType::Uint8).expect("bounds")),
             })),
         };
         EnvContract {
@@ -169,8 +165,7 @@ mod counted {
         }
     }
 
-    /// One observation per `(rows, bytes)`: that many rows, carrying that many bytes, the first
-    /// row's episode id `pad` bytes longer.
+    /// One observation per `(rows, bytes)`, the first row's episode id `pad` bytes longer.
     fn observations(shape: &[(usize, usize)], pad: usize) -> Vec<ModelObservation> {
         shape
             .iter()
@@ -198,7 +193,6 @@ mod counted {
             .collect()
     }
 
-    /// `shape`'s observations padded to count exactly `bytes`.
     fn counting(shape: &[(usize, usize)], bytes: usize) -> Vec<ModelObservation> {
         let base = ServedModel::predict_bytes(&observations(shape, 0));
         let from = bytes.saturating_sub(base).saturating_sub(8);

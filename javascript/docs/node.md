@@ -100,12 +100,12 @@ robot, leave that to the person watching it. A robot that joins a session alread
 | Call                 | Effect                                                                                               |
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
 | `arm()`, `disarm()`  | Let the session's robots be commanded, or not                                                        |
-| `estop(reason)`      | Stop this robot at once, with no network. Then `clearEstop()`, `disarm()` and `arm()`                |
+| `estop(reason)`      | Stop this robot at once, with no network, in any session until `clearEstop()`. Then disarm and arm   |
 | `clearEstop()`       | Clear this robot's stop at once, and the session's when the host agrees                              |
 | `reportSafe(reason)` | Say that the robot stopped on its own, such as from a watchdog. It takes no commands until `rearm()` |
 | `rearm(robot)`       | Let a robot that stopped on its own be commanded again. Default: this one                            |
 | `keep(label)`        | Keep the host's recording of the last minutes                                                        |
-| `edgeStats(path)`    | How a part's commands arrived: accepted, refused by reason, clamped, lost, and the latest            |
+| `edgeStats(path)`    | How a part's commands arrived, and in `modes.estop` how often its loop has seen an e-stop            |
 
 `robot.mode` and `robot.modeReason` are the session's.
 
@@ -122,6 +122,12 @@ another:
 ```ts
 await using session = await hostSession(); // on a free port
 await using robot = await connectRobot(deskArm, { session });
+```
+
+A Python model drives the robot at `robot.address`, 10 actions a second here:
+
+```python
+model.run(address, clock=rlmesh.Clock.wall(tick_hz=10))
 ```
 
 `session.address` and `robot.address` hold the session's key. Whoever has it can join, so treat it as a

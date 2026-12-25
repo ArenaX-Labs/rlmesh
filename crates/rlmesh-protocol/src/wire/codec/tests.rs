@@ -9,11 +9,12 @@ mod golden;
 
 use super::*;
 use crate::edge::Rejection;
+use crate::prelude::*;
 use crate::wire::action::{ActionChunk, InputRange};
 use crate::wire::authority::{
     AuthoritySnapshot, BindingRecord, ClockMapping, ClockMode, Command, CtlError, CtlReply,
-    CtlStatus, HandshakeAccept, HandshakeRequest, HeldRobot, LastStop, Lease, LeaseEnd, Mode,
-    ParticipantInfo, PriorityClass, Reason, ReasonCode, Request, Role,
+    CtlStatus, HandshakeAccept, HandshakeRequest, HeldRobot, LastStop, Lease, LeaseEnd, LeftRobot,
+    Mode, ParticipantInfo, PriorityClass, Reason, ReasonCode, Request, Role,
 };
 use crate::wire::contract::{ActionGrid, ContractMode, Demand, Plan, StreamContract};
 use crate::wire::datagram::{DatagramOffer, DatagramRoute, DatagramRoutes};
@@ -233,6 +234,7 @@ fn snapshot() -> AuthoritySnapshot {
                 verified: true,
             },
         }],
+        left: Vec::new(),
     }
 }
 

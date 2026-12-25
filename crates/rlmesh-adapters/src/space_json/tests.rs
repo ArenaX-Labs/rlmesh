@@ -27,10 +27,7 @@ fn box_bounds_render_per_kind() {
     let uniform = boxed(
         &[3],
         DType::Float32,
-        BoxBounds::Uniform(UniformBounds {
-            low: -1.0,
-            high: 1.0,
-        }),
+        BoxBounds::uniform(-1.0, 1.0, DType::Float32).expect("bounds"),
     );
     assert_eq!(
         render(&uniform),
@@ -39,16 +36,18 @@ fn box_bounds_render_per_kind() {
     let half = boxed(
         &[2],
         DType::Float64,
-        BoxBounds::Elementwise(ElementwiseBounds {
-            low: vec![f64::NEG_INFINITY, 0.0],
-            high: vec![2.5, f64::INFINITY],
-        }),
+        BoxBounds::elementwise(
+            &[f64::NEG_INFINITY, 0.0],
+            &[2.5, f64::INFINITY],
+            DType::Float64,
+        )
+        .expect("bounds"),
     );
     assert_eq!(
         render(&half),
         r#"{"details":{"bounds_kind":"elementwise","high":[2.5,null],"low":[null,0.0]},"dtype":"float64","kind":"box","shape":[2]}"#
     );
-    let unbounded = boxed(&[1], DType::Unspecified, BoxBounds::Unbounded(true));
+    let unbounded = boxed(&[1], DType::Float32, BoxBounds::Unbounded);
     assert_eq!(
         render(&unbounded),
         r#"{"details":{"bounds_kind":"unbounded"},"dtype":"float32","kind":"box","shape":[1]}"#
@@ -70,34 +69,34 @@ fn typed_bounds_stay_exact_in_their_dtype() {
     let image = boxed(
         &[2, 2, 3],
         DType::Uint8,
-        BoxBounds::TypedUniform(TypedUniformBounds {
+        BoxBounds::Uniform {
             low: bytes(&[Scalar::Int(0)], DType::Uint8),
             high: bytes(&[Scalar::Int(255)], DType::Uint8),
-        }),
+        },
     );
     assert_eq!(
         render(&image),
-        r#"{"details":{"bounds_kind":"typed_uniform","high":[255],"low":[0]},"dtype":"uint8","kind":"box","shape":[2,2,3]}"#
+        r#"{"details":{"bounds_kind":"uniform","high":255,"low":0},"dtype":"uint8","kind":"box","shape":[2,2,3]}"#
     );
     let wide = boxed(
         &[2],
         DType::Uint64,
-        BoxBounds::TypedElementwise(TypedElementwiseBounds {
+        BoxBounds::Elementwise {
             low: bytes(&[Scalar::Int(0), Scalar::Int(1)], DType::Uint64),
             high: bytes(&[Scalar::Int(-1), Scalar::Int(i64::MAX)], DType::Uint64),
-        }),
+        },
     );
     assert_eq!(
         render(&wide),
-        r#"{"details":{"bounds_kind":"typed_elementwise","high":[18446744073709551615,9223372036854775807],"low":[0,1]},"dtype":"uint64","kind":"box","shape":[2]}"#
+        r#"{"details":{"bounds_kind":"elementwise","high":[18446744073709551615,9223372036854775807],"low":[0,1]},"dtype":"uint64","kind":"box","shape":[2]}"#
     );
     let truncated = boxed(
         &[1],
         DType::Int32,
-        BoxBounds::TypedUniform(TypedUniformBounds {
+        BoxBounds::Uniform {
             low: vec![0, 0, 0],
             high: vec![0, 0, 0, 0],
-        }),
+        },
     );
     assert!(matches!(
         space_spec_to_json(&truncated).unwrap_err(),
@@ -112,36 +111,35 @@ fn every_rendered_space_reads_back_exactly() {
         boxed(
             &[2],
             DType::Float64,
-            BoxBounds::Elementwise(ElementwiseBounds {
-                low: vec![f64::NEG_INFINITY, 0.1],
-                high: vec![1.0 / 3.0, f64::INFINITY],
-            }),
+            BoxBounds::elementwise(
+                &[f64::NEG_INFINITY, 0.1],
+                &[1.0 / 3.0, f64::INFINITY],
+                DType::Float64,
+            )
+            .expect("bounds"),
         ),
         boxed(
             &[2],
             DType::Uint64,
-            BoxBounds::TypedElementwise(TypedElementwiseBounds {
+            BoxBounds::Elementwise {
                 low: bytes(&[Scalar::Int(0), Scalar::Int(1)], DType::Uint64),
                 high: bytes(&[Scalar::Int(-1), Scalar::Int(i64::MAX)], DType::Uint64),
-            }),
+            },
         ),
         boxed(
             &[3],
             DType::Int8,
-            BoxBounds::TypedUniform(TypedUniformBounds {
+            BoxBounds::Uniform {
                 low: bytes(&[Scalar::Int(-128)], DType::Int8),
                 high: bytes(&[Scalar::Int(127)], DType::Int8),
-            }),
+            },
         ),
         boxed(
             &[1],
             DType::Float32,
-            BoxBounds::Uniform(UniformBounds {
-                low: f64::NEG_INFINITY,
-                high: 2.5,
-            }),
+            BoxBounds::uniform(f64::NEG_INFINITY, 2.5, DType::Float32).expect("bounds"),
         ),
-        boxed(&[1], DType::Float32, BoxBounds::Unbounded(true)),
+        boxed(&[1], DType::Float32, BoxBounds::Unbounded),
         space(
             &[2, 2],
             DType::Int64,
@@ -205,6 +203,51 @@ fn every_rendered_space_reads_back_exactly() {
     json["details"]["keys"] = json!(["b", "a"]);
     assert_eq!(space_spec_from_json(&json).unwrap(), dict);
     assert!(space_spec_from_json(&json!({"kind": "box"})).is_err());
+}
+
+#[test]
+fn the_names_of_older_images_read_as_uniform_and_elementwise() {
+    let read = |dtype: &str, details: Value| {
+        space_spec_from_json(
+            &json!({"kind": "box", "shape": [2], "dtype": dtype, "details": details}),
+        )
+    };
+    let details = |kind: &str, low: Value, high: Value| json!({"bounds_kind": kind, "low": low, "high": high});
+    for (dtype, old, new) in [
+        (
+            "uint8",
+            details("typed_uniform", json!([0]), json!([255])),
+            details("uniform", json!(0), json!(255)),
+        ),
+        (
+            "uint64",
+            details("typed_elementwise", json!([0, 1]), json!([u64::MAX, 9])),
+            details("elementwise", json!([0, 1]), json!([u64::MAX, 9])),
+        ),
+        (
+            "float32",
+            details("uniform", json!(-0.1), json!(null)),
+            details("uniform", json!(f64::from(-0.1_f32)), json!(null)),
+        ),
+        (
+            "int64",
+            details("uniform", json!(-5.0), json!(5.0)),
+            details("uniform", json!(-5), json!(5)),
+        ),
+    ] {
+        let space = read(dtype, old).expect("an older label");
+        assert_eq!(space_spec_to_json(&space).unwrap()["details"], new);
+    }
+    for (low, high) in [
+        (json!(0.5), json!(9)),
+        (json!(null), json!(9)),
+        (json!(0), json!(null)),
+        (json!(300), json!(400)),
+        (json!([0, 1]), json!(9)),
+    ] {
+        let refused = read("uint8", details("uniform", low.clone(), high));
+        assert!(refused.is_err(), "{low}");
+    }
 }
 
 #[test]

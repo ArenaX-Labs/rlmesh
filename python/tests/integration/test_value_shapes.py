@@ -1,5 +1,3 @@
-"""A value whose shape is not its space's is converted, when it is a tagged image, or refused."""
-
 from __future__ import annotations
 
 import re
@@ -21,8 +19,6 @@ ACTION = adapt.Action(adapt.Actuator(adapt.JOINT_POS, dim=2))
 
 
 class Env(gym.Env[Any, Any]):
-    """Returns ``observation`` from ``reset`` and ``step``, or ``later`` from ``step``."""
-
     def __init__(self, image: Any, observation: Any, later: Any = None) -> None:
         self.observation_space = gym.spaces.Dict({"camera": image, "state": FLOATS})
         self.action_space = gym.spaces.Box(-9, 9, (2,), np.float32)
@@ -33,7 +29,6 @@ class Env(gym.Env[Any, Any]):
         return self.observation, {}
 
     def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
-        _ = action
         return self.later, 0.0, True, False, {}
 
 
@@ -194,7 +189,6 @@ def test_an_action_of_another_shape_is_refused_and_never_reaches_the_env(
 
         class Chunks(rlmesh.numpy.Model):
             def predict_chunk(self, observation: Any) -> Any:
-                _ = observation
                 return np.stack([action, action])
 
         return Chunks()
@@ -246,6 +240,48 @@ def test_a_vector_envs_images_are_converted_or_refused_lane_by_lane() -> None:
         assert np.array_equal(first(adapt.tag(Vector(other), tags)), lanes)
     with pytest.raises(ValueError, match=r"\$\.camera: the value's shape is"):
         first(Vector(other))
+
+
+class GoesOn(Env):
+    def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+        observation, reward, _, _, info = super().step(action)
+        return observation, reward, False, False, info
+
+
+@pytest.mark.parametrize("state", [STATE, STATE.T], ids=["right", "wrong shape"])
+def test_the_final_obs_of_a_lane_reset_in_the_same_step_is_converted_or_refused(
+    state: Any,
+) -> None:
+    here, last = {"camera": PICTURE, "state": STATE}, {"camera": CHW, "state": state}
+    lanes = [
+        lambda: Env(image(PICTURE.shape), here, last),
+        lambda: GoesOn(image(PICTURE.shape), here),
+    ]
+    env = gym.vector.SyncVectorEnv(
+        lanes, autoreset_mode=gym.vector.AutoresetMode.SAME_STEP
+    )
+    camera = adapt.ImageTag(adapt.IMAGE_PRIMARY)
+    tags = adapt.EnvTags(observation={"camera": camera}, action=ACTION)
+    server = rlmesh.EnvServer(adapt.tag(env, tags), "127.0.0.1:0")
+    server.start()
+    try:
+        with rlmesh.numpy.RemoteVectorEnv(server.address) as remote:
+            remote.reset(seed=0)
+            action = np.zeros((2, 2), np.float32)
+            if state is not STATE:
+                with pytest.raises(
+                    ValueError, match=r"\$\.state: the value's shape is"
+                ):
+                    remote.step(action)
+                return
+            with pytest.warns(UserWarning, match=r"\$\.camera arrives as"):
+                *_, info = remote.step(action)
+    finally:
+        server.shutdown()
+    ended, goes_on = info["final_obs"]
+    assert goes_on is None
+    assert np.array_equal(ended["camera"], PICTURE)
+    assert np.array_equal(ended["state"], STATE)
 
 
 def test_a_torch_envs_image_is_converted() -> None:
@@ -304,12 +340,10 @@ def test_an_action_key_the_env_does_not_have_is_dropped_and_named_once(
 
     class Spare(rlmesh.numpy.Model):
         def predict(self, observation: Any) -> Any:
-            _ = observation
             return {"arm": {"pos": STATE, "force": 1.0}}
 
     class Chunks(rlmesh.numpy.Model):
         def predict_chunk(self, observation: Any) -> Any:
-            _ = observation
             both = np.stack([STATE, STATE])
             return {"arm": {"pos": both, "force": np.ones(2)}}
 
@@ -329,7 +363,6 @@ def refused(path: str, got: str, declared: str) -> str:
 
 @pytest.fixture(params=["neutral", "numpy", "torch", "jax"])
 def client(request: pytest.FixtureRequest) -> tuple[Any, Callable[[Any], Any]]:
-    """A flavor of the package, and how its user makes an array."""
     name = request.param
     if name == "neutral":
         return rlmesh, np.asarray

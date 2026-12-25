@@ -1,29 +1,5 @@
 //! Additional native utilities and interoperability features.
 
-//! Native endpoint helpers are available through this module.
-//!
-//! ```compile_fail
-//! use rlmesh::BindAddress;
-//! ```
-//! ```compile_fail
-//! use rlmesh::ConnectAddress;
-//! ```
-//! ```compile_fail
-//! use rlmesh::ENV_ENDPOINT_TOKEN_ENV;
-//! ```
-//! ```compile_fail
-//! use rlmesh::MODEL_ENDPOINT_TOKEN_ENV;
-//! ```
-//! ```compile_fail
-//! use rlmesh::serve_options::ENV_ENDPOINT_TOKEN_ENV;
-//! ```
-//! ```compile_fail
-//! use rlmesh::serve_options::MODEL_ENDPOINT_TOKEN_ENV;
-//! ```
-//! On Unix, stale-socket cleanup is also available here.
-//! ```compile_fail
-//! use rlmesh::remove_stale_socket;
-//! ```
 use crate::spaces::Space;
 use crate::tensor::{dims_i64, tensor_error};
 use crate::value::space_codec;
@@ -171,17 +147,8 @@ pub trait SpaceExt {
 
 impl SpaceExt for Space {
     fn contains_detail(&self, value: &Value) -> Result<()> {
-        if space_codec::space_contains(self.spec().wire(), value) {
-            return Ok(());
-        }
-        let encoded = space_codec::value_to_space(self.spec().wire(), value)
-            .map_err(|err| Error::invalid_argument(err.to_string()))?;
-        rlmesh_spaces::contains(self.spec().wire(), &encoded)
-            .map_err(|err| Error::invalid_argument(err.to_string()))?;
-        Err(Error::invalid_argument(format!(
-            "value shape does not match the space shape {:?}",
-            self.shape()
-        )))
+        space_codec::membership(self.spec().wire(), value)
+            .map_err(|err| Error::invalid_argument(err.to_string()))
     }
 }
 

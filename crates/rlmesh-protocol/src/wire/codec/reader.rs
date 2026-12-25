@@ -1,5 +1,5 @@
-//! Protobuf fields read in place: nothing copied or allocated, every length
-//! checked against what is left, and every error said without allocating.
+//! Nothing is copied or allocated, errors included, and every length is checked against what is
+//! left.
 
 use crate::wire::error::{Unread, WireError};
 

@@ -1,5 +1,3 @@
-"""The Gymnasium clients on every Gymnasium version we allow."""
-
 from __future__ import annotations
 
 from typing import Any

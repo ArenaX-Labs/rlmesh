@@ -1,5 +1,3 @@
-"""Validate, split, and present a declared parameter surface."""
-
 from __future__ import annotations
 
 import inspect
@@ -10,7 +8,6 @@ from typing import cast
 
 from ._spec import Param, ParamSpec, Vector
 
-#: Metadata key the resolved binding publishes under.
 PARAM_METADATA_KEY = "rlmesh.params.v1.binding"
 
 _JSON_SCALAR = (str, int, float, bool, type(None))
@@ -19,15 +16,11 @@ _UNIT_TOL = 1e-3
 
 
 class ParamError(ValueError):
-    """A supplied parameter failed validation (type, choices, or range)."""
+    """An argument is of the wrong type or not among the choices."""
 
 
 class UnknownParamError(ParamError):
-    """One or more keys were neither declared nor a constructor keyword.
-
-    Raised before construction so a typo is caught pre-GPU instead of being
-    silently swallowed.
-    """
+    """Arguments that neither the ``ParamSpec`` nor the signature has."""
 
     def __init__(self, names: list[str], message: str | None = None) -> None:
         self.names = names
@@ -39,7 +32,7 @@ class UnknownParamError(ParamError):
 
 
 class MissingParamError(ParamError):
-    """A required declared parameter was not supplied."""
+    """A required parameter was not given."""
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -51,25 +44,13 @@ def resolve(
     target: Callable[..., object],
     kwargs: Mapping[str, object],
 ) -> dict[str, object]:
-    """Validate ``kwargs`` against ``spec`` + ``target``'s signature.
-
-    Splits incoming keys into **declared** (a :class:`Param` name), **derived**
-    (a keyword arg of ``target`` with no ``Param``), and **rest** (neither);
-    validates declared against each ``Param`` and type-checks derived against its
-    annotation; then applies the boundary table:
-
-    * ``spec is None`` -> kwargs unchanged (blind passthrough; full back-compat).
-    * rest empty -> ``{**declared, **derived}``.
-
-    Returns the dict the constructor is called with.
-    """
+    """``kwargs`` checked against ``spec`` and ``target``'s signature; unchanged without a spec."""
     if spec is None:
         return dict(kwargs)
 
     accepts_kwargs, sig_params = _signature_facts(target)
     declared = {p.name: p for p in spec.params}
 
-    # A declared Param the target cannot receive can never validate; a supplied value for it hard-errors below.
     for name in declared:
         if name not in sig_params and not accepts_kwargs and name not in kwargs:
             warnings.warn(
@@ -100,7 +81,6 @@ def resolve(
     for name in declared:
         if name in out:
             continue
-        # The default lives in the target's signature, never on the Param.
         sig = sig_params.get(name)
         if sig is None or sig.default is inspect.Parameter.empty:
             raise MissingParamError(name)
@@ -126,12 +106,6 @@ def resolve(
 def describe(
     spec: ParamSpec | None, target: Callable[..., object]
 ) -> dict[str, object]:
-    """Return the schema a dashboard reads to present and sweep.
-
-    Pure, off-GPU, and importable: declared params and the free signature-derived
-    tier. The dependent ``variations`` axis is filled by the caller from
-    ``enumerate_params()`` (see :func:`rlmesh.describe`).
-    """
     _, sig_params = _signature_facts(target)
     declared = {p.name for p in spec.params} if spec else set[str]()
     signature_tier = [
@@ -155,12 +129,7 @@ def to_metadata(
     target: Callable[..., object],
     resolved: Mapping[str, object],
 ) -> dict[str, object]:
-    """Return a metadata fragment recording the resolved binding.
-
-    Carries the full binding (so the operator sees exactly what was sent, even
-    undeclared params) plus a per-key ``validated`` flag -- a confidence badge in
-    the UI, ``False`` on the forwarded passthrough tail.
-    """
+    """``validated`` is false for what passed through unchecked."""
     _, sig_params = _signature_facts(target)
     declared = {p.name for p in spec.params} if spec else set[str]()
     return {
@@ -206,7 +175,6 @@ def _type_name(declared: type | str | Vector) -> str:
 
 
 def _coerce(param: Param, value: object) -> object:
-    """Validate and lightly coerce ``value`` against ``param``."""
     if isinstance(param.type, Vector):
         vector = param.type
         coerced = _coerce_vector(param.name, vector, value)
@@ -224,7 +192,6 @@ def _coerce(param: Param, value: object) -> object:
 
 
 def _coerce_vector(name: str, spec: Vector, value: object) -> tuple[float, ...]:
-    """Validate a fixed-length float vector; canonicalize list/tuple -> tuple."""
     if not isinstance(value, (list, tuple)):
         raise ParamError(
             f"{name}: expected a {spec.dim}-vector, got {_typename(value)}"
@@ -281,7 +248,6 @@ def _coerce_scalar(name: str, kind: str, value: object) -> object:
 
 
 def _in_choices(value: object, choices: tuple[object, ...]) -> bool:
-    """Membership test that does not conflate ``bool`` with ``int``."""
     for choice in choices:
         if value == choice and isinstance(value, bool) == isinstance(choice, bool):
             return True
@@ -289,7 +255,6 @@ def _in_choices(value: object, choices: tuple[object, ...]) -> bool:
 
 
 def _check_derived(name: str, annotation: object, value: object) -> object:
-    """Best-effort type-check a signature-derived arg against its annotation."""
     if isinstance(annotation, type):
         kind = _TYPE_NAMES.get(annotation)
     elif isinstance(annotation, str) and annotation in _TYPE_NAMES.values():
@@ -340,7 +305,6 @@ def _param_to_dict(
 
 
 def _annotation_name(annotation: object, default: object) -> str:
-    """Name a signature param's type: annotation first, else inferred from default."""
     if annotation is not inspect.Parameter.empty:
         if isinstance(annotation, type):
             return _TYPE_NAMES.get(annotation, getattr(annotation, "__name__", "str"))
@@ -357,7 +321,6 @@ def _param_default(param: inspect.Parameter) -> object:
 def _json_safe(value: object) -> object:
     if isinstance(value, _JSON_SCALAR):
         return value
-    # Preserve JSON-shaped structures so a structured binding reads back as itself.
     if isinstance(value, Mapping):
         items = cast("Mapping[object, object]", value)
         return {str(k): _json_safe(v) for k, v in items.items()}

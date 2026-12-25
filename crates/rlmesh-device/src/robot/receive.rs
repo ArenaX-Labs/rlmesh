@@ -9,7 +9,6 @@ use super::{
     MAX_RECEIVED, Robot, SUB_COMMANDS, SUB_ECHO, SUB_ESTOP, SUB_KEYS, SUB_VIEW, copied, ns,
 };
 
-/// What a robot received and dropped ([`Robot::dropped`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Received {
     View,
@@ -29,7 +28,6 @@ impl Received {
     }
 }
 
-/// Why a robot dropped what it received ([`Robot::dropped`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dropped {
     Unopened,
@@ -41,7 +39,7 @@ pub enum Dropped {
 }
 
 impl Dropped {
-    /// Every reason, in code order (a code is its index plus one).
+    /// In code order: a code is its index plus one.
     pub const ALL: [Self; 6] = [
         Self::Unopened,
         Self::Replayed,
@@ -71,22 +69,18 @@ impl Dropped {
 }
 
 impl Robot {
-    /// Device views received, over every attach.
     pub fn views(&self) -> u64 {
         self.views
     }
 
-    /// The newest verified device view.
     pub fn view(&self) -> Option<&DeviceView> {
         self.view.as_ref()
     }
 
-    /// Heartbeat echoes received, over every attach.
     pub fn echoes(&self) -> u64 {
         self.echoes
     }
 
-    /// A sample on subscription `sub`, received on `key`.
     pub fn sample(&mut self, sub: u8, key: &str, payload: &mut [u8], now_us: u64) {
         let now = ns(now_us);
         if self.link.is_none() {
@@ -114,8 +108,7 @@ impl Robot {
         }
     }
 
-    /// What the robot received on subscription `sub` and dropped unread, counted: a transport
-    /// that could not even copy it (no memory) says so here.
+    /// For a transport that could not even copy what it received.
     pub fn drop_received(&mut self, sub: u8, why: Dropped) {
         let what = match sub {
             SUB_VIEW => Received::View,
@@ -135,7 +128,6 @@ impl Robot {
         }
     }
 
-    /// How many of `what` the robot dropped for `why`, over every attach.
     pub fn dropped(&self, what: Received, why: Dropped) -> u64 {
         Dropped::ALL
             .iter()

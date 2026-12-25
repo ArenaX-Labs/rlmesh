@@ -3,8 +3,7 @@ use super::{EnvTags, SpecMetadata, core, resolution_error};
 use crate::spaces::Space;
 use crate::{Env, Error, InfoDict, Metadata, Result, Value, VectorEnv, VectorSeed};
 use std::fmt;
-/// Tagging keywords. Build with `..Default::default()`; adding an options
-/// field is a minor change by project policy.
+/// Options for [`tag`]. Build with `..Default::default()`: fields are added in minor releases.
 #[derive(Clone, Debug)]
 pub struct TagOptions {
     /// Check the env's single-lane spaces against the tags; defaults to
@@ -54,17 +53,17 @@ impl<E> Tagged<E> {
         m
     }
 }
-/// A failed tag returns ownership of the original environment.
+/// A failed tag, which holds the original environment.
 pub struct TagError<E> {
     env: E,
     error: Error,
 }
 impl<E> TagError<E> {
-    /// The tagging failure, without consuming the original environment.
+    /// The tagging failure.
     pub fn error(&self) -> &Error {
         &self.error
     }
-    /// Recover ownership of the original environment and the tagging failure.
+    /// Recover the original environment and the tagging failure.
     pub fn into_parts(self) -> (E, Error) {
         (self.env, self.error)
     }

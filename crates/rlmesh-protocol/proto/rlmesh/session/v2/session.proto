@@ -265,6 +265,9 @@ message AuthorityState {
   LastStop last_stop = 20;
   // Every robot that stopped on its own and waits to be re-armed by name.
   repeated HeldRobot held = 21;
+  // Every robot that left with parts that nobody knows to be safe, in this session or one of its
+  // name before it, also when it is back.
+  repeated LeftRobot left = 22;
 }
 
 // A robot held until it is re-armed by name.
@@ -272,6 +275,17 @@ message HeldRobot {
   string robot = 1;
   // Why (code, detail) and when (at_ns, host session clock).
   Reason reason = 2;
+}
+
+// A robot that left with parts that nobody knows to be safe.
+message LeftRobot {
+  string robot = 1;
+  // The device it ran on.
+  string device = 2;
+  // Its parts that may still move, by path.
+  repeated string parts = 3;
+  // When it left, host session clock.
+  int64 at_ns = 4;
 }
 
 // One robot's slice of the authority state: what its edge reads, on `host/view/{robot}`
@@ -587,7 +601,13 @@ message LocalEstop {
   Reason reason = 2;
 }
 
-message Detach {}
+message Detach {
+  // This robot's parts, by path, that may still move on their last command.
+  repeated string moving = 1;
+  // Those that are safe since their last command. One in neither took no command from this
+  // process, and it stays on the host's list if it was there.
+  repeated string safe = 2;
+}
 
 message Arm {
   // Empty: arm the session.
@@ -724,10 +744,9 @@ message CtlReply {
 // What a delivered key is for, and so which kinds it carries.
 enum KeyPurpose {
   KEY_PURPOSE_UNSPECIFIED = 0;
-  // `k_cmd`: chunks and lockstep requests under one token to one robot.
+  // `k_cmd`: chunks under one token to one robot.
   KEY_PURPOSE_COMMAND = 1;
-  // `k_obs`: a robot's lockstep replies under one token.
-  KEY_PURPOSE_LOCKSTEP_REPLY = 2;
+  // 2 was a lockstep reply's (`KEY_PURPOSE_LOCKSTEP_REPLY`): neither is used again.
   // `k_stream`: one part's samples and `_applied` entries.
   KEY_PURPOSE_STREAM = 3;
   // `k_estop`: one participant generation's e-stop signals.
@@ -851,6 +870,9 @@ message Applied {
   uint32 action_index = 5;
   // Why the edge is in its mode (Safe, Estop): its own cause, or the host's mode_reason.
   ReasonCode reason = 6;
+  // Whether the part's own safe function has worked since its last command and since the
+  // e-stop began. Absent when the robot's loop does not say.
+  optional bool made_safe = 7;
 }
 
 // On d/{robot}/{path} (and d/{robot}/{path}/_applied).

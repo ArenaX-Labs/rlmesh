@@ -1,10 +1,4 @@
-"""The ``tag`` verb: attach env tags to an environment.
-
-Tagging an environment publishes its :class:`EnvTags` in the env's ``metadata``
-mapping (under :data:`ENV_METADATA_KEY`), so a model client can resolve an
-adapter from the handshake alone
-(:func:`rlmesh.adapters.resolve_from_contract`).
-"""
+"""Attach env tags to an environment."""
 
 from __future__ import annotations
 
@@ -22,11 +16,10 @@ EnvT = TypeVar("EnvT")
 
 
 def tag(env: EnvT, tags: EnvTags, *, validate: bool = True) -> EnvT:
-    """Merge env tags into ``env.metadata`` (under :data:`ENV_METADATA_KEY`) and return it.
+    """Publish ``tags`` in ``env.metadata`` and return the env.
 
-    With ``validate=True`` (default), check the tags against the env's
-    observation/action spaces via the native ``join``, raising
-    :class:`AdapterResolutionError` if a role or width cannot be reconciled.
+    With ``validate=True`` the tags are checked against the env's spaces, raising
+    :class:`AdapterResolutionError` where a role or width does not fit.
     """
     try:
         fragment = tags.to_metadata()

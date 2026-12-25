@@ -53,7 +53,7 @@ namespace RLMesh.Unity
         private void OnDisable()
         {
             if (host != this) return;
-            if (!MainThread.PumpUntilDone(() => EnvServer.ShutdownAll(MainThread.StopTimeout), MainThread.StopTimeout))
+            if (!MainThread.StopAll())
                 Debug.LogError("RLMesh could not stop every server. An environment call has not returned.");
             leaving.RemoveAll(env => env.Finished());
             SendWarningsTo(null);

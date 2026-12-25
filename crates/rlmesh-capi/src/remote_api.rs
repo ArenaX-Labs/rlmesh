@@ -3,15 +3,17 @@ use crate::abi::{
     sizing,
     status::{CapiError, RLMeshStatus, guard, guard_value},
 };
+use crate::border::{Handle, Out};
+use crate::bytes::RLMeshBytes;
 use crate::cancel::RLMeshExtCancelToken;
-use crate::codec::RLMeshBytes;
 use crate::contract::RLMeshEnvContract;
 use crate::ffi;
 use crate::space_handle::RLMeshSpace;
-use crate::value::handle::{RLMeshValue, into_handle, value_ref, write_out};
+use crate::value::handle::{RLMeshValue, value_ref};
+use rlmesh::binding::calls;
 use rlmesh::{RemoteEnv, RemoteEnvOptions, RemoteVectorEnv};
 use std::ffi::c_char;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RLMeshRemoteEnvOptions {
@@ -49,6 +51,7 @@ unsafe fn env_options(p: *const RLMeshRemoteEnvOptions) -> Result<RemoteEnvOptio
         post_quantum_integrity: o.post_quantum_integrity,
     })
 }
+/// What the accessors read, outside the lock an operation holds.
 struct Common {
     address: String,
     contract: RLMeshEnvContract,
@@ -58,453 +61,208 @@ struct Common {
     num_envs: u64,
     cancel: rlmesh::ext::CancelToken,
 }
-fn common(
-    address: &str,
-    c: &rlmesh::EnvContract,
-    metadata: &rlmesh::Metadata,
-    observation: &rlmesh::spaces::Space,
-    action: &rlmesh::spaces::Space,
-    cancel: rlmesh::ext::CancelToken,
-) -> Result<Common, CapiError> {
-    Ok(Common {
-        address: address.into(),
-        contract: RLMeshEnvContract::new(rlmesh::binding::env_contract_to_wire(c)?),
-        metadata: RLMeshValue::new(rlmesh::Value::Dict(metadata.clone())),
-        observation: RLMeshSpace(observation.clone()),
-        action: RLMeshSpace(action.clone()),
-        num_envs: c.num_envs(),
-        cancel,
-    })
-}
-pub struct RLMeshRemoteEnv {
+pub struct Remote<T> {
     common: Common,
-    client: Arc<Mutex<Option<RemoteEnv>>>,
+    client: Arc<Mutex<T>>,
 }
-pub struct RLMeshRemoteVectorEnv {
-    common: Common,
-    client: Arc<Mutex<Option<RemoteVectorEnv>>>,
-}
-// A short operation and a run use the same exclusive borrow. Immutable
-// accessors live outside it.
-pub(crate) struct Lease<T> {
-    pub(crate) client: Option<Box<T>>,
-    owner: Arc<Mutex<Option<T>>>,
-}
-impl<T> Lease<T> {
-    fn new(owner: &Arc<Mutex<Option<T>>>) -> Result<Self, CapiError> {
-        let client = owner
-            .try_lock()
-            .map_err(|_| busy())?
-            .take()
-            .ok_or_else(busy)?;
-        Ok(Self {
-            client: Some(Box::new(client)),
-            owner: Arc::clone(owner),
-        })
-    }
-    pub(crate) fn get(&mut self) -> &mut T {
-        self.client.as_deref_mut().expect("live lease owns client")
+pub type RLMeshRemoteEnv = Remote<RemoteEnv>;
+pub type RLMeshRemoteVectorEnv = Remote<RemoteVectorEnv>;
+impl<T> Remote<T> {
+    /// The call holds the client, so another thread may free the handle meanwhile.
+    fn call<R>(&self, f: impl FnOnce(&mut T) -> rlmesh::Result<R>) -> Result<R, CapiError> {
+        let client = Arc::clone(&self.client);
+        let mut client = match client.try_lock() {
+            Ok(client) => client,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(
+                    rlmesh::Error::Runtime("remote client I/O is already active".into()).into(),
+                );
+            }
+        };
+        Ok(f(&mut client)?)
     }
 }
-impl<T> Drop for Lease<T> {
-    fn drop(&mut self) {
-        *self.owner.lock().unwrap_or_else(|e| e.into_inner()) = self.client.take().map(|p| *p);
-    }
-}
-fn busy() -> CapiError {
-    rlmesh::Error::Runtime("remote client I/O is already active".into()).into()
-}
-pub(crate) unsafe fn borrow_env(p: *const RLMeshRemoteEnv) -> Result<Lease<RemoteEnv>, CapiError> {
-    Lease::new(
-        &unsafe { p.as_ref() }
-            .ok_or_else(|| CapiError::invalid_arg("null remote env"))?
-            .client,
-    )
-}
-pub(crate) unsafe fn borrow_vector(
-    p: *const RLMeshRemoteVectorEnv,
-) -> Result<Lease<RemoteVectorEnv>, CapiError> {
-    Lease::new(
-        &unsafe { p.as_ref() }
-            .ok_or_else(|| CapiError::invalid_arg("null remote vector env"))?
-            .client,
-    )
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_env_new(
-    o: *const RLMeshRemoteEnvOptions,
-    out: *mut *mut RLMeshRemoteEnv,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        crate::abi::ignore_sigpipe();
-        let c = RemoteEnv::new(unsafe { env_options(o) }?)?;
-        env_output(c, out)
-    })
-}
-fn env_output(c: RemoteEnv, out: *mut *mut RLMeshRemoteEnv) -> Result<(), CapiError> {
-    let meta = common(
-        c.address(),
-        c.env_contract(),
-        c.metadata(),
-        c.observation_space(),
-        c.action_space(),
-        c.cancel_handle(),
-    )?;
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(
-            out,
-            Box::into_raw(Box::new(RLMeshRemoteEnv {
-                common: meta,
-                client: Arc::new(Mutex::new(Some(c))),
-            })),
-        )
-    }
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_vector_env_new(
-    o: *const RLMeshRemoteEnvOptions,
-    out: *mut *mut RLMeshRemoteVectorEnv,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        crate::abi::ignore_sigpipe();
-        let c = RemoteVectorEnv::new(unsafe { env_options(o) }?)?;
-        vector_output(c, out)
-    })
-}
-fn vector_output(
-    c: RemoteVectorEnv,
-    out: *mut *mut RLMeshRemoteVectorEnv,
-) -> Result<(), CapiError> {
-    let meta = common(
-        c.address(),
-        c.env_contract(),
-        c.metadata(),
-        c.single_observation_space(),
-        c.single_action_space(),
-        c.cancel_handle(),
-    )?;
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(
-            out,
-            Box::into_raw(Box::new(RLMeshRemoteVectorEnv {
-                common: meta,
-                client: Arc::new(Mutex::new(Some(c))),
-            })),
-        )
-    }
-}
-macro_rules! free {
-    ($fn:ident,$ty:ty) => {
+macro_rules! remote {
+    (
+        $ty:ident, $client:ident, $what:literal, $observation:ident, $action:ident,
+        $new:ident, $free:ident, $address:ident, $contract:ident, $metadata:ident,
+        $observation_space:ident, $action_space:ident, $cancel:ident, $render:ident, $close:ident
+    ) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $fn(p: *mut $ty) {
-            guard_value((), || {
-                if !p.is_null() {
-                    drop(unsafe { Box::from_raw(p) });
-                }
-            });
-        }
-    };
-}
-free!(rlmesh_remote_env_free, RLMeshRemoteEnv);
-free!(rlmesh_remote_vector_env_free, RLMeshRemoteVectorEnv);
-macro_rules! common_text {
-    ($f:ident,$ty:ty,$field:ident) => {
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $f(p: *const $ty, out: *mut RLMeshBytes) -> RLMeshStatus {
+        pub unsafe extern "C" fn $new(
+            o: *const RLMeshRemoteEnvOptions,
+            out: Out<*mut $ty>,
+        ) -> RLMeshStatus {
             guard(|| {
-                ffi::bytes(
-                    out,
-                    unsafe { p.as_ref() }
-                        .ok_or_else(|| CapiError::invalid_arg("null remote env"))?
-                        .common
-                        .$field
-                        .clone(),
-                )
+                out.clear()?;
+                crate::abi::ignore_sigpipe();
+                let client = $client::new(unsafe { env_options(o) }?)?;
+                let contract = client.env_contract();
+                let common = Common {
+                    address: client.address().into(),
+                    contract: RLMeshEnvContract::new(rlmesh::binding::env_contract_to_wire(
+                        contract,
+                    )?),
+                    metadata: RLMeshValue::new(rlmesh::Value::Dict(client.metadata().clone())),
+                    observation: RLMeshSpace(client.$observation().clone()),
+                    action: RLMeshSpace(client.$action().clone()),
+                    num_envs: contract.num_envs(),
+                    cancel: client.cancel_handle(),
+                };
+                out.give(Remote {
+                    common,
+                    client: Arc::new(Mutex::new(client)),
+                })
             })
         }
-    };
-}
-macro_rules! common_ptr {
-    ($f:ident,$ty:ty,$ret:ty,$field:ident) => {
+        crate::abi::free!($free, $ty);
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $f(p: *const $ty) -> *const $ret {
+        pub unsafe extern "C" fn $address(p: Handle<$ty>, out: Out<RLMeshBytes>) -> RLMeshStatus {
+            guard(|| ffi::bytes(out, p.require("remote env")?.common.address.clone()))
+        }
+        remote!(lent $contract, $ty, RLMeshEnvContract, contract);
+        remote!(lent $metadata, $ty, RLMeshValue, metadata);
+        remote!(lent $observation_space, $ty, RLMeshSpace, observation);
+        remote!(lent $action_space, $ty, RLMeshSpace, action);
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $cancel(
+            p: Handle<$ty>,
+            out: Out<*mut RLMeshExtCancelToken>,
+        ) -> RLMeshStatus {
+            guard(|| {
+                out.clear()?;
+                let h = p.require("remote env")?;
+                out.give(RLMeshExtCancelToken(h.common.cancel.clone()))
+            })
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $render(
+            p: Handle<$ty>,
+            index: u64,
+            out: Out<*mut RLMeshValue>,
+        ) -> RLMeshStatus {
+            guard(|| {
+                out.clear()?;
+                if let Some(v) = p.require($what)?.call(|c| c.render(Some(index)))? {
+                    out.give(RLMeshValue::new(v))?;
+                }
+                Ok(())
+            })
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $close(p: Handle<$ty>) -> RLMeshStatus {
+            guard(|| p.require($what)?.call(|c| c.close()))
+        }
+    };
+    (lent $f:ident, $ty:ident, $ret:ident, $field:ident) => {
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $f(p: Handle<$ty>) -> *const $ret {
             guard_value(std::ptr::null(), || {
-                unsafe { p.as_ref() }
+                p.get()
                     .map_or(std::ptr::null(), |h| std::ptr::from_ref(&h.common.$field))
             })
         }
     };
 }
-common_text!(rlmesh_remote_env_address, RLMeshRemoteEnv, address);
-common_ptr!(
+remote!(
+    RLMeshRemoteEnv,
+    RemoteEnv,
+    "remote env",
+    observation_space,
+    action_space,
+    rlmesh_remote_env_new,
+    rlmesh_remote_env_free,
+    rlmesh_remote_env_address,
     rlmesh_remote_env_env_contract,
-    RLMeshRemoteEnv,
-    RLMeshEnvContract,
-    contract
-);
-common_ptr!(
     rlmesh_remote_env_metadata,
-    RLMeshRemoteEnv,
-    RLMeshValue,
-    metadata
-);
-common_ptr!(
     rlmesh_remote_env_observation_space,
-    RLMeshRemoteEnv,
-    RLMeshSpace,
-    observation
-);
-common_ptr!(
     rlmesh_remote_env_action_space,
-    RLMeshRemoteEnv,
-    RLMeshSpace,
-    action
+    rlmesh_remote_env_cancel_handle,
+    rlmesh_remote_env_render,
+    rlmesh_remote_env_close
 );
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_env_cancel_handle(
-    p: *mut RLMeshRemoteEnv,
-    out: *mut *mut RLMeshExtCancelToken,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let h = unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null remote env"))?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshExtCancelToken(h.common.cancel.clone()))),
-            )
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_env_render(
-    p: *mut RLMeshRemoteEnv,
-    index: u64,
-    out: *mut *mut RLMeshValue,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let r = unsafe { borrow_env(p) }?.get().render(Some(index))?;
-        if let Some(v) = r {
-            unsafe {
-                /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-                write_out(out, into_handle(v))
-            }?;
-        }
-        Ok(())
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_env_close(p: *mut RLMeshRemoteEnv) -> RLMeshStatus {
-    guard(|| unsafe { borrow_env(p) }?.get().close().map_err(Into::into))
-}
-common_text!(
+remote!(
+    RLMeshRemoteVectorEnv,
+    RemoteVectorEnv,
+    "remote vector env",
+    single_observation_space,
+    single_action_space,
+    rlmesh_remote_vector_env_new,
+    rlmesh_remote_vector_env_free,
     rlmesh_remote_vector_env_address,
-    RLMeshRemoteVectorEnv,
-    address
-);
-common_ptr!(
     rlmesh_remote_vector_env_env_contract,
-    RLMeshRemoteVectorEnv,
-    RLMeshEnvContract,
-    contract
-);
-common_ptr!(
     rlmesh_remote_vector_env_metadata,
-    RLMeshRemoteVectorEnv,
-    RLMeshValue,
-    metadata
-);
-common_ptr!(
     rlmesh_remote_vector_env_observation_space,
-    RLMeshRemoteVectorEnv,
-    RLMeshSpace,
-    observation
-);
-common_ptr!(
     rlmesh_remote_vector_env_action_space,
-    RLMeshRemoteVectorEnv,
-    RLMeshSpace,
-    action
+    rlmesh_remote_vector_env_cancel_handle,
+    rlmesh_remote_vector_env_render,
+    rlmesh_remote_vector_env_close
 );
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_vector_env_cancel_handle(
-    p: *mut RLMeshRemoteVectorEnv,
-    out: *mut *mut RLMeshExtCancelToken,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let h = unsafe { p.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null remote env"))?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                Box::into_raw(Box::new(RLMeshExtCancelToken(h.common.cancel.clone()))),
-            )
-        }
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_vector_env_render(
-    p: *mut RLMeshRemoteVectorEnv,
-    index: u64,
-    out: *mut *mut RLMeshValue,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, std::ptr::null_mut())
-        }?;
-        let r = unsafe { borrow_vector(p) }?.get().render(Some(index))?;
-        if let Some(v) = r {
-            unsafe {
-                /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-                write_out(out, into_handle(v))
-            }?;
-        }
-        Ok(())
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_vector_env_close(
-    p: *mut RLMeshRemoteVectorEnv,
-) -> RLMeshStatus {
-    guard(|| {
-        unsafe { borrow_vector(p) }?
-            .get()
-            .close()
-            .map_err(Into::into)
-    })
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_remote_vector_env_num_envs(p: *const RLMeshRemoteVectorEnv) -> u64 {
-    guard_value(0, || unsafe { p.as_ref() }.map_or(0, |h| h.common.num_envs))
+pub unsafe extern "C" fn rlmesh_remote_vector_env_num_envs(
+    p: Handle<RLMeshRemoteVectorEnv>,
+) -> u64 {
+    guard_value(0, || p.get().map_or(0, |h| h.common.num_envs))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_remote_env_reset(
-    p: *mut RLMeshRemoteEnv,
+    p: Handle<RLMeshRemoteEnv>,
     seed: *const i64,
-    options: *const RLMeshValue,
-    obs: *mut *mut RLMeshValue,
-    info: *mut *mut RLMeshValue,
+    options: Handle<RLMeshValue>,
+    obs: Out<*mut RLMeshValue>,
+    info: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, std::ptr::null_mut())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, std::ptr::null_mut())
-        }?;
+        obs.clear()?;
+        info.clear()?;
         let options = ffi::dict(options)?;
-        let (v, i) = rlmesh::binding::calls::remote_env_reset(
-            unsafe { borrow_env(p) }?.get(),
-            unsafe { seed.as_ref() }.copied(),
-            options.as_ref(),
-            None,
-        )?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, into_handle(v))
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, into_handle(rlmesh::Value::Dict(i)))
-        }
+        let (v, i) = p.require("remote env")?.call(|c| {
+            let seed = unsafe { seed.as_ref() }.copied();
+            calls::remote_env_reset(c, seed, options.as_ref(), None)
+        })?;
+        obs.give(RLMeshValue::new(v))?;
+        info.give(RLMeshValue::new(rlmesh::Value::Dict(i)))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_remote_env_step(
-    p: *mut RLMeshRemoteEnv,
-    action: *const RLMeshValue,
-    obs: *mut *mut RLMeshValue,
-    reward: *mut f64,
-    terminated: *mut bool,
-    truncated: *mut bool,
-    info: *mut *mut RLMeshValue,
+    p: Handle<RLMeshRemoteEnv>,
+    action: Handle<RLMeshValue>,
+    obs: Out<*mut RLMeshValue>,
+    reward: Out<f64>,
+    terminated: Out<bool>,
+    truncated: Out<bool>,
+    info: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, std::ptr::null_mut())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, std::ptr::null_mut())
-        }?;
+        obs.clear()?;
+        info.clear()?;
         if reward.is_null() || terminated.is_null() || truncated.is_null() {
             return Err(CapiError::invalid_arg("null step output"));
         }
-        let (v, r, t, u, i) = rlmesh::binding::calls::remote_env_step(
-            unsafe { borrow_env(p) }?.get(),
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                value_ref(action)
-            }?
-            .clone(),
-            None,
-        )?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, into_handle(v))
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(reward, r)
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(terminated, t)
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(truncated, u)
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, into_handle(rlmesh::Value::Dict(i)))
-        }
+        let env = p.require("remote env")?;
+        let action = value_ref(&action)?.clone();
+        let (v, r, t, u, i) = env.call(|c| calls::remote_env_step(c, action, None))?;
+        obs.give(RLMeshValue::new(v))?;
+        reward.write(r)?;
+        terminated.write(t)?;
+        truncated.write(u)?;
+        info.give(RLMeshValue::new(rlmesh::Value::Dict(i)))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_remote_vector_env_reset(
-    p: *mut RLMeshRemoteVectorEnv,
+    p: Handle<RLMeshRemoteVectorEnv>,
     seeds: *const i64,
     len: usize,
-    options: *const RLMeshValue,
-    obs: *mut *mut RLMeshValue,
-    info: *mut *mut RLMeshValue,
+    options: Handle<RLMeshValue>,
+    obs: Out<*mut RLMeshValue>,
+    info: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, std::ptr::null_mut())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, std::ptr::null_mut())
-        }?;
+        obs.clear()?;
+        info.clear()?;
         let seed = if seeds.is_null() {
             if len != 0 {
                 return Err(CapiError::invalid_arg("null seeds with nonzero length"));
@@ -519,37 +277,27 @@ pub unsafe extern "C" fn rlmesh_remote_vector_env_reset(
             })
         };
         let options = ffi::dict(options)?;
-        let (v, i) = rlmesh::binding::calls::remote_vector_env_reset(
-            unsafe { borrow_vector(p) }?.get(),
-            seed,
-            options.as_ref(),
-            None,
-        )?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, into_handle(v))
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, into_handle(rlmesh::Value::Dict(i)))
-        }
+        let (v, i) = p
+            .require("remote vector env")?
+            .call(|c| calls::remote_vector_env_reset(c, seed, options.as_ref(), None))?;
+        obs.give(RLMeshValue::new(v))?;
+        info.give(RLMeshValue::new(rlmesh::Value::Dict(i)))
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_remote_vector_env_step(
-    p: *mut RLMeshRemoteVectorEnv,
-    actions: *const RLMeshValue,
-    obs: *mut *mut RLMeshValue,
-    rewards: *mut f64,
-    terminated: *mut bool,
-    truncated: *mut bool,
+    p: Handle<RLMeshRemoteVectorEnv>,
+    actions: Handle<RLMeshValue>,
+    obs: Out<*mut RLMeshValue>,
+    rewards: Out<f64>,
+    terminated: Out<bool>,
+    truncated: Out<bool>,
     cap: usize,
-    len: *mut usize,
-    info: *mut *mut RLMeshValue,
+    len: Out<usize>,
+    info: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        let h = unsafe { p.as_ref() }
-            .ok_or_else(|| CapiError::invalid_arg("null remote vector env"))?;
+        let h = p.require("remote vector env")?;
         let n = usize::try_from(h.common.num_envs)
             .map_err(|_| CapiError::invalid_arg("num_envs exceeds size_t"))?;
         if cap < n
@@ -562,42 +310,17 @@ pub unsafe extern "C" fn rlmesh_remote_vector_env_step(
         {
             return Err(CapiError::invalid_arg("step buffers must cover num_envs"));
         }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, std::ptr::null_mut())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, std::ptr::null_mut())
-        }?;
-        let (v, r, t, u, i) = rlmesh::binding::calls::remote_vector_env_step(
-            unsafe { borrow_vector(p) }?.get(),
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                value_ref(actions)
-            }?
-            .clone(),
-            None,
-        )?;
+        obs.clear()?;
+        info.clear()?;
+        let actions = value_ref(&actions)?.clone();
+        let (v, r, t, u, i) = h.call(|c| calls::remote_vector_env_step(c, actions, None))?;
         if r.len() != n || t.len() != n || u.len() != n {
             return Err(rlmesh::Error::Protocol("vector reply has wrong lane count".into()).into());
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(r.as_ptr(), rewards, n);
-            std::ptr::copy_nonoverlapping(t.as_ptr(), terminated, n);
-            std::ptr::copy_nonoverlapping(u.as_ptr(), truncated, n);
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(len, n)
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(obs, into_handle(v))
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(info, into_handle(rlmesh::Value::Dict(i)))
-        }
+        rewards.copy_from(&r, cap, len)?;
+        terminated.copy_from(&t, cap, len)?;
+        truncated.copy_from(&u, cap, len)?;
+        obs.give(RLMeshValue::new(v))?;
+        info.give(RLMeshValue::new(rlmesh::Value::Dict(i)))
     })
 }

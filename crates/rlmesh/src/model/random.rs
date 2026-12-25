@@ -1,5 +1,4 @@
-//! The random baseline (`RANDOM_SAMPLE`) as a model a run or a binding
-//! drives.
+#![allow(missing_docs)]
 
 use std::collections::HashMap;
 
@@ -10,8 +9,7 @@ use super::handler::ModelHandler;
 use super::types::ModelObservation;
 use crate::{Error, Result};
 
-/// Samples the env's action space, reproducibly per predict of a seeded
-/// episode.
+/// Reproducible per predict of a seeded episode.
 #[derive(Default)]
 pub struct RandomSampleHandler {
     predicts: HashMap<String, u64>,
@@ -19,6 +17,10 @@ pub struct RandomSampleHandler {
 
 #[async_trait]
 impl ModelHandler for RandomSampleHandler {
+    async fn drives(&mut self) -> Result<crate::lockstep::robot_env::Drives> {
+        Ok(crate::lockstep::robot_env::Drives::NoSpec)
+    }
+
     async fn predict(&mut self, observation: ModelObservation) -> Result<Vec<SpaceValue>> {
         let space = observation
             .env_contract

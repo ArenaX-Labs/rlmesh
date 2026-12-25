@@ -1,3 +1,5 @@
+#![allow(missing_docs)]
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,88 +14,24 @@ use async_trait::async_trait;
 
 use super::handler::ModelHandler;
 use crate::lockstep::GymError;
-use crate::lockstep::robot_env::RobotContract;
-use crate::lockstep::view::{GymView, ViewStep};
 use crate::value::meta_codec;
-use crate::{Error, Result, binding::spaces};
+use crate::{Error, Result};
+use rlmesh_spaces as spaces;
 
 pub(crate) struct LocalRun {
     pub(crate) address: String,
     pub(crate) episodes: u64,
     pub(crate) base_seed: Option<i64>,
     pub(crate) seed_key: Option<String>,
-    pub(crate) start: Option<crate::run::routes::RouteStart>,
+    pub(crate) start: Option<crate::run::routes::Arrival>,
     pub(crate) seeds: Vec<i64>,
     pub(crate) trial_index_base: Option<u64>,
     pub(crate) max_episode_steps: Option<i64>,
     pub(crate) max_episode_seconds: Option<f64>,
     pub(crate) close_env: bool,
     pub(crate) clock: crate::run::runtime::ModelClock,
-    /// The pair suites and post-quantum integrity override of a dial by address.
+    /// The suites, and whether integrity-only payloads are accepted with post-quantum ones.
     pub(crate) pair: (Option<crate::PairSuites>, bool),
-}
-
-pub(super) async fn run_local<H>(
-    handler: &mut H,
-    options: super::worker::RunLocalOptions,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn RuntimeHooks>,
-) -> Result<RuntimeReport>
-where
-    H: ModelHandler + 'static,
-{
-    run_local_declared(handler, options, Declared::default(), cancellation, hooks).await
-}
-
-/// What a model declares about its chunks, for a run that knows its declaration.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Declared {
-    pub(crate) model_chunk: Option<u32>,
-    pub(crate) has_chunk: Option<bool>,
-}
-
-pub(crate) async fn run_local_declared<H>(
-    handler: &mut H,
-    options: super::worker::RunLocalOptions,
-    declared: Declared,
-    cancellation: tokio_util::sync::CancellationToken,
-    hooks: Arc<dyn RuntimeHooks>,
-) -> Result<RuntimeReport>
-where
-    H: ModelHandler + 'static,
-{
-    let episodes = options.episode_budget()?;
-    let stepped = match options.clock {
-        crate::Clock::Stepped(stepped) => stepped,
-        crate::Clock::Wall(wall) => return Err(crate::clock::wall_refusal(&wall)),
-    };
-    let plan = crate::clock::ClockPlan {
-        stepped,
-        default_replan: None,
-        model_chunk: declared.model_chunk,
-        has_chunk: declared.has_chunk,
-    };
-    plan.check_known()?;
-    plan.warn_known_unchunked()?;
-    let clock = crate::run::runtime::ModelClock { plan };
-    if episodes == 0 {
-        return Ok(empty_report());
-    }
-    let run = LocalRun {
-        address: options.env_address.as_str(),
-        episodes,
-        base_seed: options.base_seed,
-        seed_key: None,
-        start: None,
-        seeds: options.episode_seeds,
-        trial_index_base: options.trial_index_base,
-        max_episode_steps: options.max_episode_steps,
-        max_episode_seconds: options.max_episode_seconds,
-        close_env: options.close_env,
-        clock,
-        pair: (None, false),
-    };
-    drive_local(handler, run, cancellation, hooks, &|_| {}).await
 }
 
 pub(crate) async fn drive_local<H>(
@@ -107,18 +45,17 @@ where
     H: ModelHandler + 'static,
 {
     let start = options.start.take();
-    let Route {
+    let ConnectedEnv {
         env,
         contract: env_contract,
         num_envs,
         subset_step,
-        defaults,
+        driver_defaults,
     } = match &start {
-        Some(start) => {
-            crate::run::routes::connect_with_retry(start.connect_timeout, &cancellation, || {
-                connect_env(&options)
-            })
-            .await?
+        Some(_) => {
+            let timeout = crate::run::routes::CONNECT_TIMEOUT;
+            crate::run::routes::connect_with_retry(timeout, &cancellation, || connect_env(&options))
+                .await?
         }
         None => tokio::select! {
             biased;
@@ -165,7 +102,7 @@ where
         env_id,
         env_component_id: "local-env".to_string(),
         model_component_id: "local-model".to_string(),
-        driver_defaults: defaults,
+        driver_defaults,
         env_contract: env_contract.clone(),
         num_envs,
         base_seed: options.base_seed,
@@ -180,8 +117,8 @@ where
         subset_step,
         limits: Default::default(),
     };
-    if let Some(start) = start {
-        start.arrival.arrive(&cancellation).await;
+    if let Some(arrival) = start {
+        arrival.arrive(&cancellation).await;
     }
     let mut closing = env.clone();
     let report = RuntimeDriver::new(spec, env, handler, env_contract, hooks)
@@ -199,193 +136,48 @@ where
     })
 }
 
-/// A lockstep env connected for the runtime driver
-/// ([`LockstepEnv::connect`]): the env, and what the connection learned.
 pub struct ConnectedEnv {
-    /// The env, for [`RuntimeDriver::new`].
     pub env: LockstepEnv,
-    /// Its contract, for [`RuntimeDriver::new`] and
-    /// [`RuntimeSessionSpec::env_contract`].
     pub contract: spaces::EnvContract,
-    /// Its lanes (at least 1): [`RuntimeSessionSpec::num_envs`].
     pub num_envs: usize,
-    /// Its lanes reset and step individually:
-    /// [`RuntimeSessionSpec::subset_step`].
     pub subset_step: bool,
     driver_defaults: DriverDefaults,
 }
 
 impl ConnectedEnv {
-    /// What a run assumes for this env when it does not say otherwise, for
-    /// [`RuntimeSessionSpec::driver_defaults`]: what the env published, else
-    /// [`DriverDefaults::unpublished`].
+    /// What the env published, else [`DriverDefaults::unpublished`].
     pub fn driver_defaults(&self) -> &DriverDefaults {
         &self.driver_defaults
     }
 }
 
-struct Route {
-    env: DrivenEnv,
-    contract: spaces::EnvContract,
-    num_envs: usize,
-    subset_step: bool,
-    defaults: DriverDefaults,
+async fn connect_env(options: &LocalRun) -> Result<ConnectedEnv> {
+    if let Some(why) = crate::address::refusal(&options.address, "env") {
+        return Err(Error::invalid_argument(format!("Model.run: {why}")));
+    }
+    if options.close_env {
+        return Err(Error::invalid_argument(
+            "close_env=True on a session address is gone in rlmesh 0.2: the env belongs \
+             to its serving process; an owner shutdown is server.shutdown() there",
+        ));
+    }
+    let connect = crate::lockstep::ConnectOptions {
+        suites: options.pair.0.clone(),
+        post_quantum_integrity: options.pair.1,
+        ..crate::lockstep::ConnectOptions::default()
+    };
+    // Boxed: held inline, the connect future overflows the stack of a run nested in a hook.
+    Box::pin(LockstepEnv::connect(&options.address, connect))
+        .await
+        .map_err(|err| crate::env::client::no_env_at(&options.address, err))
 }
 
-async fn connect_env(options: &LocalRun) -> Result<Route> {
-    {
-        if let Some(why) = crate::address::bare_port(&options.address) {
-            return Err(Error::invalid_argument(format!(
-                "Model.run({:?}): {why}",
-                options.address
-            )));
-        }
-        if !crate::address::is_v2(&options.address) {
-            return Err(Error::invalid_argument(format!(
-                "Model.run({:?}): a v1 env endpoint, which rlmesh 0.2 no longer dials; \
-                 serve the env at a session address (EnvServer(env, \":0/name\")) and run \
-                 against that, or pass the env object itself",
-                crate::address::redact(&options.address)
-            )));
-        }
-        if options.close_env {
-            return Err(Error::invalid_argument(
-                "close_env=True on a session address is gone in rlmesh 0.2: the env belongs \
-                 to its serving process; an owner shutdown is server.shutdown() there",
-            ));
-        }
-        // Boxed: held inline, the connect future overflows the stack of a run nested in a hook.
-        let connect = crate::lockstep::ConnectOptions {
-            suites: options.pair.0.clone(),
-            post_quantum_integrity: options.pair.1,
-            ..crate::lockstep::ConnectOptions::default()
-        };
-        let target = Box::pin(crate::lockstep::connect_model(&options.address, connect))
-            .await
-            .map_err(crate::env::client::lockstep_error)?;
-        match target {
-            crate::lockstep::ModelTarget::Gym(client) => {
-                let connected = LockstepEnv::connected(client)?;
-                Ok(Route {
-                    env: DrivenEnv::Lockstep(connected.env),
-                    contract: connected.contract,
-                    num_envs: connected.num_envs,
-                    subset_step: connected.subset_step,
-                    defaults: connected.driver_defaults,
-                })
-            }
-            crate::lockstep::ModelTarget::Robot { view, robot } => {
-                let robot = RobotEnv::new(robot.as_str(), *view)?;
-                Ok(Route {
-                    contract: robot.contract.contract.clone(),
-                    env: DrivenEnv::Robot(robot),
-                    num_envs: 1,
-                    subset_step: false,
-                    defaults: DriverDefaults::unpublished(),
-                })
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) enum DrivenEnv {
-    Lockstep(LockstepEnv),
-    Robot(RobotEnv),
-}
-
-#[async_trait]
-impl RuntimeEnv for DrivenEnv {
-    async fn reset(
-        &mut self,
-        request: EnvResetRequest,
-    ) -> std::result::Result<RuntimeEnvReset, RuntimeError> {
-        match self {
-            Self::Lockstep(env) => env.reset(request).await,
-            Self::Robot(env) => env.reset(request).await,
-        }
-    }
-
-    async fn step(
-        &mut self,
-        request: EnvStepRequest,
-    ) -> std::result::Result<RuntimeEnvStep, RuntimeError> {
-        match self {
-            Self::Lockstep(env) => env.step(request).await,
-            Self::Robot(env) => env.step(request).await,
-        }
-    }
-
-    async fn close(&mut self, timeout: Duration) -> std::result::Result<(), String> {
-        match self {
-            Self::Lockstep(env) => env.close(timeout).await,
-            Self::Robot(env) => env.close(timeout).await,
-        }
-    }
-
-    fn plays(&self) -> bool {
-        match self {
-            Self::Lockstep(env) => env.plays(),
-            Self::Robot(env) => env.plays(),
-        }
-    }
-
-    fn plans(&self) -> bool {
-        match self {
-            Self::Lockstep(env) => env.plans(),
-            Self::Robot(env) => env.plans(),
-        }
-    }
-
-    fn request_limit(&self) -> u64 {
-        match self {
-            Self::Lockstep(env) => env.request_limit(),
-            Self::Robot(env) => env.request_limit(),
-        }
-    }
-
-    async fn play(
-        &mut self,
-        request: EnvPlayRequest,
-        ticks: tokio::sync::mpsc::UnboundedSender<RuntimeEnvTick>,
-    ) -> std::result::Result<PlayEnded, RuntimeError> {
-        match self {
-            Self::Lockstep(env) => env.play(request, ticks).await,
-            Self::Robot(env) => env.play(request, ticks).await,
-        }
-    }
-
-    async fn render(
-        &mut self,
-        lane: u32,
-    ) -> std::result::Result<Option<bytes::Bytes>, RuntimeError> {
-        match self {
-            Self::Lockstep(env) => env.render(lane).await,
-            Self::Robot(env) => env.render(lane).await,
-        }
-    }
-
-    async fn plan(
-        &mut self,
-        env_indices: Vec<u32>,
-        actions: Vec<Vec<bytes::Bytes>>,
-    ) -> std::result::Result<(), RuntimeError> {
-        match self {
-            Self::Lockstep(env) => env.plan(env_indices, actions).await,
-            Self::Robot(env) => env.plan(env_indices, actions).await,
-        }
-    }
-}
-
-/// A lockstep env as the driver's env: resets and steps on leaf slabs,
-/// the env's own timing reported beside each answer.
 #[derive(Clone)]
 pub struct LockstepEnv {
     client: crate::lockstep::LockstepClient,
 }
 
 impl LockstepEnv {
-    /// The env `client` drives.
     pub fn new(client: crate::lockstep::LockstepClient) -> Self {
         Self { client }
     }
@@ -394,16 +186,8 @@ impl LockstepEnv {
         &self.client
     }
 
-    /// Connects to the lockstep env at the participant address `address` for the runtime
-    /// driver, checking what `Model.run` checks before it drives one: an autoreset mode and
-    /// spaces the driver represents, and edition values it can read.
-    ///
-    /// # Errors
-    /// [`ErrorExt::is_transient`](crate::ext::ErrorExt::is_transient) says
-    /// whether retrying can succeed: a host not
-    /// listening yet or an env not joined yet is transient; a key the host
-    /// refuses, malformed edition values, or a contract the driver
-    /// cannot represent is final.
+    /// [`ErrorExt::is_transient`](crate::ext::ErrorExt::is_transient) says whether a retry can
+    /// succeed: a host that does not listen yet is transient, a refused key is final.
     pub async fn connect(
         address: &str,
         options: crate::lockstep::ConnectOptions,
@@ -411,10 +195,6 @@ impl LockstepEnv {
         let client = crate::lockstep::connect(address, options)
             .await
             .map_err(crate::env::client::lockstep_error)?;
-        Self::connected(client)
-    }
-
-    fn connected(client: crate::lockstep::LockstepClient) -> Result<ConnectedEnv> {
         let info = client.info();
         if info.contract.autoreset_mode == spaces::types::AutoresetMode::SameStep {
             return Err(Error::invalid_argument(
@@ -433,20 +213,19 @@ impl LockstepEnv {
     }
 
     fn timing(&self) -> (Option<u64>, crate::timing::EndpointPhases) {
-        let Some(timing) = self.client.last_timing() else {
-            return (None, crate::timing::EndpointPhases::default());
-        };
-        (
-            timing.total_ns,
-            crate::timing::EndpointPhases {
-                decode_ns: timing.decode_ns.unwrap_or(0),
-                user_ns: timing.user_ns.unwrap_or(0),
-                encode_ns: timing.encode_ns.unwrap_or(0),
-                queue_ns: timing.queue_ns.unwrap_or(0),
-                lane_skew_ns: timing.lane_skew_ns,
-                ..crate::timing::EndpointPhases::default()
-            },
-        )
+        let timing = self.client.last_timing().unwrap_or_default();
+        (timing.total_ns, env_phases(&timing))
+    }
+}
+
+fn env_phases(timing: &rlmesh_session::wire::EndpointTiming) -> crate::timing::EndpointPhases {
+    crate::timing::EndpointPhases {
+        decode_ns: timing.decode_ns.unwrap_or(0),
+        user_ns: timing.user_ns.unwrap_or(0),
+        encode_ns: timing.encode_ns.unwrap_or(0),
+        queue_ns: timing.queue_ns.unwrap_or(0),
+        lane_skew_ns: timing.lane_skew_ns,
+        ..crate::timing::EndpointPhases::default()
     }
 }
 
@@ -534,15 +313,7 @@ impl RuntimeEnv for LockstepEnv {
             observe_stop: true,
         };
         let mut out = |tick: crate::lockstep::LeafTick| {
-            let timing = tick.timing;
-            let phases = crate::timing::EndpointPhases {
-                decode_ns: timing.decode_ns.unwrap_or(0),
-                user_ns: timing.user_ns.unwrap_or(0),
-                encode_ns: timing.encode_ns.unwrap_or(0),
-                queue_ns: timing.queue_ns.unwrap_or(0),
-                lane_skew_ns: timing.lane_skew_ns,
-                ..crate::timing::EndpointPhases::default()
-            };
+            let phases = env_phases(&tick.timing);
             ticks
                 .send(RuntimeEnvTick {
                     offset: tick.offset,
@@ -553,7 +324,7 @@ impl RuntimeEnv for LockstepEnv {
                         terminated: tick.terminated,
                         truncated: tick.truncated,
                         infos: tick.info.as_ref().map(meta_codec::lowered),
-                        endpoint_total_ns: timing.total_ns,
+                        endpoint_total_ns: tick.timing.total_ns,
                         phases,
                     },
                     renders: tick.renders,
@@ -599,139 +370,17 @@ impl RuntimeEnv for LockstepEnv {
     }
 }
 
-/// A lockstep robot as the driver's env: one lane, its action vector split
-/// over its commanded parts ([`RobotContract`]).
-#[derive(Clone)]
-pub(crate) struct RobotEnv {
-    view: Arc<GymView>,
-    contract: Arc<RobotContract>,
-    observation: Arc<spaces::SpaceSpec>,
-}
-
-impl RobotEnv {
-    fn new(robot: &str, view: GymView) -> Result<Self> {
-        let contract =
-            RobotContract::of(robot, &view).map_err(crate::env::client::lockstep_error)?;
-        let observation = contract
-            .contract
-            .observation_space
-            .clone()
-            .unwrap_or_default();
-        Ok(Self {
-            view: Arc::new(view),
-            contract: Arc::new(contract),
-            observation: Arc::new(observation),
-        })
-    }
-
-    fn outcome(
-        &self,
-        operation: &'static str,
-        step: ViewStep,
-    ) -> std::result::Result<(Vec<bytes::Bytes>, Option<rlmesh_spaces::MetaMap>), RuntimeError>
-    {
-        let failed =
-            |error: Error| RuntimeError::env_rpc_with_recoverability(operation, 0, false, error);
-        let (observation, info) = crate::env::client::view_outcome(step).map_err(failed)?;
-        let observation =
-            rlmesh_spaces::leaves::encode_leaf_slab(&[observation], &self.observation)
-                .map_err(|e| failed(Error::Protocol(e.to_string())))?;
-        Ok((observation, Some(meta_codec::lowered(&info))))
-    }
-}
-
-#[async_trait]
-impl RuntimeEnv for RobotEnv {
-    async fn reset(
-        &mut self,
-        request: EnvResetRequest,
-    ) -> std::result::Result<RuntimeEnvReset, RuntimeError> {
-        let options = crate::env::client::view_options(request.options);
-        let step = self
-            .view
-            .reset(request.seeds.first().map(|s| *s as u64), &options)
-            .await
-            .map_err(|e| lockstep_runtime_error("env.reset", e))?;
-        let (observation, infos) = self.outcome("env.reset", step)?;
-        Ok(RuntimeEnvReset {
-            observation,
-            infos,
-            endpoint_total_ns: None,
-            phases: crate::timing::EndpointPhases::default(),
-        })
-    }
-
-    async fn step(
-        &mut self,
-        request: EnvStepRequest,
-    ) -> std::result::Result<RuntimeEnvStep, RuntimeError> {
-        let [vector] = request.action.as_slice() else {
-            return Err(lockstep_runtime_error(
-                "env.step",
-                GymError::Value(format!(
-                    "{} action leaves, the robot takes one vector",
-                    request.action.len()
-                )),
-            ));
-        };
-        let actions = self
-            .contract
-            .actions(vector)
-            .map_err(|e| lockstep_runtime_error("env.step", e))?;
-        let step = self
-            .view
-            .step(&actions)
-            .await
-            .map_err(|e| lockstep_runtime_error("env.step", e))?;
-        let (reward, terminated, truncated) = (step.reward, step.terminated, step.truncated);
-        let (observation, infos) = self.outcome("env.step", step)?;
-        Ok(RuntimeEnvStep {
-            observation,
-            rewards: vec![reward],
-            terminated: vec![terminated],
-            truncated: vec![truncated],
-            infos,
-            endpoint_total_ns: None,
-            phases: crate::timing::EndpointPhases::default(),
-        })
-    }
-
-    async fn close(&mut self, timeout: Duration) -> std::result::Result<(), String> {
-        tokio::time::timeout(timeout, self.view.close())
-            .await
-            .map_err(|_| format!("the lockstep robot's view did not detach within {timeout:?}"))
-    }
-}
-
 fn lockstep_runtime_error(operation: &'static str, error: GymError) -> RuntimeError {
     let recoverable = error.is_recoverable();
     let source = match error {
         GymError::Env(error) => Error::Environment(error),
         GymError::Timeout(t) => Error::Timeout(t, None),
         GymError::Closed(why) => Error::Connection(why),
+        GymError::Session(_) if error.is_transient() => Error::Connection(error.to_string()),
         GymError::Stopped => Error::Connection(error.to_string()),
         other => Error::Protocol(other.to_string()),
     };
     RuntimeError::env_rpc_with_recoverability(operation, 0, recoverable, source)
-}
-
-/// Refuses, before the first reset, a model that cannot be known to compute the chunks an env of
-/// `env_chunk` ticks needs ahead.
-pub(crate) fn empty_report() -> RuntimeReport {
-    RuntimeReport {
-        session_id: format!("local-{}", std::process::id()),
-        env_id: String::new(),
-        total_steps: 0,
-        total_episodes: 0,
-        episodes: Vec::new(),
-        telemetry: crate::run::runtime::telemetry::Snapshot {
-            horizon: crate::run::runtime::telemetry::Horizon::Session,
-            rows: Vec::new(),
-        },
-        advisories: Vec::new(),
-        clock: None,
-        transport: None,
-    }
 }
 
 fn run_error(error: RuntimeError) -> Error {
@@ -812,17 +461,42 @@ mod tests {
     use futures::FutureExt;
 
     use super::*;
+    use crate::run::runtime::NoopRuntimeHooks;
+
+    fn one_episode(address: &str) -> LocalRun {
+        LocalRun {
+            address: address.into(),
+            episodes: 1,
+            base_seed: None,
+            seed_key: None,
+            start: None,
+            seeds: Vec::new(),
+            trial_index_base: None,
+            max_episode_steps: None,
+            max_episode_seconds: None,
+            close_env: false,
+            clock: crate::run::runtime::ModelClock {
+                plan: crate::clock::ClockPlan {
+                    stepped: crate::Clock::stepped(),
+                    default_replan: None,
+                    model_chunk: None,
+                    has_chunk: None,
+                },
+            },
+            pair: (None, false),
+        }
+    }
 
     #[tokio::test]
     async fn a_cancelled_run_does_not_wait_for_an_env_that_never_answers() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let (_, key) = rlmesh_session::address::launch_identity().unwrap();
         let address = format!("{}#{key}/env", listener.local_addr().unwrap());
-        let options = super::super::worker::RunLocalOptions::parse(&address).unwrap();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let mut handler = crate::model::random::RandomSampleHandler::default();
-        let hooks = Arc::new(crate::run::runtime::NoopRuntimeHooks);
-        let run = run_local(&mut handler, options, cancellation.clone(), hooks);
+        let hooks = Arc::new(NoopRuntimeHooks);
+        let run = one_episode(&address);
+        let run = drive_local(&mut handler, run, cancellation.clone(), hooks, &|_| {});
         let mut run = Box::pin(run);
         assert!(run.as_mut().now_or_never().is_none(), "it is connecting");
         cancellation.cancel();
@@ -830,7 +504,6 @@ mod tests {
         assert_eq!(ended.unwrap_err(), Error::Cancelled);
     }
 
-    /// A model whose route is never resolved, as when its server does not answer.
     struct Silent(Arc<tokio::sync::Notify>);
 
     #[async_trait::async_trait]
@@ -864,12 +537,12 @@ mod tests {
         let env = crate::run::tests::Steps::new();
         let server = crate::EnvServer::new(env, crate::EnvServerOptions::default()).unwrap();
         server.start().unwrap();
-        let options = super::super::worker::RunLocalOptions::parse(server.address()).unwrap();
         let asked = Arc::new(tokio::sync::Notify::new());
         let mut handler = Arc::new(Silent(asked.clone()));
         let cancellation = tokio_util::sync::CancellationToken::new();
-        let hooks = Arc::new(crate::run::runtime::NoopRuntimeHooks);
-        let run = run_local(&mut handler, options, cancellation.clone(), hooks);
+        let hooks = Arc::new(NoopRuntimeHooks);
+        let run = one_episode(server.address());
+        let run = drive_local(&mut handler, run, cancellation.clone(), hooks, &|_| {});
         let cancel = async {
             asked.notified().await;
             cancellation.cancel();
@@ -877,5 +550,32 @@ mod tests {
         let (ended, ()) = tokio::join!(run, cancel);
         assert_eq!(ended.unwrap_err(), Error::Cancelled);
         server.shutdown_async().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_base_seed_derives_the_same_reset_seeds_in_every_process() {
+        let env = crate::run::tests::Steps::new();
+        let resets = Arc::clone(&env.resets);
+        let server = crate::EnvServer::new(env, crate::EnvServerOptions::default()).unwrap();
+        server.start().unwrap();
+        let run = LocalRun {
+            episodes: 2,
+            base_seed: Some(4242),
+            ..one_episode(server.address())
+        };
+        let mut handler = crate::model::random::RandomSampleHandler::default();
+        let never = tokio_util::sync::CancellationToken::new();
+        drive_local(
+            &mut handler,
+            run,
+            never,
+            Arc::new(NoopRuntimeHooks),
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        server.shutdown_async().await.unwrap();
+        let seeds: Vec<_> = resets.lock().unwrap().iter().map(|reset| reset.0).collect();
+        assert_eq!(seeds, [Some(3_549_056_084), Some(3_732_510_325)]);
     }
 }

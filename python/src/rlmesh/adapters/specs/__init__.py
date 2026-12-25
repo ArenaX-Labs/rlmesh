@@ -1,9 +1,4 @@
-"""Declarative spec dataclasses and their vocabulary types, by side.
-
-The env side tags (:class:`EnvTags` + the ``*Tag`` leaves plus :class:`Split`);
-the model side fully specifies (:class:`ModelSpec` + the bare leaves
-:class:`Image`/:class:`State`/:class:`Concat`/:class:`Text`/:class:`Custom`).
-"""
+"""The declarations of both sides: :class:`EnvTags` tags, :class:`ModelSpec` specifies."""
 
 from .action import Action, Actuator
 from .custom_encoding import CustomEncoding, RotationTransform

@@ -1,6 +1,6 @@
 use core::time::Duration;
 
-use crate::wire::{FieldLimit, FieldSpec, MergePolicy};
+use crate::wire::{FieldLimit, FieldSpec};
 
 use super::*;
 
@@ -13,7 +13,6 @@ fn command(fields: Vec<FieldSpec>, limits: Vec<FieldLimit>, binary: bool) -> Com
         hold_max: Duration::from_millis(100),
         max_action_age: Duration::from_millis(200),
         max_clock_error: Duration::from_millis(50),
-        merge: MergePolicy::Replace,
         reference: "current".into(),
         group: None,
         binary,

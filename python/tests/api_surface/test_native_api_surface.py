@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import json
 import re
 from pathlib import Path
@@ -227,6 +228,7 @@ C_INCLUDE = "crates/rlmesh-capi/include"
 CPP_INCLUDE = "cpp/include"
 
 
+@functools.cache
 def _header(header: str, language: str, standard: str, namespace: str | None):
     modules = collect_header_api_surface(
         repo_root=REPO_ROOT,
@@ -702,15 +704,3 @@ def test_cpp_constructor_parameter_names() -> None:
         m.signature for m in exports["spaces::Space"].members if m.kind == "constructor"
     ]
     assert "explicit Space(const SpaceSpec& spec)" in constructors
-
-
-def test_rust_exports_retain_aliases_for_parity_inventory(tmp_path: Path) -> None:
-    (tmp_path / "rlmesh.json").write_text(json.dumps(_minimal_rustdoc()))
-    modules = collect_rust_api_surface(
-        repo_root=REPO_ROOT,
-        config=RustSurfaceConfig("rlmesh", "Stable", (), "", None),
-        json_dir=tmp_path,
-    )
-    export = next(e for m in modules for e in m.exports if e.name == "RemoteEnv")
-    assert export.qualified_name == "rlmesh::env::RemoteEnv"
-    assert export.aliases == ["rlmesh::RemoteEnv"]

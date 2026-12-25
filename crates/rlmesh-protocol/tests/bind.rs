@@ -515,6 +515,21 @@ fn inline(json: &str, robot_name: &str) -> Result<Binding, BindError> {
     )
 }
 
+#[test]
+fn a_bound_shorter_than_the_time_between_starts_is_delivered_often_enough_to_meet() {
+    let delivery = |bound_ms: u32| {
+        let json = format!(
+            r#"{{"hz": 1.25, "inputs": {{"ft": {{"kind": "wrench", "at": "wrist/ft",
+                "max_age_ms": {bound_ms}}}}}}}"#
+        );
+        let c = inline(&json, "ur10e").expect("bound").contracts[0].clone();
+        (c.mode, c.delivery_hz)
+    };
+    assert_eq!(delivery(800), (ContractMode::Latest, 1.25));
+    assert_eq!(delivery(200), (ContractMode::Latest, 10.0));
+    assert_eq!(delivery(3), (ContractMode::Every, 500.0));
+}
+
 fn refusal_text(json: &str, robot_name: &str) -> String {
     match inline(json, robot_name) {
         Ok(b) => panic!("bound:\n{b}"),
@@ -689,9 +704,9 @@ fn mismatches_with_no_conversion_are_incompatible() {
         ),
         (
             r#"{"hz": 20, "inputs": {"ft": {"kind": "wrench", "at": "wrist/ft",
-                "max_age_ms": 5}}}"#,
+                "max_age_ms": 1}}}"#,
             "ur10e",
-            "max_age_ms 5 is below the 50 ms between samples of latest@20",
+            "max_age_ms 1 is below the 2 ms between samples of every@500",
         ),
         (
             r#"{"hz": 20, "inputs": {"ft": {"kind": "wrench", "at": "wrist/ft", "history": 50,

@@ -20,11 +20,10 @@ typedef struct rlmesh_txq {
   rlmesh_txq_item_t* head;
   rlmesh_txq_item_t* tail;
   size_t bytes;
-  /* Bytes the send task took out and has not finished sending. */
+  /* Taken out and not sent yet. */
   size_t inflight;
   size_t cap;
-  /* Publications dropped to keep to `cap`, and samples a newer one on the same
-   * key replaced (counted in `dropped` too). */
+  /* `dropped` counts the replaced ones too. */
   uint32_t dropped;
   uint32_t replaced;
 } rlmesh_txq_t;
@@ -33,8 +32,6 @@ static inline size_t rlmesh_txq_size(const rlmesh_txq_item_t* t) {
   return sizeof *t + t->key_len + t->len;
 }
 
-/* A publication of `len` bytes on `key` for class `class_`, or NULL without
- * memory. */
 static inline rlmesh_txq_item_t* rlmesh_txq_item(uint8_t class_, const char* key,
                                                  const uint8_t* payload, size_t len) {
   size_t key_len = strlen(key) + 1;
@@ -49,7 +46,7 @@ static inline rlmesh_txq_item_t* rlmesh_txq_item(uint8_t class_, const char* key
   return t;
 }
 
-/* Unlinks the item after `prev` (the head when `prev` is NULL) and frees it. */
+/* The head when `prev` is NULL. */
 static inline void rlmesh_txq_drop_after(rlmesh_txq_t* q, rlmesh_txq_item_t* prev) {
   rlmesh_txq_item_t* t = prev == NULL ? q->head : prev->next;
   if (prev == NULL) {
@@ -112,7 +109,6 @@ static inline bool rlmesh_txq_push(rlmesh_txq_t* q, rlmesh_txq_item_t* t) {
   return true;
 }
 
-/* The oldest publication, now the caller's, or NULL. */
 static inline rlmesh_txq_item_t* rlmesh_txq_pop(rlmesh_txq_t* q) {
   rlmesh_txq_item_t* t = q->head;
   if (t == NULL) return NULL;
@@ -123,8 +119,7 @@ static inline rlmesh_txq_item_t* rlmesh_txq_pop(rlmesh_txq_t* q) {
   return t;
 }
 
-/* Drops every publication of class `class_` waiting (not counted: they were
- * withdrawn, not crowded out). */
+/* Not counted as dropped: they were withdrawn, not crowded out. */
 static inline void rlmesh_txq_drop_class(rlmesh_txq_t* q, uint8_t class_) {
   rlmesh_txq_item_t* prev = NULL;
   for (rlmesh_txq_item_t* i = q->head; i != NULL;) {
@@ -139,8 +134,7 @@ static inline void rlmesh_txq_drop_class(rlmesh_txq_t* q, uint8_t class_) {
   }
 }
 
-/* Takes every publication waiting, now the caller's to send: they count against
- * the bound until rlmesh_txq_sent. */
+/* The caller's to send and free: they count against the bound until rlmesh_txq_sent. */
 static inline rlmesh_txq_item_t* rlmesh_txq_take(rlmesh_txq_t* q) {
   rlmesh_txq_item_t* list = q->head;
   q->inflight += q->bytes;
@@ -149,10 +143,8 @@ static inline rlmesh_txq_item_t* rlmesh_txq_take(rlmesh_txq_t* q) {
   return list;
 }
 
-/* What rlmesh_txq_take handed out is sent (or dropped). */
 static inline void rlmesh_txq_sent(rlmesh_txq_t* q) { q->inflight = 0; }
 
-/* Frees every publication waiting. */
 static inline void rlmesh_txq_clear(rlmesh_txq_t* q) {
   for (rlmesh_txq_item_t* t = rlmesh_txq_pop(q); t != NULL; t = rlmesh_txq_pop(q)) free(t);
 }

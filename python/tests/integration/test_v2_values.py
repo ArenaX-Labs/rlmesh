@@ -7,6 +7,8 @@ import sys
 import textwrap
 import threading
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -14,14 +16,16 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import rlmesh
+import rlmesh.jax
+import rlmesh.numpy
+import rlmesh.torch
 import torch
 from live_support import WAIT, wait_until
-from rlmesh import Tensor
-from rlmesh import realtime as neutral
-from rlmesh.jax import realtime as jax_realtime
-from rlmesh.numpy import realtime as numpy_realtime
-from rlmesh.realtime import Command, Safe, actions, inputs, parts
-from rlmesh.torch import realtime as torch_realtime
+from rlmesh import Tensor, parts
+from rlmesh.adapters import ACTION_JOINT_POS, Actuator
+from rlmesh.parts import Command, Safe
+from robots import driving
 
 DTYPES = (
     "bool",
@@ -48,7 +52,7 @@ VALUES = parts.Custom(
 JOINTS = parts.Joints(
     names=["a", "b"], hz=200, command=Command.POSITION, safe=Safe.HOLD
 )
-ARM = actions.joints("arm", command=Command.POSITION, hz=100, chunk=2)
+ARM = Actuator(ACTION_JOINT_POS, dim=2, labels=["a", "b"], unit=1)
 
 NO_ARRAY_LIBRARY = textwrap.dedent(
     """
@@ -67,65 +71,66 @@ NO_ARRAY_LIBRARY = textwrap.dedent(
 
     sys.meta_path.insert(0, Blocked())
 
-    from rlmesh import Tensor, realtime
-    from rlmesh.realtime import Command, Safe, actions, inputs, parts
-
-    COUNT = parts.Custom(kind="x/count", hz=200, fields={"n": parts.array("int32", 2)})
+    import rlmesh
+    from rlmesh import parts
 
 
     def described(value):
         return [type(value).__name__, value.dtype, memoryview(value).tolist()]
 
 
-    with realtime.Host() as host:
-        robot = realtime.Robot("bot", session=host)
+    with rlmesh.Host() as host:
+        robot = rlmesh.Robot("bot", session=host)
         arm = robot.add(
             "arm",
             parts.Joints(
-                names=["a", "b"], hz=200, command=Command.POSITION, safe=Safe.HOLD
+                names=["a", "b"],
+                hz=200,
+                command=parts.Command.POSITION,
+                safe=parts.Safe.HOLD,
             ),
         )
-        count = robot.add("count", COUNT)
+        count = robot.add(
+            "count",
+            parts.Custom(kind="x/count", hz=200, fields={"n": parts.array("int32", 2)}),
+        )
         robot.connect()
         robot.arm()
-        q = Tensor(struct.pack("2f", 0.5, -0.25), [2], "float32")
-        commands, observed, steps = [], [], []
+        q = rlmesh.Tensor(struct.pack("2f", 0.5, -0.25), [2], "float32")
+        commands, observed = [], []
         stop = threading.Event()
-        controller = realtime.Controller(
-            hz=20,
-            inputs={"q": inputs.joints("arm"), "n": inputs.of(COUNT, at="bot:count")},
-            actions={
-                "arm": actions.joints("arm", command=Command.POSITION, hz=100, chunk=2)
-            },
-            session=host,
-            name="lists",
-        )
 
         def loop():
-            rate = realtime.Rate(200)
+            rate = rlmesh.Rate(200)
             while not stop.is_set():
                 arm.publish(q)
                 count.publish([3, 4])
                 target = arm.due()
                 if target is not None and not commands:
-                    commands.append(target)
-                    controller.stop()
+                    commands.append((target, arm.tick.value))
                 rate.sleep()
 
+        class Commanded(Exception):
+            pass
+
         def predict(obs):
-            observed.append((obs["q"], obs["n"]))
-            return {"arm": [[0.125, 0.75], [0.125, 0.75]]}
+            if commands:
+                raise Commanded
+            observed.append(obs)
+            return rlmesh.Tensor(struct.pack("2f", 0.125, 0.75), [2], "float32")
 
         thread = threading.Thread(target=loop)
-        with controller:
-            controller.bind("bot")
-            thread.start()
-            controller.run(predict, on_step=steps.append, duration=30.0)
-        stop.set()
-        thread.join()
+        thread.start()
+        model = rlmesh.Model(predict, spec=rlmesh.NO_ADAPTER)
+        try:
+            model.run(robot.address, clock=rlmesh.Clock.wall(tick_hz=20))
+        except Commanded:
+            pass
+        finally:
+            stop.set()
+            thread.join()
         robot.close()
 
-    q, n = observed[-1]
     print(
         json.dumps(
             {
@@ -134,11 +139,10 @@ NO_ARRAY_LIBRARY = textwrap.dedent(
                     for m in sys.modules
                     if m.partition(".")[0] in ("numpy", "torch", "jax", "jaxlib")
                 ),
-                "q": described(q),
-                "n": described(n),
-                "command": described(commands[0]),
-                "tick": type(arm.tick.value).__name__,
-                "step": described(steps[0].actions["arm"]["pos"]),
+                "q": described(observed[-1]["arm"]),
+                "n": described(observed[-1]["count"]),
+                "command": described(commands[0][0]),
+                "tick": commands[0][1] is commands[0][0],
             }
         )
     )
@@ -146,7 +150,7 @@ NO_ARRAY_LIBRARY = textwrap.dedent(
 )
 
 
-def test_realtime_runs_a_loop_without_an_array_library() -> None:
+def test_a_robot_is_driven_without_an_array_library() -> None:
     result = subprocess.run(
         [sys.executable, "-c", NO_ARRAY_LIBRARY],
         capture_output=True,
@@ -155,31 +159,18 @@ def test_realtime_runs_a_loop_without_an_array_library() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    seen = json.loads(result.stdout.strip().splitlines()[-1])
-    assert seen == {
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == {
         "loaded": [],
         "q": ["Tensor", "float32", [0.5, -0.25]],
         "n": ["Tensor", "int32", [3, 4]],
         "command": ["Tensor", "float32", [0.125, 0.75]],
-        "tick": "Tensor",
-        "step": ["Tensor", "float32", [[0.125, 0.75], [0.125, 0.75]]],
+        "tick": True,
     }
-
-
-def test_a_backend_imports_its_realtime_only_when_asked() -> None:
-    code = (
-        "import sys, rlmesh.numpy, rlmesh.torch, rlmesh.jax\n"
-        "print(sorted(m for m in sys.modules if 'realtime' in m))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
-    assert result.stdout.strip() == "[]"
 
 
 @dataclass(frozen=True)
 class Backend:
-    module: Any
+    robot: type[rlmesh.Robot[Any]]
     array_type: type
     make: Callable[[Any, str], Any]
     listed: Callable[[Any], list[Any]]
@@ -192,16 +183,16 @@ def _torch(value: Any, dtype: str) -> Any:
 
 BACKENDS = {
     "numpy": Backend(
-        numpy_realtime,
+        rlmesh.numpy.Robot,
         np.ndarray,
         lambda v, d: np.asarray(v, np.dtype(d).newbyteorder(">")),
         lambda a: a.tolist(),
     ),
     "torch": Backend(
-        torch_realtime, torch.Tensor, _torch, lambda a: a.detach().tolist()
+        rlmesh.torch.Robot, torch.Tensor, _torch, lambda a: a.detach().tolist()
     ),
     "jax": Backend(
-        jax_realtime,
+        rlmesh.jax.Robot,
         cast("type", jax.Array),
         lambda v, d: jnp.asarray(v, d),
         lambda a: np.asarray(a).tolist(),
@@ -212,151 +203,148 @@ BACKENDS = {
 @pytest.mark.parametrize("name", list(BACKENDS))
 def test_a_backend_hands_out_and_takes_its_own_arrays(name: str) -> None:
     backend = BACKENDS[name]
-    realtime = backend.module
     count_part = parts.Custom(
         kind="x/count", hz=200, fields={"n": parts.array("int32")}
     )
-    with realtime.Host() as host:
-        robot = realtime.Robot("bot", session=host)
+    ticks: list[tuple[Any, Any]] = []
+    stop = threading.Event()
+    with rlmesh.Host() as host:
+        robot = backend.robot("bot", session=host)
         arm = robot.add("arm", JOINTS)
         count = robot.add("count", count_part)
-        robot.connect()
-        robot.arm()
-        commands: list[Any] = []
-        ticks: list[Any] = []
-        observed: list[Any] = []
-        steps: list[Any] = []
-        stop = threading.Event()
 
         def loop() -> None:
             q = backend.make([0.5, -0.25], "float32")
             n = backend.make(7, "int32")
-            rate = realtime.Rate(200)
+            rate = rlmesh.Rate(200)
             while not stop.is_set():
                 arm.publish(q)
                 count.publish(n)
                 target = arm.due()
                 if target is not None:
-                    commands.append(target)
-                    ticks.append(arm.tick)
+                    ticks.append((target, arm.tick))
                 rate.sleep()
 
-        def predict(obs: Any, controller: Any) -> dict[str, Any]:
-            observed.append((obs["q"], obs["n"], controller))
-            return {"arm": backend.make([[0.125, 0.75], [0.125, 0.75]], "float32")}
-
-        thread = threading.Thread(target=loop, daemon=True)
-        with realtime.Controller(
-            hz=20,
-            inputs={
-                "q": inputs.joints("arm"),
-                "n": inputs.of(count_part, at="bot:count"),
-            },
-            actions={"arm": ARM},
-            session=host,
-            name="model",
-        ) as controller:
-            controller.bind("bot")
+        with robot.connect(), Seen(robot.address) as seen:
+            robot.arm()
+            thread = threading.Thread(target=loop, daemon=True)
             thread.start()
-            running = threading.Thread(
-                target=lambda: controller.run(
-                    predict, on_step=steps.append, duration=WAIT
-                ),
-                daemon=True,
-            )
-            running.start()
-            wait_until("a command at the robot", lambda: bool(commands))
-            controller.stop()
-            running.join(WAIT)
-        stop.set()
-        thread.join(WAIT)
-        robot.close()
+            with driving(robot.address, [0.125, 0.75], ARM):
+                wait_until("a command at the robot", lambda: bool(ticks))
+                wait_until("both samples", lambda: bool(seen.observations))
+            stop.set()
+            thread.join(WAIT)
 
-    q, n, seen_by = observed[-1]
-    assert isinstance(seen_by, realtime.Controller)
-    assert isinstance(q, backend.array_type) and isinstance(n, backend.array_type)
-    assert backend.listed(q) == [0.5, -0.25]
-    assert backend.listed(n) == 7
-    command = commands[-1]
+    observed = seen.observations[-1]
+    assert np.asarray(observed["arm"]).tolist() == [0.5, -0.25]
+    assert np.asarray(observed["count"]).tolist() == 7
+    command, tick = ticks[-1]
     assert isinstance(command, backend.array_type)
     assert backend.listed(command) == [0.125, 0.75]
-    assert ticks[-1].value is command
-    assert isinstance(steps[0], realtime.Step)
-    sent = steps[0].actions["arm"]["pos"]
-    assert isinstance(sent, backend.array_type)
-    assert backend.listed(sent) == [[0.125, 0.75], [0.125, 0.75]]
+    assert tick.value is command
     if name == "numpy":
-        for value in (q, command, sent):
-            assert not value.flags.writeable and not value.flags.owndata
-            assert isinstance(value.base.obj, Tensor)
+        assert not command.flags.writeable and not command.flags.owndata
+        assert isinstance(command.base.obj, Tensor)
+
+
+class Seen:
+    def __init__(self, address: str) -> None:
+        self.observations: list[Any] = []
+        self._ended = threading.Event()
+        self._pool = ThreadPoolExecutor(1)
+        self._run = self._pool.submit(self._watch, address)
+
+    def _watch(self, address: str) -> None:
+        ended, observations = self._ended, self.observations
+
+        class Until(rlmesh.RunHooks):
+            def on_step(self, event: rlmesh.StepEvent) -> None:
+                if ended.is_set():
+                    raise rlmesh.StopRun
+
+        def predict(observation: Any) -> Any:
+            observations.append(observation)
+            return np.zeros(2, np.float32)
+
+        with closing(rlmesh.numpy.Model(predict, spec=rlmesh.NO_ADAPTER)) as model:
+            model.run(
+                address,
+                clock=rlmesh.Clock.wall(tick_hz=50),
+                mode="shadow",
+                duration=120,
+                hooks=Until(),
+            )
+
+    def __enter__(self) -> Seen:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._ended.set()
+        self._run.cancel()
+        self._pool.shutdown()
+        if not self._run.cancelled():
+            self._run.result(WAIT)
 
 
 @dataclass(frozen=True)
 class Loopback:
     parts: dict[str, Any]
-    viewers: dict[str, Any]
-    sender: Any
+    samples: dict[str, Any]
+    seen: Seen
+
+
+BLANK = {
+    "all": {dtype: np.zeros(8, dtype) for dtype in DTYPES},
+    "values": {"v": np.full(6, -1.0), "n": np.int32(-1)},
+}
 
 
 @pytest.fixture(scope="module")
 def loopback() -> Iterator[Loopback]:
-    with neutral.Host() as host:
-        robot = neutral.Robot("bot", session=host)
+    samples = {**BLANK, "task": "look", "arm": np.zeros(2)}
+    stop = threading.Event()
+    with rlmesh.Host() as host, ThreadPoolExecutor(1) as pool:
+        robot = rlmesh.Robot("bot", session=host)
         added = {
             "all": robot.add("all", ALL),
             "values": robot.add("values", VALUES),
             "task": robot.add("task", parts.Text()),
             "arm": robot.add("arm", JOINTS),
         }
-        robot.connect()
-        with (
-            neutral.Controller(
-                hz=10,
-                inputs={"all": inputs.of(ALL, at="bot:all")},
-                session=host,
-                name="all",
-            ) as all_viewer,
-            neutral.Controller(
-                hz=10,
-                inputs={"values": inputs.of(VALUES, at="bot:values")},
-                session=host,
-                name="values",
-            ) as values_viewer,
-            neutral.Controller(
-                hz=10, actions={"arm": ARM}, session=host, name="sender"
-            ) as sender,
-        ):
-            viewers = {"all": all_viewer, "values": values_viewer}
-            for controller in (*viewers.values(), sender):
-                controller.bind("bot")
-            yield Loopback(added, viewers, sender)
-        robot.close()
+
+        def publish() -> None:
+            while not stop.wait(0.01):
+                for path, sample in samples.items():
+                    added[path].publish(sample)
+
+        with robot.connect():
+            publishing = pool.submit(publish)
+            try:
+                with Seen(robot.address) as seen:
+                    yield Loopback(added, samples, seen)
+            finally:
+                stop.set()
+                publishing.result(WAIT)
 
 
-def _observe(loopback: Loopback, entry: str, publish: Callable[[], int | None]) -> Any:
-    """``entry`` as its viewer reads it once a sample ``publish`` sends arrives."""
-    viewer = loopback.viewers[entry]
-    first: list[int] = []
-    seen: list[Any] = []
+def _bytes(value: Any) -> dict[str, bytes]:
+    return {name: np.asarray(field).tobytes() for name, field in value.items()}
 
-    def arrived() -> bool:
-        seq = publish()
-        if not first and seq is not None:
-            first.append(seq)
-        if not first:
-            return False
-        try:
-            obs = viewer.observe()
-        except neutral.StartSkipped:
-            return False
-        seqs = obs.meta.seqs[entry]
-        if seqs is None or seqs[1] < first[0]:
-            return False
-        seen.append(obs[entry])
-        return True
 
-    wait_until(f"the viewer reading {entry}", arrived)
-    return seen[-1]
+def _observe(loopback: Loopback, path: str, sample: Mapping[str, Any]) -> Any:
+    # The blank first, so that an older reading is not taken for the new one.
+    observations, blank = loopback.seen.observations, _bytes(BLANK[path])
+
+    def reads_blank() -> bool:
+        return bool(observations) and _bytes(observations[-1][path]) == blank
+
+    loopback.samples[path] = BLANK[path]
+    wait_until(f"the blank {path}", reads_blank)
+    loopback.samples[path] = sample
+    wait_until(f"the sample of {path}", lambda: not reads_blank())
+    got = observations[-1][path]
+    loopback.samples[path] = BLANK[path]
+    return got
 
 
 def _source(dtype: str) -> Any:
@@ -379,9 +367,8 @@ def _source(dtype: str) -> Any:
             ],
             dtype,
         )
-    floats = [0.1, -2.5, 1 + 2**-11 + 2**-25, 65520.0, 1e300, -0.0, np.nan, -np.inf]
-    with np.errstate(over="ignore"):
-        return np.array(floats).astype(dtype)
+    floats = [0.1, -2.5, 1 + 2**-11 + 2**-25, 65504.0, 1e-7, -0.0, 1 / 3, 3.0]
+    return np.array(floats).astype(dtype)
 
 
 @pytest.mark.parametrize("source", DTYPES)
@@ -400,12 +387,13 @@ def test_publish_casts_as_numpy_casts_same_kind(
                 str(refused.value)
                 == f"all.{target}: cannot publish {source} as {target}"
             )
-    sample = {**zeros, **dict.fromkeys(allowed, value)}
-    got = _observe(loopback, "all", lambda: part.publish(sample))
-    for target in allowed:
-        with np.errstate(all="ignore"):
-            expected = value.astype(target)
-        assert np.asarray(got[target]).tobytes() == expected.tobytes(), target
+    with np.errstate(all="ignore"):
+        cast = {target: value.astype(target) for target in allowed}
+    # A model run ends on a reading that is not finite, as a large integer is in float16.
+    expected = {t: v for t, v in cast.items() if np.isfinite(v).all()}
+    got = _observe(loopback, "all", {**zeros, **dict.fromkeys(expected, value)})
+    for target, wanted in expected.items():
+        assert np.asarray(got[target]).tobytes() == wanted.tobytes(), target
 
 
 SIX = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
@@ -451,8 +439,7 @@ SIX = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
 def test_publish_takes_any_array_of_numbers(
     loopback: Loopback, value: object, expected: list[float]
 ) -> None:
-    part = loopback.parts["values"]
-    got = _observe(loopback, "values", lambda: part.publish(v=value, n=7))
+    got = _observe(loopback, "values", {"v": value, "n": 7})
     assert np.asarray(got["v"]).tolist() == expected
     assert np.asarray(got["n"]).tolist() == 7
 
@@ -464,8 +451,7 @@ def test_publish_takes_any_array_of_numbers(
 def test_publish_takes_a_scalar_of_numbers(
     loopback: Loopback, n: object, expected: int
 ) -> None:
-    part = loopback.parts["values"]
-    got = _observe(loopback, "values", lambda: part.publish(v=SIX, n=n))
+    got = _observe(loopback, "values", {"v": SIX, "n": n})
     assert np.asarray(got["n"]).tolist() == expected
 
 
@@ -551,30 +537,3 @@ def test_publish_refuses_a_text_part_anything_but_a_str(loopback: Loopback) -> N
     with pytest.raises(TypeError) as refused:
         loopback.parts["task"].publish(3)
     assert str(refused.value) == "task is text: publish a str"
-
-
-@pytest.mark.parametrize(
-    ("chunk", "error", "message"),
-    [
-        (
-            np.array([["a", "b"], ["c", "d"]]),
-            TypeError,
-            "arm: <U1 is not a numeric array",
-        ),
-        ("ab", TypeError, "arm: expected an array, got str"),
-        ({"pos": [[1.0, None]]}, TypeError, "arm.pos: expected an array, got NoneType"),
-        (
-            [[1.0, 2.0], [3.0]],
-            ValueError,
-            "arm: a ragged nested sequence is not an array",
-        ),
-    ],
-    ids=["text", "str", "none", "ragged"],
-)
-def test_send_refuses_what_is_not_a_numeric_array(
-    loopback: Loopback, chunk: object, error: type[Exception], message: str
-) -> None:
-    sender = loopback.sender
-    with pytest.raises(error) as refused:
-        sender.send({"arm": chunk}, sender.observe())
-    assert str(refused.value) == message

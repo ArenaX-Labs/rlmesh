@@ -78,10 +78,35 @@ pub(crate) fn result_to_py<'py>(
         .map(|summary| Py::new(py, crate::clock::PyClockSummary { summary }))
         .transpose()?;
     out.set_item("clock", clock)?;
+    let wall = match &result.wall {
+        Some(wall) => {
+            let item = PyDict::new(py);
+            let ms = |d: Option<std::time::Duration>| d.map(|d| d.as_secs_f64() * 1000.0);
+            item.set_item("duration", wall.duration.as_secs_f64())?;
+            item.set_item("starts", wall.starts)?;
+            item.set_item("completions", wall.completions)?;
+            item.set_item("skipped", wall.skipped.clone())?;
+            item.set_item("chunks_sent", wall.chunks_sent)?;
+            item.set_item("dropped", wall.dropped.clone())?;
+            item.set_item("shadow_predictions", wall.shadow_predictions)?;
+            item.set_item("refused", wall.refused.clone())?;
+            item.set_item("clamped", wall.clamped)?;
+            item.set_item("lost_steps", wall.lost_steps)?;
+            item.set_item("latency_p50_ms", ms(wall.latency_p50))?;
+            item.set_item("latency_p99_ms", ms(wall.latency_p99))?;
+            item.set_item("latency_max_ms", ms(wall.latency_max))?;
+            item.set_item("drifting", wall.drifting)?;
+            item.set_item("parked", wall.parked.as_secs_f64())?;
+            item.set_item("waited_for", wall.waited_for.as_deref())?;
+            Some(item)
+        }
+        None => None,
+    };
+    out.set_item("wall", wall)?;
     Ok(out)
 }
 
-/// `RunResult.load`: the bundles at `paths` as one result.
+/// The bundles at ``paths`` as one result.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -97,13 +122,12 @@ pub(crate) fn load_run_result(
     paths: Vec<std::path::PathBuf>,
 ) -> PyResult<Bound<'_, PyDict>> {
     use rlmesh::binding::report;
-    let result = py
-        .detach(|| report::merge(&report::read_bundles(&paths)?))
+    let result = crate::gate::detach(py, || report::merge(&report::read_bundles(&paths)?))
         .map_err(to_py_err)?;
     result_to_py(py, &result)
 }
 
-/// `RunResult.merge`: telemetry rows of several results merged per series.
+/// Telemetry rows of several results, merged per series.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -149,8 +173,7 @@ pub(crate) fn merge_telemetry<'py>(
         .cast_into()?)
 }
 
-/// `EvalReport.load`: the report of the bundles at `paths`, as its JSON
-/// document and its table.
+/// The report of the bundles at ``paths``: its JSON document and its table.
 #[cfg_attr(
     feature = "stub-gen",
     gen_stub_pyfunction(
@@ -165,8 +188,7 @@ pub(crate) fn eval_report(
     py: Python<'_>,
     paths: Vec<std::path::PathBuf>,
 ) -> PyResult<(String, String)> {
-    let report = py
-        .detach(|| rlmesh::binding::report::EvalReport::load(&paths))
+    let report = crate::gate::detach(py, || rlmesh::binding::report::EvalReport::load(&paths))
         .map_err(to_py_err)?;
     Ok((report.to_json().to_string(), report.format_table()))
 }
@@ -177,6 +199,12 @@ pub(crate) struct PyRunContext {
 }
 #[pymethods]
 impl PyRunContext {
+    /// Whether the run has no episodes.
+    #[getter]
+    fn on_wall_clock(&self) -> bool {
+        self.inner.on_wall_clock()
+    }
+
     #[getter]
     fn env_contract(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         self.inner
@@ -192,16 +220,15 @@ impl PyRunContext {
 
 #[derive(Clone)]
 pub(crate) struct PyFacadeHooks {
-    relay: Option<Arc<Py<PyAny>>>,
+    relay: Arc<Py<PyAny>>,
     error: LastPyError,
-    /// Whether the Python hooks override a transform, asked once so a run
-    /// without one never takes the GIL for them.
+    /// Asked once, so a run without a transform never takes Python's lock for one.
     transforms: Option<bool>,
-    /// What a hook asked from a callback that returns no [`Flow`], until taken.
+    /// What a hook asked where the callback returns no [`Flow`].
     flow: Flow,
 }
 
-/// The relay's `("end" | "stop", reason)` answer as a [`Flow`].
+/// The relay answers `("end" | "stop", reason)`.
 fn flow_of(answer: &Bound<'_, PyAny>) -> PyResult<Flow> {
     Ok(
         match answer.extract::<Option<(String, Option<String>)>>()? {
@@ -214,15 +241,7 @@ fn flow_of(answer: &Bound<'_, PyAny>) -> PyResult<Flow> {
 impl PyFacadeHooks {
     pub(crate) fn new(relay: Py<PyAny>, error: LastPyError) -> Self {
         Self {
-            relay: Some(Arc::new(relay)),
-            error,
-            transforms: None,
-            flow: Flow::Continue,
-        }
-    }
-    pub(crate) fn optional(relay: Option<Py<PyAny>>, error: LastPyError) -> Self {
-        Self {
-            relay: relay.map(Arc::new),
+            relay: Arc::new(relay),
             error,
             transforms: None,
             flow: Flow::Continue,
@@ -232,11 +251,8 @@ impl PyFacadeHooks {
         &self,
         call: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyAny>) -> PyResult<()>,
     ) -> rlmesh::Result<()> {
-        let Some(relay) = &self.relay else {
-            return Ok(());
-        };
-        Python::attach(|py| call(py, relay.bind(py))).map_err(|err| {
-            let native = rlmesh::Error::Internal(err.to_string());
+        crate::gate::attach(|py| call(py, self.relay.bind(py))).map_err(|err| {
+            let native = rlmesh::Error::Internal(crate::types::py_err_shown(&err));
             self.error.keep_first(err);
             native
         })
@@ -296,28 +312,27 @@ impl PyFacadeHooks {
     }
 }
 
+impl PyFacadeHooks {
+    /// The run cannot fail where it asks: its next look for signals ends it for an exit.
+    fn answer<T>(&self, asked: PyResult<T>) -> Option<T> {
+        asked.inspect_err(|err| self.error.keep_ending(err)).ok()
+    }
+}
+
 impl RunHooks for PyFacadeHooks {
     fn observes(&self) -> bool {
-        self.relay.as_ref().is_none_or(|relay| {
-            Python::attach(|py| {
-                relay
-                    .bind(py)
-                    .call_method0("observes")
-                    .and_then(|observes| observes.extract::<bool>())
-                    .unwrap_or(true)
-            })
+        crate::gate::attach(|py| {
+            let observes = self.relay.bind(py).call_method0("observes");
+            let observes = observes.and_then(|observes| observes.extract());
+            self.answer(observes).unwrap_or(true)
         })
     }
 
     fn transforms_actions(&self) -> Option<String> {
-        self.relay.as_ref().and_then(|relay| {
-            Python::attach(|py| {
-                relay
-                    .bind(py)
-                    .call_method0("transforms_actions")
-                    .and_then(|name| name.extract::<Option<String>>())
-                    .unwrap_or_else(|_| Some("a hook".into()))
-            })
+        crate::gate::attach(|py| {
+            let name = self.relay.bind(py).call_method0("transforms_actions");
+            let name = name.and_then(|name| name.extract());
+            self.answer(name).unwrap_or(Some("a hook".into()))
         })
     }
 
@@ -333,7 +348,7 @@ impl RunHooks for PyFacadeHooks {
     }
     fn on_step(&mut self, e: &StepEvent) -> rlmesh::Result<Flow> {
         self.asked(|py, relay| {
-            if !relay.call_method0("wants_step")?.extract::<bool>()? {
+            if !relay.call_method0("observes")?.extract::<bool>()? {
                 return Ok(py.None().into_bound(py));
             }
             let data = PyDict::new(py);
@@ -431,6 +446,17 @@ impl rlmesh::binding::model::Presentation for PyFacadeHooks {
                 .map(drop)
         })
     }
+    fn interrupted(&self) -> bool {
+        crate::gate::attach(|py| self.error.ending(py).is_some())
+    }
+    fn views(&self) -> bool {
+        let mut views = false;
+        let _ = self.call(|_, relay| {
+            views = relay.call_method0("wants_frame")?.extract()?;
+            Ok(())
+        });
+        views
+    }
     fn directive(&mut self) -> rlmesh::Result<Flow> {
         let mut asked = Flow::Continue;
         self.call(|_, relay| {
@@ -464,7 +490,7 @@ impl PyEnvTarget {
         })
     }
     fn failed(&self, err: PyErr) -> rlmesh::Error {
-        let error = rlmesh::Error::Internal(err.to_string());
+        let error = rlmesh::Error::Internal(crate::types::py_err_shown(&err));
         self.error.keep_first(err);
         error
     }
@@ -473,12 +499,21 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
     fn owns_env(&self) -> bool {
         self.owned
     }
+    fn address(&self) -> Option<String> {
+        crate::gate::attach(|py| {
+            let address = self.target.bind(py).getattr("robot_address");
+            let address = address.and_then(|address| address.extract());
+            address
+                .inspect_err(|err| self.error.keep_ending(err))
+                .ok()?
+        })
+    }
     fn open(
         &mut self,
         caller: rlmesh::binding::model::CallerJobs,
     ) -> rlmesh::Result<rlmesh::binding::model::AdaptedEnv> {
         crate::server::py_environment::with_facade_caller(caller, self.error.clone(), || {
-            Python::attach(|py| {
+            crate::gate::attach(|py| {
                 let out = self.target.bind(py).call_method0("open")?;
                 let (address, close_over_wire, local) = out.extract()?;
                 Ok(rlmesh::binding::model::AdaptedEnv {
@@ -491,45 +526,50 @@ impl rlmesh::binding::model::EnvAdapter for PyEnvTarget {
         .map_err(|err| self.failed(err))
     }
     fn release(&mut self, close_env: bool) -> rlmesh::Result<()> {
-        Python::attach(|py| {
+        crate::gate::attach(|py| {
             self.target
                 .call_method1(py, "release", (close_env,))
                 .map(drop)
         })
-        .map_err(|err| self.failed(err))
+        // Only what ends the program is kept in the slot, as it outlives a finished run. Else the
+        // run's own error comes first.
+        .map_err(|err| {
+            self.error.keep_ending(&err);
+            let shown = rlmesh::Error::Internal(crate::types::py_err_shown(&err));
+            rlmesh::binding::AttachedError::attach(shown, err)
+        })
     }
 }
 
 pub(crate) fn signal_poll(
-    error: LastPyError,
+    signalled: LastPyError,
     cancel: impl Fn() + Send + Sync + 'static,
 ) -> Arc<dyn Fn() + Send + Sync> {
+    run_poll(signalled, LastPyError::default(), None, cancel)
+}
+
+/// Ends a run by what a signal raises, and by an error in `kept` that ends the program: a hook's.
+///
+/// `refuse` raises once a signal is ending the program. That ends the run too: one that began in
+/// that moment did not hear of it.
+pub(crate) fn run_poll(
+    signalled: LastPyError,
+    kept: LastPyError,
+    refuse: Option<Py<PyAny>>,
+    cancel: impl Fn() + Send + Sync + 'static,
+) -> Arc<dyn Fn() + Send + Sync> {
+    let refused = move || {
+        let refuse = refuse.as_ref();
+        refuse.is_some_and(|refuse| crate::gate::attach(|py| refuse.call1(py, (false,)).is_err()))
+    };
     Arc::new(move || {
-        if let Err(err) = crate::client::check_signals() {
-            error.keep_first(err);
+        let raised = crate::client::check_signals();
+        let ends = raised.is_err() || kept.ends_program() || refused();
+        if let Err(err) = raised {
+            signalled.keep_signalled(err);
+        }
+        if ends {
             cancel();
         }
     })
-}
-
-pub(crate) struct AddressTarget {
-    pub address: String,
-}
-impl rlmesh::binding::model::EnvAdapter for AddressTarget {
-    fn owns_env(&self) -> bool {
-        false
-    }
-    fn open(
-        &mut self,
-        _: rlmesh::binding::model::CallerJobs,
-    ) -> rlmesh::Result<rlmesh::binding::model::AdaptedEnv> {
-        Ok(rlmesh::binding::model::AdaptedEnv {
-            address: self.address.clone(),
-            close_over_wire: true,
-            local: false,
-        })
-    }
-    fn release(&mut self, _: bool) -> rlmesh::Result<()> {
-        Ok(())
-    }
 }

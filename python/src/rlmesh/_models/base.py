@@ -1,5 +1,3 @@
-"""Shared Python model wrapper: construct from any source, eval against an env, serve."""
-
 from __future__ import annotations
 
 import contextlib
@@ -7,7 +5,6 @@ import dataclasses
 import functools
 import inspect
 import os
-import threading
 import weakref
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import (
@@ -15,13 +12,23 @@ from typing import (
     Any,
     ClassVar,
     Generic,
+    Literal,
     TypeVar,
     cast,
     overload,
 )
 
+from .._exit import living_models, serving_models
 from .._load_native import load_native
-from .._upgrade import PREFETCH_LEAD, model_session, removed, removed_keyword
+from .._upgrade import (
+    BIND_HAS_NO_CLOCK,
+    CLOCK_SETTINGS,
+    PREFETCH_LEAD,
+    misplaced_keyword,
+    model_session,
+    removed,
+    removed_keyword,
+)
 from .._value_conversion import FLAT_VECTOR, ValueBridge
 from ..adapters.specs._codec import warn_unknown_words
 from ..types import EnvTarget, LocalEnvTarget, Value, ViewArg
@@ -36,7 +43,7 @@ from ._construct import accepts_episode_id as accepts_episode_id
 from ._construct import suppress_autoload as suppress_autoload
 from ._corners import (
     Corner,
-    Split,
+    SplitCorner,
     _forward_of,  # pyright: ignore[reportPrivateUsage]
     _normalize_chunk,  # pyright: ignore[reportPrivateUsage]
     _refusing_coroutines,  # pyright: ignore[reportPrivateUsage]
@@ -48,12 +55,11 @@ from ._corners import (
 )
 from ._episodes import EpisodeStore
 from ._instruction import text_placements, tree_set
-from ._serving import (
-    _serving_models,  # pyright: ignore[reportPrivateUsage]
-)
 from ._weak import weak_self, weakly
 
 if TYPE_CHECKING:
+    from datetime import timedelta
+
     from rlmesh._rlmesh import Clock, PyModel, ServeOptions
     from rlmesh.params import ParamSpec
 
@@ -63,21 +69,18 @@ if TYPE_CHECKING:
 
 ObsT = TypeVar("ObsT")
 ActT = TypeVar("ActT")
-#: An episode-end / close hook; ``on_episode_end`` may take the ended episode's id.
 LifecycleCallback = Callable[..., None]
 PredictFn = Callable[[ObsT], ActT]
 
 
 def _split(preprocess: Callable[[Any], Any], corner: Corner | None) -> Corner | None:
-    return None if corner is None else Split(preprocess, corner)
+    return None if corner is None else SplitCorner(preprocess, corner)
 
 
-#: Stands for a subclass that is its own policy, which it may not hold.
+#: Stands for a subclass that is its own policy: holding itself would be a cycle.
 _ITSELF = object()
 
-#: The four predict corners, ordered general -> specific.
-_CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
-PREDICT_CORNERS = _CORNERS
+PREDICT_CORNERS = ("predict", "predict_chunk", "predict_batch", "predict_chunk_batch")
 _ModelT = TypeVar("_ModelT", bound="ModelBase[Any, Any]")
 
 _NATIVE_CHUNK_WITHOUT_CORNER = (
@@ -87,13 +90,7 @@ _NATIVE_CHUNK_WITHOUT_CORNER = (
 )
 
 
-def _served_handle(model: object) -> bool:
-    """Whether ``model`` is a served handle (a ``SandboxModel``).
-
-    A served handle binds itself via its own ``.session``; a local
-    :class:`ModelBase` (or a subclass class) is normalized through
-    :func:`as_model` instead.
-    """
+def _is_sandbox_model(model: object) -> bool:
     return (
         callable(getattr(model, "session", None))
         and not isinstance(model, type)
@@ -103,26 +100,19 @@ def _served_handle(model: object) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class BatchOptions:
-    """How a served model coalesces predicts from every session it answers in.
+    """How a served model puts predicts from several drivers into one batch (Experimental).
 
-    Experimental. Requests that arrive close together go to the model as one
-    grouped predict, one fused forward for a model that fuses. The model still
-    runs one forward at a time: batching raises fill, not concurrency. A batch
-    closes at ``max_batch_size`` groups (one route's rows each) or
-    ``batch_byte_budget`` observation bytes, or as soon as every route the
-    model has resolved has a request in it; while the model is idle it also
-    closes at the latest ``batch_window_ms`` after its first request, and while
-    a forward runs it stays open until that forward ends and then up to
-    ``batch_window_ms`` more, for the routes it answered. A model that cannot
-    fuse (``allow_fusion = False``, or no batched corner) is never batched.
+    The model still runs one forward at a time. A batch closes when it is full, when every route
+    has a request in it, or ``batch_window_ms`` after its first request, counted from the end of a
+    running forward. A model that cannot batch, with no batched corner or ``allow_fusion = False``,
+    gets none. ``None`` takes the native default.
 
-    ``max_batch_size=1`` turns batching off. ``max_in_flight_batches=2`` lets
-    the next batch assemble while one runs; 1 assembles only while the model is
-    idle. ``batch_records`` appends one JSON line per batch, with batch size,
-    queue wait, forward timing and outcome fields.
-
-    A field left ``None`` takes the native default, Rust's
-    ``BatchOptions::default()``.
+    Attributes:
+        max_batch_size: The most requests in a batch; 1 turns batching off.
+        batch_window_ms: How long a batch waits for more.
+        batch_byte_budget: The most observation bytes in a batch.
+        max_in_flight_batches: 2 lets the next batch fill while one runs.
+        batch_records: A file that gets one JSON line per batch: size, wait, timing, outcome.
     """
 
     max_batch_size: int | None = None
@@ -133,39 +123,24 @@ class BatchOptions:
 
 
 class ModelBase(Generic[ObsT, ActT]):
-    """A model: a policy you serve or drive against an env.
+    """A model: a policy you serve, or run against an env.
 
-    Construct one two ways:
+    Wrap a predict callable, ``Model(lambda obs: ...)``, or subclass ``Model``, override
+    ``predict`` and load the weights in ``load``. ``MyModel()`` loads with ``load``'s defaults,
+    ``MyModel.from_config(checkpoint=...)`` with yours.
 
-    * **Wrap** a predict callable -- ``Model(lambda obs: ...)``.
-    * **Subclass** ``Model`` and override ``predict`` (and optionally ``load`` for
-      weight loading, ``on_episode_end``/``close`` lifecycle hooks, and the ``spec`` class
-      attribute), then instantiate it -- ``class P(Model): ...`` then ``P()``, which
-      runs ``load()`` with its defaults once ``P.__init__`` returns, or
-      ``P.from_config(checkpoint=...)`` to pass ``load`` its parameters.
-
-    ``run(env, seeds=...)`` drives the model against an env and returns a typed
-    :class:`RunResult` -- it resolves the adapter from the env's published tags and
-    this model's spec, so ``predict`` works in the model's own input/output format
-    with no per-env glue. ``serve()`` hosts the model as an endpoint for the runtime
-    to dial.
+    With a ``spec`` the model works in its own format: the adapter for each env comes from the
+    spec and the env's tags.
 
     Args:
-        source: A predict callable. Omit it when subclassing (``predict`` is the
-            source then).
-        spec: Optional :class:`rlmesh.adapters.ModelSpec`; makes this an *adapted*
-            model. Pass :data:`rlmesh.NO_ADAPTER` to explicitly skip adapter
-            resolution. Overrides the ``spec`` class attribute when both are set.
-        on_episode_end / on_close: Optional lifecycle callbacks (they override a
-            subclass's ``on_episode_end``/``close`` methods, and a wrapped policy's
-            ``reset``/``close``). There is no episode-*begin* hook: per-episode
-            state is lazy-seeded on first predict, so a stateful model clears its
-            state at episode *end* via ``on_episode_end``. This fires
-            identically on the local ``run(env)``/``session`` loop and the served
-            wire path (driven there by the explicit ``ResetAdapter``), so local and
-            served behave the same.
-        trust_entrypoints: Allow ``module:callable`` custom-input entrypoints in a
-            spec to be imported during adapter resolution.
+        source: A predict callable, a policy object, or the address of a served model
+            (``"lab:7447/openpi"``). Omit it when subclassing.
+        spec: A :class:`rlmesh.adapters.ModelSpec`, or :data:`rlmesh.NO_ADAPTER` to take a tagged
+            env's observations as they are. Wins over the class attribute.
+        on_episode_end / on_close: Win over the subclass's methods and a policy's ``reset`` and
+            ``close``. No hook marks an episode's beginning: clear its state at its end.
+        trust_entrypoints: Let a spec's ``module:callable`` inputs be imported.
+        concurrency: See :attr:`concurrency`.
 
     Example::
 
@@ -176,49 +151,33 @@ class ModelBase(Generic[ObsT, ActT]):
     """
 
     _bridge: ClassVar[ValueBridge]
-    #: The model's content: a ``ModelSpec``, ``NO_ADAPTER``, or ``None``. Set it as a
-    #: class attribute when subclassing; the ``spec=`` kwarg overrides it per instance.
+    #: A ``ModelSpec``, ``NO_ADAPTER``, or ``None``.
     spec: object | None = None
-    #: Declared construction parameters for ``load``; keywords are validated against it
-    #: before ``load(**config)`` runs. See :mod:`rlmesh.params`.
+    #: Declared parameters of ``load``; see :mod:`rlmesh.params`.
     params: ClassVar[ParamSpec | None] = None
-    #: The workflow edition this model was authored against; ``None`` runs at the oldest
-    #: edition this build knows; nothing at deploy time overrides it. See :doc:`/editions/index`.
+    #: The workflow edition the model was written for; ``None`` is the oldest this build knows.
     edition: ClassVar[str | None] = None
-    #: Another name for :attr:`edition`; one class setting both to different editions is an error.
-    workflow_edition: ClassVar[str | None] = None
-    #: Compute device for model inputs (torch/jax only). Set it in :meth:`load`; rlmesh moves
-    #: every obs tensor leaf onto it before :meth:`predict`. ``None`` leaves obs as decoded.
+    #: Where inputs go before :meth:`predict` (torch and jax only). Set it in :meth:`load`.
     device: object | None = None
-    #: Whether grouped predicts may concatenate lanes from different envs into one
-    #: :meth:`predict_batch` / :meth:`predict_chunk_batch` call. Set ``False`` when the batched
-    #: forward assumes same-route, fixed-size batches.
-    #:
-    #: A copy of an env that is ready waits for others, never longer than one predict, when one
-    #: call for all then serves them sooner. Which copies share a call depends on timing, so batch
-    #: sizes vary between runs, and so may the last digits of a model whose numbers depend on the
-    #: batch size, as on many GPUs.
+    #: Whether rows of different envs may share one batched predict; ``False`` for a forward that
+    #: needs batches of one size. Which rows share one depends on timing, so batch sizes, and with
+    #: them the last digits on many GPUs, vary between runs.
     allow_fusion: bool = True
-    #: This model's native chunk length K, read once after ``load()``. ``None`` leaves it
-    #: undeclared; declaring it makes the runtime refuse a ``replan_every`` (or a declared
-    #: ``execution_horizon``) that with the clock's latency needs more than K, and fail a predict whose chunk is not exactly K long.
+    #: The chunk length, read once after ``load()``. Declared, a chunk of another length fails, and
+    #: so does a run that needs more actions.
     native_chunk: int | None = None
-    #: How many :meth:`predict` calls may run at once, for a model that waits on I/O (an
-    #: LLM or a remote API) rather than computing. An ``async def predict`` overlaps up to
-    #: 32 by default; a plain ``predict`` runs one at a time unless this is set, and then
-    #: runs on that many threads, so it must be safe to call from several at once. Calls
-    #: for one episode never overlap, so its ``context.state`` needs no lock. A model with
-    #: ``predict_batch`` or ``predict_chunk_batch`` batches instead and cannot set it, nor
-    #: can one that calls inner models. The instance (in ``__init__`` or ``load()``) or a
-    #: wrapped policy may set it too. An async model keeps its event-loop thread, and the
-    #: clients bound to that loop, until :meth:`close` or until the model itself is gone.
+    #: How many :meth:`predict` calls may run at once, for a model that waits on I/O. An ``async``
+    #: one takes 32 by default. A plain one takes one at a time unless this is set, and must then be
+    #: safe to call from several threads. Calls for one episode never overlap. Not for a model with
+    #: a batched corner or one that calls inner models. An ``async`` model's event loop, and the clients
+    #: bound to it, live until :meth:`close`.
     concurrency: int | None = None
 
-    #: A checkpoint may set this in load(); Rust selects and validates it.
+    #: How many actions of a chunk to play; a checkpoint may set it in ``load()``.
     execution_horizon: int | None = None
     _preprocesses: bool = False
 
-    def _overlap(
+    def _set_up_overlap(
         self,
         predict: Corner | None,
         predict_chunk: Corner | None,
@@ -226,7 +185,6 @@ class ModelBase(Generic[ObsT, ActT]):
         predict_chunk_batch: Corner | None,
         explicit: object,
     ) -> Corner | None:
-        """Set up overlapping predicts; returns ``predict`` as a blocking call."""
         owner = type(self).__name__ if type(self) is not ModelBase else "Model"
         for name, corner in (
             ("predict_chunk", predict_chunk),
@@ -235,7 +193,6 @@ class ModelBase(Generic[ObsT, ActT]):
         ):
             if corner is not None and is_async(corner):
                 raise TypeError(f"{owner}.{name} cannot be async: only predict can")
-        #: ``concurrency=``, which wins over the instance, policy and class attributes.
         self._explicit_concurrency = check_limit(explicit, owner=owner)
         declared = (
             self._explicit_concurrency
@@ -245,10 +202,8 @@ class ModelBase(Generic[ObsT, ActT]):
         self._has_batch_corner = (
             predict_batch is not None or predict_chunk_batch is not None
         )
-        #: Runs overlapping predicts; ``None`` for a model that predicts one at a time.
         self._predict_concurrency: Concurrency | None = None
-        #: The authored predict, before episode state and the call gate.
-        self._row_predict: Corner | None = predict
+        self._authored_predict: Corner | None = predict
         if predict is None:
             if declared is not None and declared > 1:
                 raise TypeError(f"{owner}: concurrency overlaps predict(); define one")
@@ -275,7 +230,6 @@ class ModelBase(Generic[ObsT, ActT]):
         rows: tuple[Corner | None, Corner | None],
         batches: tuple[Corner | None, Corner | None],
     ) -> None:
-        """Refuse a preprocess stage no forward would receive, or one that cannot run alone."""
         owner = type(self).__name__ if type(self) is not ModelBase else "Model"
         for name, fn in (
             ("preprocess", preprocess),
@@ -308,19 +262,20 @@ class ModelBase(Generic[ObsT, ActT]):
 
     def _gated(self, corner: Corner | None) -> Corner | None:
         """``corner`` with its calls through the model's gate; a preprocess stage stays outside it."""
-        if not isinstance(corner, Split):
+        if not isinstance(corner, SplitCorner):
             return self._call_gate.gated(corner)
         preprocess = corner.preprocess
         calls = self._call_gate
-        lock = self._preprocess_lock
 
         def gated_preprocess(observation: object) -> object:
             if calls.closed:
                 raise RuntimeError(CLOSED_TEXT)
-            with lock:
+            with calls.preprocess:
                 return preprocess(observation)
 
-        return Split(gated_preprocess, cast("Corner", calls.gated(corner.forward)))
+        return SplitCorner(
+            gated_preprocess, cast("Corner", calls.gated(corner.forward))
+        )
 
     def _check_overlap(
         self, owner: str, limit: int | None, *, asynchronous: bool
@@ -336,7 +291,6 @@ class ModelBase(Generic[ObsT, ActT]):
             )
 
     def _resolve_concurrency(self, *, inner_models: bool) -> Concurrency | None:
-        """The overlap a built model runs with, from every place it may be declared."""
         owner = type(self).__name__ if type(self) is not ModelBase else "Model"
         declared = self._explicit_concurrency
         policy = getattr(self._authored_policy, "concurrency", None)
@@ -372,22 +326,16 @@ class ModelBase(Generic[ObsT, ActT]):
         return concurrency
 
     def _ending_with_model(self, concurrency: Concurrency) -> Concurrency:
-        """``concurrency``, whose threads end with this model if nobody closes it."""
         weakref.finalize(self, concurrency.abandon).atexit = False
         return concurrency
 
     def _take_served_address(self, address: str) -> Callable[[object], object]:
-        """Take ``address`` as a served model's; the predict stand-in it returns refuses."""
         from .._client._endpoint import redact_address
-        from .._rlmesh import is_v2_address, parse_address
+        from .._rlmesh import parse_address, refused_address
 
         shown = redact_address(address)
-        if not is_v2_address(address):
-            raise ValueError(
-                f"Model({shown!r}): a served model is reached by its participant "
-                "address (e.g. 'lab:7447/openpi'); 0.2 no longer dials a v1 model "
-                "endpoint"
-            )
+        if why := refused_address(address, "policy"):
+            raise ValueError(f"Model: {why}")
         parsed = parse_address(address)
         if not parsed.get("participant"):
             raise ValueError(
@@ -406,27 +354,21 @@ class ModelBase(Generic[ObsT, ActT]):
 
     @classmethod
     def describe(cls) -> dict[str, Any]:
-        """Return this model's full metadata envelope (see :func:`rlmesh.describe`)."""
+        """This model's metadata; see :func:`rlmesh.describe`."""
         from .._describe import describe
 
         return describe(cls, kind="model")
 
     @classmethod
     def from_config(cls: type[_ModelT], **config: Any) -> _ModelT:
-        """Build this model with ``load(**config)``: the configured constructor.
+        """Build this model with ``load(**config)`` instead of ``load``'s defaults.
 
-        ``MyModel()`` loads with ``load``'s own defaults; ``from_config`` is the
-        same construction with keywords -- every keyword configures :meth:`load`
-        and is validated first against the signature and the declared
-        :attr:`params` (unknown names, missing required ones, and out-of-domain
-        values raise :class:`~rlmesh.params.ParamError`). The instance is built
-        without the automatic load, then ``load(**resolved)`` runs exactly once;
-        a served model's binding takes the identical path, so a configuration
-        that works locally serves the same. Only an authored subclass qualifies:
-        a framework base class with no predict corner of its own is refused
-        (wrap an existing policy with ``Model(predict, spec=...)`` instead).
+        The keywords are checked against ``load``'s signature and :attr:`params` first, and a wrong
+        one raises :class:`~rlmesh.params.ParamError`. A served model is built the same way.
         """
-        if all(getattr(cls, name) is getattr(ModelBase, name) for name in _CORNERS):
+        if all(
+            getattr(cls, name) is getattr(ModelBase, name) for name in PREDICT_CORNERS
+        ):
             raise TypeError(
                 f"{cls.__name__}.from_config() needs an authored Model subclass "
                 "(one that implements predict() or another predict corner); wrap "
@@ -479,20 +421,8 @@ class ModelBase(Generic[ObsT, ActT]):
         trust_entrypoints: bool = False,
         concurrency: int | None = None,
     ) -> None:
-        """Build the model from ``source`` (see the class docstring for the modes).
-
-        The overloads are the typed face of the permissive runtime contract: a
-        *predict callable* flows its annotated observation/action types onto the
-        model's generic parameters (``Model(predict)`` with
-        ``def predict(obs: X) -> Y`` is a ``Model[X, Y]``), while a class source
-        (instantiated by :func:`coerce_model`), a duck-typed policy object, or an
-        unannotated callable falls back to the framework's default value types.
-        """
-        # One call gate: every corner and hook call on this model runs through
-        # it one at a time.
         self._call_gate = ModelCalls()
-        #: One preprocess at a time, whichever run, bind or serve calls it.
-        self._preprocess_lock = threading.Lock()
+        living_models.add(self)
         self._bridge.ensure_available()
 
         def _overridden(method_name: str) -> Corner | None:
@@ -500,10 +430,8 @@ class ModelBase(Generic[ObsT, ActT]):
                 return None
             return cast("Corner", weakly(self, getattr(self, method_name)))
 
-        corners = {name: _overridden(name) for name in _CORNERS}
-        #: A served model's participant address (``Model("lab:7447/openpi")``).
+        corners = {name: _overridden(name) for name in PREDICT_CORNERS}
         self._served_address: str | None = None
-        #: The random baseline (``Model(RANDOM_SAMPLE)``): samples the env's action space.
         self._samples_randomly = False
         from ._coerce import RANDOM_SAMPLE
 
@@ -512,7 +440,6 @@ class ModelBase(Generic[ObsT, ActT]):
             source = _random_only
         if isinstance(source, str):
             source = self._take_served_address(source)
-        #: Whether this subclass loads in ``__init__``; the served path suppresses it.
         autoload = False
 
         if source is None and any(fn is not None for fn in corners.values()):
@@ -521,8 +448,7 @@ class ModelBase(Generic[ObsT, ActT]):
             coerced_on_episode_end: LifecycleCallback | None = weakly(
                 self, self.on_episode_end
             )
-            # An authored close() is the public close itself; wiring it as
-            # a hook would fire it twice via super().close().
+            # An authored close() is the public close; as a hook, super().close() would fire it twice.
             coerced_on_close: LifecycleCallback | None = None
             policy: object = self
             raw_predict: Corner | None = corners["predict"]
@@ -538,8 +464,6 @@ class ModelBase(Generic[ObsT, ActT]):
                 "predict_batch / predict_chunk_batch)."
             )
         else:
-            # A Model builds its own worker; wrapping one as another's
-            # source would double-construct.
             if isinstance(source, ModelBase) or (
                 isinstance(source, type) and issubclass(source, ModelBase)
             ):
@@ -562,7 +486,7 @@ class ModelBase(Generic[ObsT, ActT]):
             coerced_on_close = coerced.on_close
             policy = coerced.policy
 
-        raw_predict = self._overlap(
+        raw_predict = self._set_up_overlap(
             raw_predict,
             raw_predict_chunk,
             raw_predict_batch,
@@ -639,11 +563,8 @@ class ModelBase(Generic[ObsT, ActT]):
         self.spec = resolved_spec
         warn_unknown_words(resolved_spec, stacklevel=3)
         self._wrapped_policy = _ITSELF if policy is self else policy
-        #: A bare predict callable, whose own attribute is its edition declaration.
         self._edition_source: object = source if policy is None else None
-        #: The close hook: ``on_close=``, else a wrapped policy's own ``close``.
         self._on_close = on_close if on_close is not None else coerced_on_close
-        #: The episode-end edge: drop the store entry, then fire the model's own hook.
         episodes = self._episode_store
         calls = self._call_gate
 
@@ -657,7 +578,7 @@ class ModelBase(Generic[ObsT, ActT]):
         self._drop_env_entries: Callable[[str], None] = drop_env
         self._trust_entrypoints = trust_entrypoints
         self._native_worker: PyModel | None = None
-        #: Per-run state the cached native worker reads at call time.
+        self._native_worker_spec: object = None
         self._run_instruction: str | None = None
         self._native_run: NativeRunContext | None = None
         self._loaded_native_chunk: int | None = None
@@ -671,22 +592,14 @@ class ModelBase(Generic[ObsT, ActT]):
             if autoload:
                 self.load()
             if autoload or policy is not self:
-                self._finish_load()
+                self._read_declarations()
 
     @property
     def _authored_policy(self) -> object | None:
-        """What was authored: this subclass, the wrapped policy, or ``None`` for a callable."""
         return self if self._wrapped_policy is _ITSELF else self._wrapped_policy
 
-    def _finish_load(self) -> None:
-        """Read the policy's declarations once, after ``load()``, and cache them.
-
-        ``native_chunk`` (a checkpoint may set it in ``load()``) is refused here
-        when the model has no chunk corner (``TypeError``, as a class-level K is)
-        or when it is below 1 (``ValueError``); ``allow_fusion`` is read with it.
-        A wrapping ``Model(policy)`` reads the policy's and reports them as its
-        own attributes; a wrapped bare callable keeps the defaults.
-        """
+    def _read_declarations(self) -> None:
+        """Read what ``load()`` may have set, once, and refuse a declaration that cannot hold."""
         policy = self._authored_policy
         native_chunk = (
             getattr(policy, "native_chunk", None) if policy is not None else None
@@ -708,23 +621,20 @@ class ModelBase(Generic[ObsT, ActT]):
             getattr(policy, "execution_horizon", None) if policy is not None else None
         )
         if loaded is not None:
-            load_native("resolve_execution_horizon")(None, loaded, None, native_chunk)
+            load_native("check_execution_horizon")(loaded, native_chunk)
         self._loaded_execution_horizon = loaded
         self._loaded_allow_fusion = allow_fusion
         if policy is not self and policy is not None:
             self.native_chunk = native_chunk
             self.execution_horizon = loaded
             self.allow_fusion = allow_fusion
-            declared = self._class_workflow_edition()
+            from .._editions import edition_declared_by
+
+            declared = edition_declared_by(policy, checked=False)
+            self._copied_edition = declared
             setattr(self, "edition", declared)  # noqa: B010
-            setattr(self, "workflow_edition", declared)  # noqa: B010
 
     def _timing_execution(self) -> object:
-        """The cadence this model's spec declares (``timing.execution``), as given.
-
-        Rust decides a run's or bind's cadence from it, the horizon ``load()``
-        chose and the native chunk, and refuses a bad one by name.
-        """
         from ..adapters import ModelSpec
 
         return self.spec.timing.execution if isinstance(self.spec, ModelSpec) else None
@@ -738,21 +648,13 @@ class ModelBase(Generic[ObsT, ActT]):
         return getattr(contract, "action_space", None)
 
     def _native_chunk(self) -> int | None:
-        """The native chunk K, read once after ``load()`` (see :meth:`_finish_load`)."""
         return self._loaded_native_chunk
 
     def _payload_to_device(self, value: object) -> object:
-        """Move every framework tensor leaf of an input onto :attr:`device`.
-
-        A no-op when ``device`` is None or this model's framework has no device
-        (numpy / raw Value); non-tensor leaves pass through. Read at predict time so
-        a ``device`` set in :meth:`load` (which runs after the served worker is built)
-        is honored.
-        """
+        """At predict time: ``load`` sets ``device`` after the worker is built."""
         return self._bridge.to_device(value, self.device)
 
     def _require_device_support(self) -> None:
-        """Reject a ``device`` set on a framework with no device (mirrors EnvServer)."""
         if self.device is not None and not self._bridge.supports_device():
             raise ValueError(
                 "device=... requires a torch/jax model; this model's framework "
@@ -760,31 +662,21 @@ class ModelBase(Generic[ObsT, ActT]):
             )
 
     def load(self, **kwargs: Any) -> None:
-        """Load weights into ``self`` (``from_pretrained`` etc.); heavy imports here.
+        """Load the weights here; a subclass hook that does nothing by default.
 
-        Optional subclass hook; a no-op by default. Runs exactly once per
-        instance, before any predict: with its own defaults from ``MyModel()``,
-        or with the keywords :meth:`from_config` / a served binding resolved
-        against the signature and :attr:`params`. Its parameters are not
-        constructor keywords: ``MyModel(variant="b")`` is refused, naming
-        ``MyModel.from_config(variant="b")``.
-
-        It runs once construction completes: a subclass's own ``__init__``
-        runs to its end first, wherever it calls ``super().__init__()`` (or if
-        it never does), so ``load`` sees every attribute ``__init__`` set.
+        Runs once, after the subclass's own ``__init__`` has ended. Its parameters come from
+        :meth:`from_config`: ``MyModel(variant="b")`` is refused.
         """
 
     def predict(self, observation: ObsT) -> ActT:
-        """Map one observation to an action (or an action chunk per ``spec``).
+        """Map one observation to an action. Override it, as a plain method or ``async`` (see ``concurrency``).
 
-        Override when subclassing ``Model``, as a plain method or as
-        ``async def predict``, which lets predicts overlap (see ``concurrency``).
-        A model built by wrapping a predict
-        callable, or a served one (``Model("host:port/name")``), predicts here
-        only as another model's part: held as an attribute of a model a run,
-        bind or serve drives (``self.inner = inner``), ``self.inner.predict(obs)``
-        in that model's ``predict`` answers the episode it is answering. Its
-        observation is in the env's format, so the calling model is spec-less.
+        On a vector env, a model with neither a spec nor :meth:`predict_batch` gets the whole batch
+        here, and answers as :meth:`predict_batch` does.
+
+        On a model you did not subclass it works only from the ``predict`` of another model that holds
+        it as an attribute and has no spec: it then answers that model's current episode, in the
+        env's format.
         """
         from .._load_native import load_native
 
@@ -816,34 +708,22 @@ class ModelBase(Generic[ObsT, ActT]):
     def reset_options(self, episode: Mapping[str, Any]) -> Mapping[str, Any] | None:
         """Optional: options to add to the env reset that starts ``episode``.
 
-        ``episode`` holds the ``episode_id``, its ``seed`` and its
-        ``trial_index``. A run asks before each reset it sends, and the env's
-        ``reset(options=...)`` receives them (the runtime's own reserved keys
-        win a clash). A reset of several lanes gets each key as a per-lane
-        list. An env that autoresets (``NEXT_STEP``) restarts its lanes itself,
-        with no reset to carry them. The default adds none.
+        ``episode`` holds ``episode_id``, ``seed`` and ``trial_index``. The runtime's own keys win a
+        clash, a reset of several lanes gets a list per key, and an env that resets itself gets none.
         """
         return None
 
     def predict_chunk(self, observation: ObsT) -> ActT:
-        """Optional: map one observation to a CHUNK of actions (leading axis = chunk).
+        """Optional: map one observation to a chunk of actions (leading axis = chunk).
 
-        Override this alongside :meth:`predict` when the policy emits an action
-        chunk in one forward pass (ACT, diffusion, flow, VLA action heads). Return
-        your model's **native** chunk; the runtime owns the replay -- it executes the
-        first ``execution_horizon`` actions one per step without re-calling the model,
-        then re-plans. Defining this method *is* the chunk capability: a single-action
-        model leaves it unimplemented and the runtime re-plans every step.
+        Return the model's whole chunk: the runtime plays the first of its actions, one per step, and
+        asks again. A decoder that can stop early may take ``execution_horizon: int = 1`` as second
+        or keyword-only parameter: how many actions the runtime needs.
 
-        Most policies ignore the execution horizon -- their chunk length is fixed by
-        the trained weights, and the runtime simply uses a prefix of the native chunk.
-        An autoregressive decoder that can stop early may add an optional
-        ``execution_horizon: int = 1`` parameter -- as a second positional parameter
-        or keyword-only (keep the default, so it stays a compatible override of this
-        one-arg base); the runtime fills it with how many actions it needs (those it
-        will execute, and under a clock's latency those it drops before them), so the
-        head can decode exactly that many instead of its full natural length.
-        The default raises.
+        For a ``Tuple`` action space return a list of one tuple for each step, as ``list(actions)``
+        is, or a tuple of the parts, each a chunk. ``tuple(actions)`` is read as the parts. A part that
+        is itself a ``Tuple`` follows the same rule. ``tuple(zip(*actions))`` gives the parts only when
+        none of them is a ``Tuple`` or a ``Dict``.
         """
         raise NotImplementedError(
             "this model does not emit action chunks; override predict_chunk() to "
@@ -851,24 +731,16 @@ class ModelBase(Generic[ObsT, ActT]):
         )
 
     def predict_batch(self, observations: ObsT) -> ActT:
-        """Optional: one batched forward over all N vectorized lanes.
+        """Optional: one forward for all lanes of a vector env, or for several envs.
 
-        Override (alongside :meth:`predict`) to run a single forward pass for a
-        vectorized route instead of one call per lane. The runtime fuses the N
-        per-lane observations into one *batched* observation -- every leaf gains a
-        leading batch axis, so a Dict observation arrives as ``{key: array[N, ...]}``
-        (a NumPy/Torch/JAX array per leaf, stacked for this model's framework), not a
-        list of N dicts. Return the batched action the same way: one value whose
-        leaves carry the leading batch axis (e.g. ``array[N, action_dim]``), or a list
-        of N actions, one for each lane. For a ``Tuple`` action space return a tuple of
-        its batched parts. Text cannot stack, so a text leaf arrives
-        as a ``list`` of N strings and is returned as one. The engine prefers this corner for a
-        vectorized route. The default raises; without it, a model with a spec or with
-        overlapping predicts gets one lane per :meth:`predict` call, and any other model
-        without :meth:`predict_chunk_batch` gets the whole batch in :meth:`predict`.
+        Every leaf has a leading batch axis, ``{key: array[N, ...]}``, and so does what you return, or
+        return a list of N actions. A text leaf is a list of N strings. Plain ``rlmesh.Model`` gets
+        and returns a list of N observations instead.
 
-        (The dependency-free ``rlmesh.Model`` over raw ``Value`` trees can't fuse
-        opaque tensors, so it instead receives the per-lane ``list`` and returns one.)
+        For a ``Tuple`` action space return a list of one tuple for each lane, as ``list(actions)``
+        is, or a tuple of the parts, each batched. ``tuple(actions)`` is read as the parts. A part that
+        is itself a ``Tuple`` follows the same rule. ``tuple(zip(*actions))`` gives the parts only when
+        none of them is a ``Tuple`` or a ``Dict``.
         """
         raise NotImplementedError(
             "this model does not define predict_batch(): on a vector env, a model with "
@@ -879,16 +751,9 @@ class ModelBase(Generic[ObsT, ActT]):
         )
 
     def predict_chunk_batch(self, observations: ObsT) -> ActT:
-        """Optional: one batched forward returning an action CHUNK per lane.
+        """Optional: :meth:`predict_batch` for chunks: returns leaves of ``[N, chunk, ...]``.
 
-        The batched counterpart of :meth:`predict_chunk`: receives the fused batched
-        observation (leaves ``[N, ...]``; see :meth:`predict_batch`) and returns the
-        batched native chunk -- leaves ``[N, chunk, ...]`` (batch axis first, then the
-        per-lane chunk axis). The runtime splits the batch axis back per lane, executes
-        a prefix (``execution_horizon``) of each, then re-plans. The engine prefers it
-        for a vectorized chunked route. Like :meth:`predict_chunk`, an autoregressive
-        decoder may add an optional ``execution_horizon: int = 1`` second parameter to
-        decode exactly that many. The default raises.
+        It may take ``execution_horizon``, as :meth:`predict_chunk` may.
         """
         raise NotImplementedError(
             "this model does not define a batched predict_chunk_batch(); use "
@@ -896,40 +761,16 @@ class ModelBase(Generic[ObsT, ActT]):
         )
 
     def preprocess(self, observation: ObsT) -> object:
-        """Optional: the CPU half of :meth:`predict` / :meth:`predict_chunk`, run apart from it.
+        """Optional: the CPU half of :meth:`predict` and :meth:`predict_chunk`, which then receive what it returns.
 
-        Receives the observation :meth:`predict` would (after the adapter) and
-        returns whatever your forward takes; :meth:`predict` and
-        :meth:`predict_chunk` then receive that value in place of the
-        observation. Use it for preprocessing (tokenizing, image transforms)
-        so the runtime can run it while another call is in its forward.
-
-        It runs outside the model's lock, on its own thread: at most one batch
-        is in ``preprocess`` while one is in its forward, and batches reach the
-        forward in the order they were preprocessed. A thread overlaps the forward
-        only while the forward releases Python's interpreter lock, which
-        PyTorch, JAX and NumPy kernels do. It must not read or change
-        per-episode model state, and it cannot be ``async``. An error here
-        fails the call as an error in :meth:`predict` would. A model with
-        ``concurrency`` or an ``async def predict`` cannot define it.
-        A run's results do not depend on whether a model defines it.
-
-        On a route without a ``spec`` (``NO_ADAPTER``, or none declared) the
-        runtime calls it right before the forward, inside the same call.
+        It runs on its own thread, outside the model's lock, while the batch before it is in its
+        forward. It must not touch per-episode state, and it cannot be ``async`` or go with
+        ``concurrency`` or an ``async`` predict. A model without a ``spec`` runs it right before the forward, with no overlap.
         """
         raise NotImplementedError("this model defines no preprocess stage")
 
     def preprocess_batch(self, observations: ObsT) -> object:
-        """Optional: the CPU half of :meth:`predict_batch` / :meth:`predict_chunk_batch`.
-
-        Receives the fused batched observation :meth:`predict_batch` would
-        (leaves ``[N, ...]``) and returns whatever your batched forward takes;
-        :meth:`predict_batch` and :meth:`predict_chunk_batch` then receive that
-        value in place of the batch, and still return one action (or chunk)
-        per row. It runs like :meth:`preprocess`: outside the model's lock, one
-        batch at a time, while the batch before it is in its forward, under the
-        same rules.
-        """
+        """Optional: :meth:`preprocess` for :meth:`predict_batch` and :meth:`predict_chunk_batch`."""
         raise NotImplementedError("this model defines no batched preprocess stage")
 
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -955,7 +796,7 @@ class ModelBase(Generic[ObsT, ActT]):
                         del self.__dict__["_constructing"]
                 if outermost and self.__dict__.pop("_load_pending", False):
                     self.load()
-                    self._finish_load()
+                    self._read_declarations()
 
             cls.__init__ = init  # type: ignore[method-assign]
         else:
@@ -989,32 +830,16 @@ class ModelBase(Generic[ObsT, ActT]):
             )
 
     def on_episode_end(self, episode_id: str = "") -> None:
-        """Optional: called when an episode ends (no-op by default).
+        """Optional: clear what the model keeps for an episode; called when it ends.
 
-        The only per-episode boundary both the local loop and the served wire path
-        signal, so a stateful model clears its state here. ``episode_id`` is the
-        episode that just ended -- declare it when the model keeps state keyed by
-        id (several episodes interleave through one served model);
-        ``def on_episode_end(self)`` remains a valid override when it does not.
+        ``episode_id`` tells interleaved episodes apart. ``def on_episode_end(self)`` works too.
         """
 
     def close(self) -> None:
-        """Release this model's resources: the explicit end of its life.
+        """End the model's life: stop its serve, wait for calls in progress, fire the close hook once.
 
-        Never called by ``run()`` or a session close -- a model instance is
-        borrowed there and stays usable -- nor when a model is dropped unclosed:
-        its memory goes with the last reference to it, and its close hook does
-        not run. Override it to unload weights; on a wrapped policy the base
-        fires the ``on_close`` callback (or the policy's own ``close``). Serving
-        calls it when the server stops.
-
-        Terminal and idempotent: it stops a ``serve`` still running on the model
-        (requests it already received finish, and that ``serve`` returns),
-        waits for in-flight corner calls, then fires the close hook once. Every
-        later corner call, ``run``, ``session`` or ``serve`` -- and ``predict``,
-        ``step`` and ``run`` on a session opened before -- raises
-        ``RuntimeError``; a session closed afterwards fires no
-        ``on_episode_end``.
+        Every later call raises ``RuntimeError``. ``run`` never closes a model, and a model that is
+        dropped unclosed fires no hook. Override it to unload weights.
         """
         if self._call_gate.closing_here():
             return
@@ -1023,22 +848,25 @@ class ModelBase(Generic[ObsT, ActT]):
     def _overlapping_predicts(
         self, concurrency: Concurrency, observe: Callable[[Value], Any]
     ) -> Callable[[list[Value], list[Mapping[str, Any]]], list[Value]]:
-        """A batched corner that runs one :meth:`predict` per row, overlapping.
-
-        A row whose predict raised returns its exception in its place. On a
-        spec-less model the native worker fails only that row's request; on a
-        spec'd model the first such row fails the whole call.
-        """
+        """A row whose predict raised holds its exception; with a spec the first one fails the whole call."""
         return overlapping_predicts(
-            cast("Corner", self._row_predict),
+            cast("Corner", self._authored_predict),
             self._bridge,
             self._episode_store,
             concurrency,
             observe,
         )
 
+    def _renew_in_child(self) -> None:
+        self._call_gate.renew_in_child()
+        # Another thread may have been making this model.
+        concurrency: Concurrency | None = getattr(self, "_predict_concurrency", None)
+        if concurrency is not None:
+            concurrency.renew_in_child()
+        # The parent's may be in a run that ends in the parent only.
+        self._native_worker = None
+
     def _close_with(self, authored: Callable[[], object] | None) -> None:
-        """The one terminal close; ``authored`` is a subclass's own close body."""
         calls = self._call_gate
         if not calls.begin_close():
             return
@@ -1053,19 +881,14 @@ class ModelBase(Generic[ObsT, ActT]):
             self._native_worker = None
 
     def _install_worker(self) -> PyModel:
-        """Build (once) and return the native model worker (the serve path).
-
-        A spec'd model's adapter resolves per env at ``resolve_adapter`` (the
-        served endpoint receives the env contract there): ``configure`` resolves
-        it from the env's contract and the native worker applies it around the
-        raw predict. A spec-less / ``NO_ADAPTER`` model serves its own predict.
-
-        Built lazily on the first serve, run or bind, not in ``__init__``: a
-        model only called directly (``predict``) never needs the native worker.
-        """
-        if self._native_worker is not None:
-            return self._native_worker
+        """The native worker, built at the first serve, run or bind, and again when :attr:`spec` changed."""
+        spec = self.spec
+        previous = self._native_worker
+        if previous is not None and self._native_worker_spec is spec:
+            return previous
         from .._load_native import load_native
+        from ..adapters import ModelSpec
+        from ..adapters.resolver import spec_text
         from ._eval import resolve_adapter
 
         if self._served_address is not None:
@@ -1073,29 +896,23 @@ class ModelBase(Generic[ObsT, ActT]):
                 self._served_address,
                 timing_execution=self._timing_execution(),
             )
-            self._native_worker = served
+            self._native_worker, self._native_worker_spec = served, spec
             return served
         if self._samples_randomly:
             random: PyModel = load_native("PyModel").random_sample()
-            self._native_worker = random
+            self._native_worker, self._native_worker_spec = random, spec
             return random
 
         # The callbacks below may not keep the model alive, as the model keeps them.
         model = weak_self(self)
-        spec = self.spec
         bridge = self._bridge
         raw_predict = self._raw_predict
 
-        def configure(env_contract: object) -> object:
-            """Resolve the served route: a native plan plus neutral host holes.
+        def said() -> str | None:
+            return spec_text(spec) if isinstance(spec, ModelSpec) else None
 
-            The Rust engine drives the result (it owns the per-episode frame
-            buffers and adapter application); a spec-less / ``NO_ADAPTER``
-            model returns ``None``. Trust is read at resolve time (not
-            captured at worker build), so a ``run()``'s per-call
-            ``trust_entrypoints`` override stays scoped to that run even
-            though the worker itself is cached.
-            """
+        def configure(env_contract: object) -> object:
+            """``trust_entrypoints`` is read here, not when the worker is built: a run's override is that run's."""
             this = model()
             adapter = resolve_adapter(
                 spec,
@@ -1109,11 +926,6 @@ class ModelBase(Generic[ObsT, ActT]):
         placements = text_placements(spec)
 
         def observe(observation: Value) -> Any:
-            """The engine's assembled model input, in the framework, on device.
-
-            A run's ``instruction=`` lands in every text leaf here, per lane,
-            in the leaf's declared shape.
-            """
             this = model()
             payload = this._payload_to_device(bridge.decode(observation))
             instruction = this._run_instruction
@@ -1126,8 +938,7 @@ class ModelBase(Generic[ObsT, ActT]):
         def preprocess_of(
             corner: Corner | None, batched: bool
         ) -> Callable[[Any], object] | None:
-            """The neutral preprocess of a split corner: its input observed, then preprocessed."""
-            if not isinstance(corner, Split):
+            if not isinstance(corner, SplitCorner):
                 return None
             preprocess = corner.preprocess
             if batched:
@@ -1146,8 +957,7 @@ class ModelBase(Generic[ObsT, ActT]):
         }
 
         def forward_of(corner: Corner) -> tuple[Corner, Callable[[Any], Any]]:
-            """The call a neutral wrapper makes, and what it applies to its input first."""
-            if isinstance(corner, Split):
+            if isinstance(corner, SplitCorner):
                 return corner.forward, lambda preprocessed: preprocessed
             return corner, observe
 
@@ -1187,8 +997,7 @@ class ModelBase(Generic[ObsT, ActT]):
         def batch_input(
             corner: Corner,
         ) -> Callable[[Any, list[Mapping[str, Any]]], tuple[object, int] | None]:
-            """The fused batch a batched wrapper passes on, with its row count."""
-            if isinstance(corner, Split):
+            if isinstance(corner, SplitCorner):
                 return lambda preprocessed, context: (preprocessed, len(context))
 
             def fused(
@@ -1218,8 +1027,6 @@ class ModelBase(Generic[ObsT, ActT]):
                 if fused is None:
                     return []
                 batch, rows = fused
-                # `context` is row-aligned with `observations`; a
-                # fused batch may span independent episodes.
                 actions = (
                     batch_fn(batch, context)
                     if batch_fn_takes_context
@@ -1284,7 +1091,6 @@ class ModelBase(Generic[ObsT, ActT]):
             reset_options_fn=reset_options,
             configure_fn=configure,
             on_episode_end=self._on_episode_end,
-            on_close=None,
             predict_chunk_fn=predict_chunk_neutral,
             predict_batch_fn=predict_batch_neutral,
             predict_chunk_batch_fn=predict_chunk_batch_neutral,
@@ -1293,6 +1099,8 @@ class ModelBase(Generic[ObsT, ActT]):
             native_chunk=self._native_chunk(),
             execution_horizon=self._loaded_execution_horizon,
             timing_execution=self._timing_execution(),
+            spec_fn=said,
+            replaces=previous,
             on_route_drop=self._drop_env_entries,
             name=self._error_name(),
             **preprocess_fns,
@@ -1300,10 +1108,12 @@ class ModelBase(Generic[ObsT, ActT]):
         inners = [(id(part), part._install_worker()) for part in parts]
         if inners:
             worker.set_inner_models(inners)
-        self._native_worker = worker
+        self._native_worker, self._native_worker_spec = worker, spec
         return worker
 
     @removed_keyword("prefetch_lead", PREFETCH_LEAD)
+    @misplaced_keyword("replan_every", CLOCK_SETTINGS["replan_every"])
+    @misplaced_keyword("latency", CLOCK_SETTINGS["latency"])
     def run(
         self,
         env_or_address: LocalEnvTarget,
@@ -1319,113 +1129,101 @@ class ModelBase(Generic[ObsT, ActT]):
         clock: Clock | None = None,
         trial_index_base: int = 0,
         view: ViewArg = None,
+        duration: float | str | timedelta | None = None,
+        mode: Literal["command", "shadow"] | None = None,
+        priority: Literal["scripted", "model", "operator"] | None = None,
+        resume: Literal["manual", "auto"] | None = None,
     ) -> RunResult:
-        """Drive this model against an env on the native runtime loop.
+        """Run this model on an environment for whole episodes, or on a robot for a time.
 
-        One loop for every env shape: a single env and a vectorized
-        (``num_envs > 1``) one run through the same native runtime the served
-        path uses -- the route resolves at connect (adapter, per-episode frame
-        buffers), the engine dispatches the most specific predict corner
-        (:meth:`predict_batch` / :meth:`predict_chunk_batch` for a vectorized
-        route), and the run follows ``clock``, a :class:`~rlmesh.Clock`.
-        ``None`` is ``Clock.stepped()``: the world waits for the model, which
-        replans at its own cadence with no latency.
-        ``Clock.stepped(replan_every=8)`` runs 8 actions of each predicted
-        chunk before replanning (needs :meth:`predict_chunk`), and
-        ``latency=2`` charges each chunk after an episode's first 2 ticks: it
-        is computed from the observation 2 ticks before it takes effect,
-        predicted while the chunk before it still plays, and starts with its
-        third action, the one meant for that tick (a model that returns one
-        action at a time plays that action late). The result is not
-        comparable to a run without a latency. Either takes ticks or a time
-        (``"100ms"``) when the env declares its tick rate. A lane whose episode
-        ends mid-chunk drops its own buffered actions and the chunk in
-        inference, and no other lane's. ``Clock.wall()`` is refused: a
-        wall-clock robot runs through :mod:`rlmesh.realtime`, an opt-in
-        preview. :attr:`RunResult.clock <rlmesh.RunResult.clock>` says what
-        the clock resolved to.
+        **Before you run it on a real robot, read**
+        https://github.com/ArenaX-Labs/rlmesh/blob/main/docs/guides/drive-a-robot.md.
 
-        ``env_or_address`` is a bare address string the loop dials, an object
-        with an ``address`` (:class:`~rlmesh.EnvServer`; an open ``RemoteEnv``
-        is refused, as it holds its env's lease, while a
-        :class:`~rlmesh.SandboxEnv` lends its container to the run and attaches
-        again after), or a local env object -- served
-        in this process for
-        the duration of the run, in a session on a served model's own host,
-        which that model reaches wherever it runs (tag it via
-        :func:`rlmesh.adapters.tag` for a spec'd model). Both the model and a
-        caller's env are borrowed: the run releases what it created (the
-        in-process server, a factory-built env, the runtime session) and leaves
-        them usable, on success, failure, or interrupt alike; ``close_env``
-        opts a caller's env into shutdown, and :meth:`close` is the model's own
-        release.
+        On an environment the world waits for the model. On a robot, with
+        ``Clock.wall()``, nothing waits: the robot moves as soon as it is
+        armed, and again by itself when it is armed again or an operator's run
+        ends. Driving a robot is Experimental.
 
-        A robot's address (:attr:`rlmesh.realtime.Robot.address`) runs a
-        :class:`~rlmesh.realtime.Robot` that joined with
-        ``clock=Clock.LOCKSTEP``. The observation holds every part by path.
-        The action is one float vector that holds each commanded part's
-        command in the order the robot added the parts. A model with a
-        ``ModelSpec`` matches the parts by kind and path, and a model without
-        one passes ``spec=NO_ADAPTER`` to run on those spaces as they are. A camera at ``scene/cam`` is
-        ``image/primary``, a joint set is ``proprio/joint_pos`` and
-        ``action/joint_pos`` by joint name, and a gripper is
-        ``proprio/gripper`` and ``action/gripper``. A robot on the wall clock
-        is refused, since a :class:`~rlmesh.realtime.Controller` drives it.
+        Args:
+            env_or_address: A local env object, the address of a served env or
+                a robot, or an object with an ``address`` such as an
+                :class:`~rlmesh.EnvServer` or a :class:`~rlmesh.SandboxEnv`. An
+                open ``RemoteEnv`` is refused: it holds its env. A model with a
+                spec needs an env tagged by :func:`rlmesh.adapters.tag`.
+            clock: A :class:`~rlmesh.Clock`. ``None`` is ``Clock.stepped()``.
+                ``Clock.stepped(replan_every=8)`` runs 8 actions of each chunk,
+                and ``latency=2`` delays each chunk by 2 ticks.
+                ``Clock.wall()`` drives a robot.
+            close_env: Env only. Close your own env object after the run.
+            trust_entrypoints: Overrides the model's setting for this run.
+            hooks: A :class:`~rlmesh.RunHooks` or a list of them, called in
+                order. ``raise rlmesh.StopRun`` in one ends the run.
 
-        ``episodes`` is the exact number of episodes the result holds: one by
-        default, the length of ``seeds`` when only seeds are given (one reset
-        seed per episode), and the two must agree when both are; ``0`` returns
-        an empty result. On a vectorized env the budget bounds episode
-        *starts*, so the scored set is fixed by the budget alone -- a lane the
-        env rolls past it (``NEXT_STEP`` autoreset steps the whole vector in
-        lockstep, so that lane cannot be paused) runs unscored: never counted,
-        reported, or seen by ``hooks``. ``max_episode_steps`` /
-        ``max_episode_seconds`` truncate an episode at a step / wall-clock cap,
-        and a non-terminating env is bounded regardless: without an explicit
-        cap the runtime truncates any episode at 100,000 steps (an
-        autoresetting vector env owns its episodes, so there an episode that
-        reaches it fails the run instead). Explicit
-        seeds and caps need the runtime to own resets, so they are refused
-        before any episode starts on an autoresetting vector env (drive it
-        with ``episodes``; on a driver-reset vector env seeds are consumed one
-        per episode start, in any count). Every episode walks a trial
-        ordinal, ``trial_index_base + i`` for episode ``i``: the runtime
-        delivers it as ``reset(options={"trial_index": ...})`` to an env that
-        declared the key in :attr:`EnvFactory.reset_options
-        <rlmesh.EnvFactory.reset_options>` (an env that did not never sees
-        it) and reports it on :attr:`EpisodeResult.trial
-        <rlmesh.EpisodeResult.trial>`, so a local eval walks the same states
-        across runs given the same base (a non-zero base needs the
-        runtime to own resets, like ``seeds``). A per-call
-        ``trust_entrypoints`` override applies to this run only. On the
-        result, each episode's ``predict_ms`` / ``step_ms`` are that episode's
-        own per-step means (the runtime times every predict and env step it
-        issues; see :class:`~rlmesh.StepEvent` for how chunk replay and
-        a clock's latency are charged), and ``RunResult.telemetry`` carries the run-wide
-        aggregate -- every measured op/metric series with count and avg/p50/p95/p99
-        (``print(result.format_telemetry())`` for a table) -- so a slow run can
-        be attributed to the model forward, the env step, serialization, or
-        queueing without a profiler.
+            episodes: Env only. How many episodes the result holds. Default: one,
+                or one for each seed. ``0`` gives an empty result.
+            seeds: Env only. One reset seed for each episode. A vectorized env
+                takes any number of them, unless it resets its episodes by itself.
+            max_episode_steps: Env only. Truncates an episode. Without a cap,
+                the runtime truncates one at 100,000 steps.
+            max_episode_seconds: Env only. Truncates an episode by time.
+            trial_index_base: Env only. Episode ``i`` gets this plus ``i`` as
+                ``reset(options={"trial_index": ...})`` when the env declares
+                that option. It is on :attr:`EpisodeResult.trial
+                <rlmesh.EpisodeResult.trial>` either way.
+            instruction: Replaces the text input of a model with a spec.
+            view: Env only. Shows the run live: ``True``, a backend's name or a
+                :class:`~rlmesh.View`. Skipping in it truncates the episodes in
+                flight. Quitting it returns the partial result.
 
-        ``hooks`` observes the loop: a :class:`~rlmesh.RunHooks` (or a list of
-        them, each called in order) receives the
-        runtime's own events -- episode starts, every step as a
-        :class:`~rlmesh.StepEvent` with the terminal flags the runtime knows at
-        that step, and episode ends -- in the same per-episode order as a
-        :class:`~rlmesh.Binding`, with
-        :meth:`RunHooks.on_run_start <rlmesh.RunHooks.on_run_start>` receiving a
-        :class:`~rlmesh.RunContext` for role reads and frame discovery. Hooks
-        never change the result: it is the runtime's report either way, and
-        the :class:`~rlmesh.EpisodeResult` handed to ``on_episode_end`` is the
-        same record the result holds. On a vectorized env episodes
-        interleave. ``instruction`` overrides the text input of a spec'd model
-        in its declared shape.
+            duration: Robot only. Seconds, or ``"90s"``. ``None`` runs until a
+                hook or an interrupt ends it.
+            mode: Robot only. ``"command"`` (the default), or ``"shadow"``, which
+                predicts and never takes the robot or sends it a command.
+            priority: Robot only. ``"scripted"``, ``"model"`` (the default) or
+                ``"operator"``. A run takes its parts from one of a lower class,
+                and is refused when its own class or a higher one holds them.
+            resume: Robot only. ``"manual"`` (the default), or ``"auto"``, which
+                takes the robot again after an operator's run that failed.
 
-        ``view`` watches the run live (``True``, a backend name, or a
-        :class:`~rlmesh.View`), the first lane of a vectorized env: skipping
-        truncates the episodes in flight and the run goes on, and quitting
-        truncates them and returns the partial result.
+        Returns:
+            A :class:`~rlmesh.RunResult`. ``print(result.format_telemetry())``
+            says where the time went. After a robot it has no episodes:
+            :attr:`~rlmesh.RunResult.wall` counts what was sent, dropped and
+            refused, and :attr:`~rlmesh.RunResult.advisories` holds what nothing
+            could check. **Read those.**
+
+        Raises:
+            ValueError: A setting that does not fit the clock or the target.
+            rlmesh.adapters.AdapterResolutionError: The spec does not fit. For a
+                robot this comes before the run takes it, with the lines to add.
+            TimeoutError: The env or the robot never answered.
+            ConnectionError: The connection was lost, the robot's heartbeats
+                stopped, or somebody else holds the robot.
+            RuntimeError: The robot took none of the run's actions.
+            rlmesh.EnvironmentException: The env failed.
+            rlmesh.Interrupted: Ctrl-C, with the result so far.
+
+        What ``predict`` or a hook raises comes out as it is.
+
+        What may surprise you:
+
+        - On a robot, Ctrl-C, SIGTERM and SIGHUP end every run in the program
+          and give the robot back at once, even while ``predict`` hangs. A
+          second one ends the program.
+        - A run on a robot that is not armed, that was e-stopped or that stopped
+          on its own waits, and says so. It does not fail.
+        - Your model and your env stay usable after the run, however it ends.
+          The run closes only what it made. :meth:`close` ends the model.
+        - An env that ends and resets its episodes by itself takes ``episodes``,
+          and refuses seeds, caps and a ``trial_index_base``. An episode of it
+          that reaches 100,000 steps fails the run.
+        - On a vectorized env ``episodes`` limits how many start. A lane that
+          the env rolls past that number is not scored, and no hook sees it.
+          When an episode ends within a chunk, the rest of the chunk is dropped
+          for that lane alone.
+        - A result with ``latency`` cannot be compared with one without it.
         """
+        from .._control import _signals  # pyright: ignore[reportPrivateUsage]
         from ._eval import Interrupted, NativeRunContext, as_hooks
         from ._facade import EnvTarget, FacadeHookRelay, result_from_native
         from ._view import ViewerDriver, resolve_view
@@ -1463,19 +1261,30 @@ class ModelBase(Generic[ObsT, ActT]):
                     clock=clock,
                     trial_index_base=trial_index_base,
                     close_env=close_env,
+                    duration=duration,
+                    mode=mode,
+                    priority=priority,
+                    resume=resume,
+                    refuse=_signals.look_of_a_run(),
                 ),
             )
             failed = False
             return result_from_native(report)
         except KeyboardInterrupt as exc:
+            _signals.wake_the_main_thread()
             if isinstance(exc, Interrupted):
                 raise
             raise Interrupted(relay.result) from exc
+        except Exception as exc:
+            target.explain(exc)
+            raise
         finally:
             if viewer is not None:
                 viewer.close(hold=not failed)
 
     @removed_keyword("prefetch_lead", PREFETCH_LEAD)
+    @misplaced_keyword("replan_every", CLOCK_SETTINGS["replan_every"])
+    @misplaced_keyword("latency", CLOCK_SETTINGS["latency"])
     def run_routes(
         self,
         envs: Sequence[LocalEnvTarget],
@@ -1490,37 +1299,21 @@ class ModelBase(Generic[ObsT, ActT]):
         trial_index_base: int = 0,
         close_env: bool = False,
     ) -> list[RunResult | Exception]:
-        """Drive this model against every env in ``envs`` at once, one route each.
+        """Drive this model against every env in ``envs`` at once, one route each (Experimental).
 
-        Experimental. Each env target is what :meth:`run` takes (an address,
-        an :class:`~rlmesh.EnvServer`, a :class:`~rlmesh.SandboxEnv` or
-        :class:`~rlmesh.SandboxVectorEnv`, a local env), and each route runs
-        as :meth:`run` would. The routes start together once all of them have
-        connected (or 180 s after the first did), an env that is still coming
-        up is dialed again for up to 60 s, and a route that fails holds its
-        exception in its place while the others run to completion. The list
-        is in ``envs`` order: a :class:`RunResult` per route that finished, or
-        the exception of one that failed; :meth:`RunResult.merge` joins them.
+        The list is in ``envs`` order: a :class:`RunResult`, or the exception of a route that failed
+        while the others went on; :meth:`RunResult.merge` joins them. The routes start together, once
+        all have connected or 180 s after the first did, and an env still coming up is dialed for up to
+        60 s.
 
-        ``episodes`` (one per route by default) or ``seeds`` is the run's
-        total, split over the routes in order as evenly as it goes; each route
-        walks the next block of trial ordinals from ``trial_index_base``, so
-        the routes together run the episodes one route would. ``base_seed``
-        derives each episode's reset seed from the base, ``seed_key`` (the
-        env's id by default) and its trial ordinal, so the same base pairs
-        across models and route counts. The other keywords apply to every
-        route, as on :meth:`run`.
+        ``episodes`` (one per route by default) or ``seeds`` is the total, split over the routes, each
+        with the next block of trial ordinals. ``base_seed`` derives each seed from the base,
+        ``seed_key`` (by default the env's id) and the trial, so it pairs across models and route
+        counts. The other keywords are those of :meth:`run`.
 
-        A served model (``Model(address)``, :class:`~rlmesh.SandboxModel`)
-        answers every route from one process and batches across them on its
-        own side. A model running in this process drives one route at a time:
-        serve it to share it.
-
-        Ctrl-C (or a route's own ``KeyboardInterrupt``) stops every route and
-        raises ``KeyboardInterrupt`` once the routes have wound down. A route's
-        env, model or hooks cannot call ``run_routes`` themselves; the refusal
-        sees only the route's own thread, so a model callback run on another
-        thread is not refused and must not call it either.
+        A served model batches across the routes. A model in this process drives one route at a time:
+        serve it to share it. Ctrl-C stops every route and raises ``KeyboardInterrupt``. An env, model
+        or hook must not call ``run_routes`` itself; from another thread that is not refused.
         """
         targets = list(envs)
         if episodes is not None and seeds is not None and len(seeds) != episodes:
@@ -1568,32 +1361,20 @@ class ModelBase(Generic[ObsT, ActT]):
         self,
         routes: Sequence[tuple[LocalEnvTarget, dict[str, Any]]],
     ) -> tuple[list[RunResult | BaseException], BaseException | None]:
-        """:meth:`run_routes` with each route's own options.
-
-        Each option dict holds ``episodes``, ``seeds``, ``base_seed``,
-        ``seed_key``, ``max_episode_steps``, ``max_episode_seconds``,
-        ``clock``, ``trial_index_base`` and ``close_env`` for its env;
-        ``rlmesh eval run`` drives a plan's workloads through it. On Ctrl-C a
-        route cut short holds the ``KeyboardInterrupt`` in its place, and the
-        interrupt comes back beside the results rather than raised, so the
-        caller can keep the routes that finished before raising it.
-        """
+        """On Ctrl-C a route cut short holds the interrupt, which also comes back beside the results."""
         from ._eval import NativeRunContext
         from ._facade import EnvTarget, result_from_native
 
         self._call_gate.check_open("run_routes()")
         self._require_device_support()
         self._workflow_edition()
+        targets = [
+            EnvTarget(self, env, NativeRunContext(trust=bool(self._trust_entrypoints)))
+            for env, _ in routes
+        ]
         native_routes: list[tuple[object, dict[str, Any]]] = [
-            (
-                EnvTarget(
-                    self,
-                    env,
-                    NativeRunContext(trust=bool(self._trust_entrypoints)),
-                ),
-                options,
-            )
-            for env, options in routes
+            (target, options)
+            for target, (_, options) in zip(targets, routes, strict=True)
         ]
         # Each route's target swaps the model's run state on its own thread;
         # the state from before the call stays.
@@ -1602,6 +1383,9 @@ class ModelBase(Generic[ObsT, ActT]):
             reports, interrupt = self._install_worker().run_routes_facade(native_routes)
         finally:
             self._trust_entrypoints, self._run_instruction, self._native_run = previous
+        for target, report in zip(targets, reports, strict=True):
+            if isinstance(report, Exception):
+                target.explain(report)
         return [
             report
             if isinstance(report, BaseException)
@@ -1610,14 +1394,7 @@ class ModelBase(Generic[ObsT, ActT]):
         ], interrupt
 
     def _serve_here(self, env_obj: object, workflow_edition: str) -> EnvServer:
-        """Serve the local env ``env_obj`` in this process for one run or binding.
-
-        Served in this process and called directly by the run's driver, which
-        reaches a served model on a connection of its own. A local single env's spec/tags pairing is pre-flighted
-        here, so a mismatch surfaces as the typed ``AdapterResolutionError``
-        (a vector env's local spaces are batched while tags describe one lane,
-        so its check stays at the route resolve).
-        """
+        """Checks spec against tags first, so a mismatch is an ``AdapterResolutionError``."""
         from .._load_native import load_native
         from ._connect import serve_local
 
@@ -1642,6 +1419,8 @@ class ModelBase(Generic[ObsT, ActT]):
 
     session = model_session
 
+    @misplaced_keyword("clock", BIND_HAS_NO_CLOCK)
+    @misplaced_keyword("latency", BIND_HAS_NO_CLOCK)
     def bind(
         self,
         target: LocalEnvTarget,
@@ -1651,19 +1430,11 @@ class ModelBase(Generic[ObsT, ActT]):
         replan_every: int | None = None,
         close_env: bool = False,
     ) -> Binding[ObsT, ActT]:
-        """Bind this model to one env and return a :class:`Binding` to step by hand.
+        """Bind this model to one env and step it by hand; see :class:`Binding`.
 
-        The manual counterpart of :meth:`run`, on the same loop: ``reset`` starts
-        an episode and ``step()`` steps it under this model's action (or
-        ``step(action)`` under yours). ``target`` is an env object, an
-        :class:`~rlmesh.EnvFactory`, an :class:`~rlmesh.EnvServer` or a session
-        address (see :meth:`run`); a local env is served in this process for the
-        binding's life, and a vector env is refused (a binding drives one lane).
-        ``replan_every`` (> 1) replays that many actions of each chunk this
-        model predicts before asking it again; ``None`` is the model's own
-        cadence. ``hooks`` and ``view`` see each reset and step as a
-        run's would. Closing the binding never closes this model; ``close_env``
-        opts a local env into closing with it.
+        ``target`` is what :meth:`run` takes, but no vector env. ``replan_every`` plays that many
+        actions of each chunk before it asks the model again. ``close_env`` closes a local env with the
+        binding; the model stays open.
         """
         from ._binding import Binding
         from ._eval import as_hooks
@@ -1701,35 +1472,18 @@ class ModelBase(Generic[ObsT, ActT]):
         options: ServeOptions | None = None,
         batching: BatchOptions | None = None,
     ) -> None:
-        """Serve this model at a local address (blocking).
+        """Serve this model at a local address until closed or interrupted (blocking).
 
-        The model listens on this machine at ``address`` (``"127.0.0.1:7447"``,
-        ``":7447"``, ``":0"`` for a port the system picks) under ``name``, and
-        answers every driver that dials it, each on a connection of its own,
-        until closed or interrupted. A driver on this machine reaches it as
-        ``Model("127.0.0.1:7447/policy")``, which finds the server's key; a
-        driver elsewhere needs the full address the server prints, key
-        included. A model is never invited into an env's session.
+        It listens at ``address`` (``"127.0.0.1:7447"``, ``":0"`` for a free port) under ``name``.
+        ``Model("127.0.0.1:7447/policy")`` reaches it from this machine. From another one a driver needs
+        the address with its key, a credential: ``rlmesh host-identity new --address HOST:PORT
+        --participant NAME`` prints it, and the identity to serve under in ``RLMESH_HOST_IDENTITY``.
+        Nothing is printed here, so give a port rather than ``":0"``. ``batching`` puts the predicts
+        of several drivers together.
 
-        Predicts from every driver are coalesced into one grouped predict as
-        ``batching`` says (:class:`BatchOptions`' defaults when ``None``).
-
-        A spec'd model resolves its adapter per env from the env contract each
-        route's resolve delivers, then applies it around predict; a spec-less /
-        ``NO_ADAPTER`` model serves its own predict directly.
-
-        With ``RLMESH_READY_FILE`` set, the model writes that file once it can
-        answer and removes it when it stops.
-
-        Drivers authenticate with the address's key; no endpoint token is
-        checked, and ``RLMESH_MODEL_ENDPOINT_TOKEN`` is not read. Their requests
-        and its answers are protected as ``options`` says
-        (``ServeOptions(protection="encrypted")`` keeps observations and actions
-        from anyone on the network), else as ``RLMESH_PAIR_PROTECTION`` says,
-        else integrity only on a loopback address and encrypted on any other.
-
-        The model's workflow edition (:attr:`edition`, else the oldest edition
-        this build knows) reaches drivers in its describe answer.
+        ``options`` or ``RLMESH_PAIR_PROTECTION`` sets the protection: by default encrypted, and
+        integrity only on a loopback address. With ``RLMESH_READY_FILE`` set, that file exists while
+        the model answers.
         """
         self._call_gate.check_open("serve()")
         self._require_device_support()
@@ -1745,16 +1499,12 @@ class ModelBase(Generic[ObsT, ActT]):
                 "'<host:port>/policy'",
             )
         worker = self._install_worker()
-        # close() stops this serve; the serve then returns and its own close
-        # below is that one.
         token = self._call_gate.register_serve(worker.stop_serving)
-        _serving_models[id(self)] = self
+        serving_models.add(self)
         try:
-            from ..serve import (
-                _handshake_describe,  # pyright: ignore[reportPrivateUsage]
-            )
+            from .._describe import handshake_envelope
 
-            envelope = _handshake_describe(self, "model", None)
+            envelope = handshake_envelope(self)
             batch = batching if batching is not None else BatchOptions()
             worker.serve(
                 address,
@@ -1776,75 +1526,12 @@ class ModelBase(Generic[ObsT, ActT]):
         self._call_gate.deregister_serve(token)
         self.close()
 
-    def _run_local(
-        self,
-        env_address: str,
-        *,
-        replan_every: int | None = None,
-        latency: int = 0,
-    ) -> dict[str, Any]:
-        """Native worker loop against a remote env, for one episode.
-
-        The native default budget, as for :meth:`run` with ``episodes=None``;
-        :meth:`_run_local_for_episodes` takes an explicit count.
-
-        Returns the runtime report as ``{"episodes", "telemetry"}``: one
-        ``EpisodeResult``-shaped dict per completed episode, plus the session
-        metric aggregate (``TelemetryRow``-shaped dicts). Drives vectorized (``num_envs > 1``) envs through the
-        native engine: the route resolves at connect (adapter + batched
-        predict corners), and the run follows ``Clock.stepped(replan_every=,
-        latency=)`` in ticks (see :meth:`run`); ``replan_every=None`` is the
-        model's own cadence.
-        """
-        return self._install_worker().run_local(env_address, replan_every, latency)
-
-    def _run_local_for_episodes(
-        self,
-        env_address: str,
-        *,
-        episodes: int,
-        replan_every: int | None = None,
-        seeds: list[int] | None = None,
-        max_episode_steps: int | None = None,
-        max_episode_seconds: float | None = None,
-        close_env: bool = False,
-        trial_index_base: int = 0,
-        latency: int = 0,
-        hooks: object | None = None,
-    ) -> dict[str, Any]:
-        """Native worker loop against a remote env for a fixed episode count.
-
-        Returns the report; see :meth:`_run_local` for the shape and what
-        ``replan_every`` / ``latency`` do. ``seeds`` / the episode caps /
-        ``trial_index_base`` mirror :meth:`run` (explicit seeds, caps, and a
-        non-zero base need runtime-owned resets, i.e. autoreset disabled).
-        """
-        return self._install_worker().run_local_for_episodes(
-            env_address,
-            episodes,
-            replan_every,
-            seeds,
-            max_episode_steps,
-            max_episode_seconds,
-            close_env,
-            trial_index_base,
-            latency,
-            hooks,
-        )
-
     def _workflow_edition(self) -> str:
-        """The edition this model runs at; an edition this build does not know raises."""
         from .._editions import resolve_workflow_edition
 
         return resolve_workflow_edition(self._class_workflow_edition())
 
     def _edition_origin(self) -> object:
-        """Where this model's edition is declared: the type or callable it was authored as.
-
-        A subclass's own type; for a wrapping ``Model(policy)``, the wrapped
-        policy type (``describe`` reads the same one); for a bare callable,
-        the callable.
-        """
         if self._authored_policy is self:
             return type(self)
         if self._authored_policy is not None:
@@ -1852,16 +1539,19 @@ class ModelBase(Generic[ObsT, ActT]):
         return self._edition_source
 
     def _error_name(self) -> str:
-        """What errors call this model: the type or callable it was authored as."""
         origin = self._edition_origin()
         name = getattr(origin, "__qualname__", None)
         return name if isinstance(name, str) else type(self).__qualname__
 
     def _class_workflow_edition(self) -> str | None:
-        """The type-level edition declaration this model carries (see :meth:`_edition_origin`)."""
         from .._editions import edition_declared_by
 
-        return edition_declared_by(self._edition_origin())
+        policy = self._authored_policy
+        source = self._edition_source if policy is None else policy
+        own = self.__dict__.get("edition")
+        if own not in (None, self.__dict__.get("_copied_edition")):
+            return edition_declared_by(self)
+        return edition_declared_by(source) or edition_declared_by(type(self))
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"
@@ -1870,11 +1560,7 @@ class ModelBase(Generic[ObsT, ActT]):
 def _refuse_load_keywords(
     cls: type[ModelBase[Any, Any]], kwargs: Mapping[str, Any]
 ) -> None:
-    """Name ``from_config`` when ``MyModel(x=...)`` passes keywords only ``load`` takes.
-
-    The constructor would refuse them anyway, with Python's bare "unexpected
-    keyword argument"; this says where load parameters go instead.
-    """
+    """Name ``from_config`` when ``MyModel(x=...)`` passes keywords only ``load`` takes."""
     if getattr(cls, "load") is getattr(ModelBase, "load"):  # noqa: B009
         return
 
@@ -1899,14 +1585,6 @@ def _refuse_load_keywords(
 
 
 def as_model(model: object) -> ModelBase[Any, Any]:
-    """Normalize a model source to a built :class:`ModelBase` instance.
-
-    A ``Model`` instance is used as-is; a ``Model`` subclass *class* is instantiated
-    once. Anything else is refused: the library never picks a framework for a bare
-    predict callable or policy object, so the caller wraps it in the ``Model`` whose
-    arrays it expects. (A served ``SandboxModel`` handle binds via
-    its own ``.session`` and never reaches here.)
-    """
     if isinstance(model, ModelBase):
         return cast("ModelBase[Any, Any]", model)
     if isinstance(model, type) and issubclass(model, ModelBase):
@@ -1920,6 +1598,8 @@ def as_model(model: object) -> ModelBase[Any, Any]:
 
 
 @removed_keyword("prefetch_lead", PREFETCH_LEAD)
+@misplaced_keyword("replan_every", CLOCK_SETTINGS["replan_every"])
+@misplaced_keyword("latency", CLOCK_SETTINGS["latency"])
 def run(
     model: object,
     env: EnvTarget,
@@ -1935,20 +1615,20 @@ def run(
     clock: Clock | None = None,
     view: ViewArg = None,
     trial_index_base: int = 0,
+    duration: float | str | timedelta | None = None,
+    mode: Literal["command", "shadow"] | None = None,
+    priority: Literal["scripted", "model", "operator"] | None = None,
+    resume: Literal["manual", "auto"] | None = None,
 ) -> RunResult:
-    """Drive ``model`` against ``env`` to completion and return a :class:`RunResult`.
+    """Drive ``model`` against ``env`` and return a :class:`RunResult`; see :meth:`Model.run`.
 
-    ``model`` is a :class:`Model` instance or subclass class (see
-    :meth:`Model.run` for the parameters), or :data:`rlmesh.RANDOM_SAMPLE` for a
-    random baseline that samples the env's action space. A bare predict
-    callable or policy object is refused: wrap it in the framework ``Model``
-    whose arrays it expects (``rlmesh.numpy.Model(fn)``), the library never
-    picks one. A model instance is borrowed and stays usable afterwards; a
-    model built here from a subclass class is closed when the call returns.
+    ``model`` is a ``Model``, a ``Model`` subclass, which is built and closed here, or
+    :data:`rlmesh.RANDOM_SAMPLE`. Wrap a bare callable in the ``Model`` whose arrays it expects,
+    such as ``rlmesh.numpy.Model(fn)``.
     """
     from ._eval import RANDOM_SAMPLE
 
-    if _served_handle(model):
+    if _is_sandbox_model(model):
         removed(
             "rlmesh.run(SandboxModel(...), env)",
             "SandboxModel(...).run(env), with the sandbox on a session",
@@ -1972,10 +1652,12 @@ def run(
             clock=clock,
             trial_index_base=trial_index_base,
             view=view,
+            duration=duration,
+            mode=mode,
+            priority=priority,
+            resume=resume,
         )
     finally:
-        # A model built here is this call's own; an instance is the caller's
-        # and stays open.
         if local is not model:
             local.close()
 

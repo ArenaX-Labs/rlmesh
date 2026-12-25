@@ -93,7 +93,6 @@ const isOnePart = (output: Output): output is ActionPart =>
 const isParts = (output: Output): output is { parts: readonly ActionPart[]; clip?: Range } =>
   Array.isArray((output as { parts?: unknown }).parts);
 
-/** Checks an action of `output`, and joins it into the one array that a spec's action is. */
 export function joinOutput(output: Output, action: unknown, path: string): Float32Array {
   const flat = (value: unknown, parts: readonly ActionPart[], at: string) =>
     refuseNaN(

@@ -1,5 +1,4 @@
-// The web demo as a person uses it: its three pages in Firefox, with the real gateway and the simulated arm
-// (`mise run test:javascript:demo`).
+// `mise run test:javascript:demo`
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
@@ -69,7 +68,6 @@ const slide = (joint, value) => `(() => {
   ${slider(joint)}.dispatchEvent(new Event("input", { bubbles: true }));
 })()`;
 
-/** Settles once the arm's joints are in `mode`. */
 async function arm(mode) {
   for await (const sample of joints.samples({ played: true })) if (sample.mode === mode) return;
 }

@@ -1,8 +1,10 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
+use crate::address::{AddressKey, SessionAddress};
+use crate::sdk;
 use crate::transport::open_local_listener;
-use crate::wire::{ParticipantId, SessionKeys, TenantId};
+use crate::wire::{Fingerprint, ParticipantId, PriorityClass, Role, SessionKeys, TenantId};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_delete_of_a_rejoined_members_old_token_keeps_it_beside_others() {
@@ -147,6 +149,62 @@ async fn a_session_goes_on_when_someone_joins_behind_the_last_one_to_leave() {
     transport.close().await.expect("close");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_goes_on_still_names_the_robot_that_vanished_from_it() {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    const CART: &str = r#"{"wheel": {"kind": "joints", "count": 1, "fields": ["pos"], "hz": 50,
+        "command": "velocity", "safe": "brake"}}"#;
+    let (transport, base) = open_local_listener(IpAddr::from(Ipv4Addr::LOCALHOST))
+        .await
+        .expect("transport");
+    let mut address = SessionAddress::new(base, "cart").expect("address");
+    let config = HostConfig::new(address.tenant.clone(), address.session);
+    address.key = Some(AddressKey::of(&config.identity));
+    let keys = SessionKeys::new(&address.tenant, address.session);
+    let host = keys.host_liveliness();
+    let server = SessionServer::start(transport.clone(), config).await;
+    let server = server.expect("server");
+    let control = transport.control();
+    let tokens = Tokens::of(control, &address.tenant).await;
+    let operator = |name: &'static str| {
+        let (roles, priority) = (vec![Role::Controller], PriorityClass::Operator);
+        address.join_with(name, roles, priority, WAIT, |_| {})
+    };
+
+    let robot = sdk::connect_robot(&address, "cart", CART, WAIT).await;
+    let robot = robot.expect("robot");
+    let first = operator("first").await.expect("operator");
+    let wheel = robot.part("wheel").expect("a part").channel;
+    let binding = Fingerprint::from(1);
+    let bound = first.declare_binding(binding, "{}", vec![wheel], 0.0).await;
+    bound.expect("bind");
+    first.arm().await.expect("arm");
+    let cart = robot.participant().id().clone();
+    first.rearm(&cart).await.expect("rearm");
+    first.grant_lease(wheel, None).await.expect("lease");
+
+    let held = server.hosts.lock().await;
+    drop(robot);
+    first.close().await;
+    let left = ["cart", "first"].map(|name| participant(&keys, name));
+    let left = left
+        .each_ref()
+        .map(|key| (SampleKind::Delete, key.as_str()));
+    tokens.until(&left, &host).await;
+    let late = operator("late").await.expect("the session is still there");
+    let last = SessionKeys::new(&address.tenant, SessionId::new());
+    let _marker = token(control, &participant(&last, "marker")).await;
+    drop(held);
+    let applied = last.host_liveliness();
+    tokens.until(&[(SampleKind::Put, &applied)], &host).await;
+
+    let told = late.estop("x").await.expect_err("nobody answers for it");
+    let told = told.to_string();
+    assert!(told.contains("cart (wheel; unreachable for"), "{told}");
+    server.shutdown().await;
+    transport.close().await.expect("close");
+}
+
 #[cfg(feature = "record")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_someone_joins_while_its_recording_is_finished_goes_on_in_a_new_file() {
@@ -252,5 +310,8 @@ async fn a_token_alone_keeps_no_session_and_sessions_stop_at_the_limit() {
         "at the limit, none starts"
     );
     server.shutdown().await;
+    let _late = token(SessionId::new()).await;
+    let started = tokio::time::timeout(std::time::Duration::from_millis(300), wait_for(1));
+    assert!(started.await.is_err(), "none starts once it is shut down");
     transport.close().await.expect("close");
 }

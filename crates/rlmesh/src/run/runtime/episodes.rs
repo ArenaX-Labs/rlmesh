@@ -1,5 +1,3 @@
-//! Episode bookkeeping: a stable, session-global record id per episode id.
-
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]

@@ -1,7 +1,3 @@
-//! The per-episode artifact tree: `episodes/epNNNNNN/` with `episode.json`,
-//! `trajectory.parquet` and `video/{camera}.{stream}.mp4`, plus
-//! `telemetry/windows.jsonl`.
-
 #![allow(missing_docs)]
 
 mod invariants;
@@ -13,7 +9,7 @@ mod video;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -22,6 +18,7 @@ use rlmesh_spaces::{DType, MetaMap, MetaValue, SpaceKind, SpaceSpec, SpaceValue}
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 
+use crate::lock::Mutex;
 use crate::recorder::video::Encoding;
 use crate::run::runtime::telemetry::{Horizon, Kind};
 use crate::run::runtime::{
@@ -33,17 +30,14 @@ use invariants::EpisodeInvariants;
 use schema::{
     EPISODE_JSON, EPISODE_TRAJECTORY, EPISODE_VIDEO_DIR, EpisodeFile, EpisodeJson, EpisodeTiming,
     RecordSpec, SCHEMA_EPISODE_V1, TELEMETRY_WINDOWS, TrajectoryStream, Verdict, episode_dir,
-    infer_artifact_kind, is_safe_relative_path, selected,
+    infer_artifact_kind, selected,
 };
 pub use stamp::collect as collect_stamp;
 use trajectory::{StepRow, StepValue, TrajectoryWriter, step_value};
 use video::{EpisodeVideo, Video};
 
-/// The shared handle a run's hooks hand the native loop to feed.
 pub type ArtifactTap = Arc<Mutex<EpisodeArtifacts>>;
 
-/// What an [`EpisodeArtifacts`] writes and the identity its `episode.json`
-/// records carry.
 #[derive(Clone, Debug)]
 pub struct ArtifactOptions {
     pub record: RecordSpec,
@@ -51,9 +45,8 @@ pub struct ArtifactOptions {
     pub workload_id: String,
     pub workload_artifact_id: String,
     pub attempt: i32,
-    /// How videos are encoded (AV1 quality 60 by default).
     pub encoding: Encoding,
-    /// The runtime's `telemetry_window`: the seconds a window row covers.
+    /// The seconds a window row covers.
     pub telemetry_window: Duration,
 }
 
@@ -71,8 +64,7 @@ impl Default for ArtifactOptions {
     }
 }
 
-/// A `runtime.phase` timing mark: `warmup` runs from session start to the
-/// first completed step.
+/// `warmup` is session start to the first completed step.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhaseMark {
@@ -103,9 +95,7 @@ struct Episode {
     invariants: EpisodeInvariants,
 }
 
-/// Writes one workload attempt's episode tree under `root`. Calls are
-/// blocking (encoder close, parquet, `episode.json`): drive it from a
-/// blocking context.
+/// Every call blocks: drive it from a blocking context.
 pub struct EpisodeArtifacts {
     root: PathBuf,
     options: ArtifactOptions,
@@ -137,18 +127,15 @@ impl EpisodeArtifacts {
         }
     }
 
-    /// The attempt root every recorded path is relative to.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Number later sessions' episodes after `offset`, so several runs into
-    /// one tree never reuse an episode directory.
+    /// So that several runs into one tree never reuse an episode's folder.
     pub fn set_episode_offset(&mut self, offset: u32) {
         self.offset = offset;
     }
 
-    /// Closed episodes not yet taken, oldest first.
     pub fn take_finished(&mut self) -> Option<EpisodeJson> {
         self.finished.pop_front()
     }
@@ -298,8 +285,7 @@ impl EpisodeArtifacts {
         Ok(())
     }
 
-    /// The raw lanes feed the invariants whatever the spec says; their JSON
-    /// is only built when the trajectory records actions.
+    /// The invariants read the raw lanes whatever the spec says.
     pub fn action(&mut self, event: &ActionReceivedEvent) -> Result<()> {
         let Some(action) = event.action.as_ref() else {
             return Ok(());
@@ -353,9 +339,7 @@ impl EpisodeArtifacts {
         Ok(())
     }
 
-    /// Closes every lane's open step: lane `i` takes `rewards[i]` and its own
-    /// infos. A trajectory over its memory budget is written
-    /// as a row group here.
+    /// Each lane takes its own entries of the infos.
     pub fn step(&mut self, event: &StepCompletedEvent) -> Result<()> {
         if let Some((started_at, env_id)) = self.warmup.take() {
             let ended_at = Utc::now();
@@ -448,9 +432,7 @@ impl EpisodeArtifacts {
         Ok(())
     }
 
-    /// Close the episode's encoders and trajectory, apply the `when`
-    /// filters and write `episode.json`. Every tail failure is warned about
-    /// rather than returned, so the record lists whatever succeeded.
+    /// A failure at the end is only warned about, so that the record lists whatever succeeded.
     pub fn episode_completed(
         &mut self,
         event: &EpisodeCompletedEvent,
@@ -505,11 +487,11 @@ impl EpisodeArtifacts {
             attempt: self.options.attempt,
             episode_index: episode.index,
             env_index: episode.env_index,
-            seed: episode
-                .info_seed
-                .or_else(|| info_seed(event.final_info.as_ref()))
-                .or(event.seed)
-                .or(episode.seed),
+            seed: event
+                .seed
+                .or(episode.seed)
+                .or(episode.info_seed)
+                .or_else(|| info_seed(event.final_info.as_ref())),
             trial_index: event.trial_index.or(episode.trial_index),
             reward: event.cumulative_reward,
             steps,
@@ -532,8 +514,6 @@ impl EpisodeArtifacts {
         Ok(())
     }
 
-    /// One `telemetry/windows.jsonl` row per snapshot: the live windows and
-    /// the final cumulative session.
     pub fn telemetry(&mut self, event: &TelemetrySnapshotEvent) -> Result<()> {
         let snapshot = &event.snapshot;
         let (horizon, window_seconds) = match snapshot.horizon {
@@ -586,8 +566,7 @@ impl EpisodeArtifacts {
         file.flush().map_err(os)
     }
 
-    /// Drop every unfinished episode of a failed session: its rows, its
-    /// encoders and its directory, so nothing of it is listed as completed.
+    /// So that nothing of a failed session is listed as completed.
     // TODO: finish partial videos as a flagged artifact instead of discarding them.
     pub fn abandon(&mut self) {
         self.lanes.clear();
@@ -674,7 +653,7 @@ fn list_files(dir: &Path, root: &Path) -> std::io::Result<Vec<EpisodeFile>> {
                 continue;
             }
             let rel = video::relative(&path, root);
-            if !is_safe_relative_path(&rel) || rel.ends_with(".rlmesh-tmp") {
+            if rel.ends_with(".rlmesh-tmp") {
                 continue;
             }
             files.push(EpisodeFile {

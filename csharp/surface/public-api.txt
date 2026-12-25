@@ -28,6 +28,7 @@ sealed class EnvTags
   ValueTuple<Double, Double>? Clip { get; init; }
   new(ObservationTag Observation, params Actuator[] Action)
 sealed class Field
+  Double? Unit { get; init; }
   Frame? Frame { get; init; }
   IReadOnlyList<String>? Labels { get; init; }
   Int32 Dim { get; init; }
@@ -106,6 +107,7 @@ sealed class Split : ObservationTag
   String? Extra { get; init; }
   new(params Field[] Fields)
 sealed class StateTag : ObservationTag
+  Double? Unit { get; init; }
   Frame? Frame { get; init; }
   IReadOnlyList<String>? Labels { get; init; }
   Polarity? Polarity { get; init; }

@@ -1,17 +1,4 @@
-//! The host's datagram path ([`DatagramRelay`]): a robot's realtime parts
-//! between the host and its board over UDP, instead of the session's TCP
-//! links, where one lost frame holds back everything behind it until it is
-//! sent again (see [`rlmesh_protocol::datagram`]).
-//!
-//! The host is the relay. Down, it subscribes to each routed part's chunk key and forwards the
-//! sealed bytes in a datagram, newest only: a chunk that finds the previous one still waiting for
-//! the socket replaces it. Up, it opens each sample datagram under the stream's key (with its own
-//! replay window) and publishes the bytes on their key, so every reader sees the same samples
-//! whichever path they took. It never unseals a chunk.
-//!
-//! It sends a robot nothing before it opened a probe from it under the robot's `k_up`, and only to
-//! the address of the newest probe that opened. It answers nothing it could not open, and nothing
-//! at all to a probe. One relay serves every session of a host process on one UDP port.
+//! It sends a robot nothing before its probe opened, and only to where the newest came from.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -22,9 +9,7 @@ use std::time::Instant;
 use rlmesh_protocol::auth::Keyring;
 use rlmesh_protocol::auth::keyring::StreamWindows;
 use rlmesh_protocol::crypto::Kind as SealedKind;
-use rlmesh_protocol::datagram::{
-    self, Arrivals, Header, Kind, Latest, Learned, MAX_RECEIVED, RouteIds,
-};
+use rlmesh_protocol::datagram::{self, Arrivals, Header, Kind, Learned, MAX_RECEIVED, RouteIds};
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -36,8 +21,6 @@ use crate::host::state::PeerSeal;
 use crate::metrics::RelayTiming;
 use crate::wire::{ChannelId, DatagramOffer, DatagramStats, ParticipantId};
 
-/// The host's datagram path: one UDP socket for every session this process
-/// hosts. Hand it to each session in [`crate::HostConfig::datagram`].
 pub struct DatagramRelay {
     inner: Arc<Inner>,
     port: u16,
@@ -55,9 +38,7 @@ impl std::fmt::Debug for DatagramRelay {
 struct Inner {
     socket: UdpSocket,
     routes: Mutex<Routes>,
-    /// A route has a chunk waiting for the socket.
     waiting: Notify,
-    /// Datagrams no route took: unreadable, or for no route.
     unrouted: AtomicU64,
 }
 
@@ -74,12 +55,13 @@ enum Route {
     Up(Arc<RobotPath>, Arc<Up>),
 }
 
+type Waiting = (Vec<u8>, SocketAddr, Instant);
+
 pub(super) struct Down {
     pub(super) id: u16,
-    /// The newest datagram the socket had no room for.
-    waiting: Mutex<Latest<(Vec<u8>, SocketAddr, Instant)>>,
-    /// A chunk too large for a datagram arrived: the part goes back to the
-    /// session.
+    /// Only the newest: a path that cannot keep up sends the latest instead of a backlog.
+    waiting: Mutex<Option<Waiting>>,
+    /// The size of a chunk too large for a datagram: its part goes back to the session.
     oversize: Mutex<Option<usize>>,
     subscriber: Mutex<Option<zenoh::pubsub::Subscriber<()>>>,
 }
@@ -107,13 +89,11 @@ struct PathState {
     next_seq: u32,
     sent: u64,
     arrivals: Arrivals,
-    /// Sample datagrams that opened (the rest of those received are
-    /// probes), and when the newest probe did.
+    /// The other datagrams received are probes.
     samples: u64,
     last_probe: Option<Instant>,
     fallbacks: u32,
     active: bool,
-    /// How long chunks took from the relay's subscriber to the socket.
     relay: RelayTiming,
 }
 
@@ -200,29 +180,23 @@ impl Down {
     pub(super) fn oversize(&self) -> Option<usize> {
         *lock(&self.oversize)
     }
+
+    /// Behind a newer one, which may have come meanwhile.
+    fn put_back(&self, older: Waiting) {
+        lock(&self.waiting).get_or_insert(older);
+    }
 }
 
-/// How a host carries boards' realtime parts (`rlmesh host --board-data`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BoardData {
-    /// Over the session's TCP links.
     Tcp,
-    /// Over the host's datagram path (UDP), back to TCP while it is broken.
     #[default]
     Udp,
-    /// Over the datagram path only, for measuring it: never back to TCP.
     UdpOnly,
 }
 
 impl BoardData {
-    /// Opens the datagram path for a host listening on `base`: UDP on the
-    /// same port number, so one number describes a session. `None` for [`Self::Tcp`];
-    /// with [`Self::Udp`], also when that port won't open, after one
-    /// warning, so the host still runs and its boards keep TCP.
-    ///
-    /// # Errors
-    /// With [`Self::UdpOnly`], the socket's: a measurement that can't
-    /// measure fails.
+    /// The port of `base`, so one number describes a session. When it won't open, boards keep TCP.
     pub async fn open(self, base: SocketAddr) -> std::io::Result<Option<Arc<DatagramRelay>>> {
         if self == Self::Tcp {
             return Ok(None);
@@ -243,20 +217,12 @@ impl BoardData {
         }
     }
 
-    /// Whether boards stay on the datagram path whatever it loses
-    /// ([`crate::HostConfig::datagram_strict`]).
     pub fn strict(self) -> bool {
         self == Self::UdpOnly
     }
 
-    /// Every value's name, as `rlmesh host --board-data` takes it.
     pub const NAMES: [&str; 3] = ["tcp", "udp", "udp-only"];
 
-    /// The value `text` names (one of [`Self::NAMES`]); otherwise the error
-    /// `rlmesh host` gives for it, naming `what` was given it.
-    ///
-    /// # Errors
-    /// A name not in [`Self::NAMES`].
     pub fn parse(text: &str, what: &str) -> Result<Self, String> {
         match text {
             "tcp" => Ok(Self::Tcp),
@@ -269,10 +235,6 @@ impl BoardData {
         }
     }
 
-    /// The value [`BOARD_DATA_VAR`] sets, `None` when it is unset or empty.
-    ///
-    /// # Errors
-    /// A value [`Self::parse`] refuses.
     pub fn from_env() -> Result<Option<Self>, String> {
         crate::channel::env_text(BOARD_DATA_VAR)
             .map_err(|err| err.to_string())?
@@ -281,15 +243,9 @@ impl BoardData {
     }
 }
 
-/// The environment variable that sets [`BoardData`] for `rlmesh host` and
-/// every host a process starts in-process without choosing one.
 pub const BOARD_DATA_VAR: &str = "RLMESH_BOARD_DATA";
 
 impl DatagramRelay {
-    /// Listens on `addr` (UDP), until dropped.
-    ///
-    /// # Errors
-    /// The socket's.
     pub async fn bind(addr: SocketAddr) -> std::io::Result<Arc<Self>> {
         let socket = UdpSocket::bind(addr).await?;
         let port = socket.local_addr()?.port();
@@ -310,12 +266,10 @@ impl DatagramRelay {
         }))
     }
 
-    /// The UDP port it listens on.
     pub fn port(&self) -> u16 {
         self.port
     }
 
-    /// What every handshake offers.
     pub fn offer(&self) -> DatagramOffer {
         DatagramOffer {
             port: self.port,
@@ -323,7 +277,6 @@ impl DatagramRelay {
         }
     }
 
-    /// Datagrams no route took, over every session.
     pub fn unrouted(&self) -> u64 {
         self.inner.unrouted.load(Ordering::Relaxed)
     }
@@ -472,16 +425,14 @@ impl Inner {
             return;
         };
         let mut waiting = lock(&down.waiting);
-        if waiting.take().is_some() {
-            waiting.replaced += 1;
-        }
+        *waiting = None;
         match self.socket.try_send_to(&datagram, to) {
             Ok(_) => {
                 state.sent += 1;
                 state.relay.add(got.elapsed());
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                waiting.put((datagram, to, got));
+                *waiting = Some((datagram, to, got));
                 self.waiting.notify_one();
             }
             Err(err) => debug!(robot = %path.robot, %err, "chunk datagram not sent"),
@@ -569,7 +520,7 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
                 .by_id
                 .values()
                 .filter_map(|r| match r {
-                    Route::Down(path, down) if lock(&down.waiting).is_waiting() => {
+                    Route::Down(path, down) if lock(&down.waiting).is_some() => {
                         Some((path.clone(), down.clone()))
                     }
                     _ => None,
@@ -593,10 +544,7 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
                         state.relay.add(got.elapsed());
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        let mut waiting = lock(&down.waiting);
-                        if !waiting.is_waiting() {
-                            waiting.put((datagram, to, got));
-                        }
+                        down.put_back((datagram, to, got));
                     }
                     Err(err) => debug!(robot = %path.robot, %err, "chunk datagram not sent"),
                 }
@@ -608,6 +556,64 @@ async fn flush(inner: Arc<Inner>, cancel: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_newest_chunk_waits_for_a_robot() {
+        let relay = DatagramRelay::bind(([127, 0, 0, 1], 0).into())
+            .await
+            .expect("bind");
+        let board = UdpSocket::bind("127.0.0.1:0").await.expect("board");
+        let to = board.local_addr().expect("address");
+        let path = relay
+            .add_robot(
+                ParticipantId::new("arm").expect("id"),
+                PeerSeal::fake("arm", 1, 1),
+                "probe".into(),
+                Arc::new(Mutex::new(Keyring::new(None, 0))),
+            )
+            .expect("path");
+        lock(&path.state).to.opened(to);
+        let down = Arc::new(Down {
+            id: 9,
+            waiting: Mutex::default(),
+            oversize: Mutex::default(),
+            subscriber: Mutex::default(),
+        });
+        lock(&relay.inner.routes)
+            .by_id
+            .insert(9, Route::Down(path.clone(), down.clone()));
+        let chunk = |datagram: &[u8]| Header::parse(datagram).expect("a header").1.to_vec();
+        let waiting = || lock(&down.waiting).as_ref().map(|w| chunk(&w.0));
+
+        // The runtime has not seen the new socket ready yet, so every send would block.
+        relay.inner.forward(&path, &down, b"first");
+        let first = lock(&down.waiting).clone().expect("the first waits");
+        relay.inner.forward(&path, &down, b"second");
+        assert_eq!(waiting().as_deref(), Some(&b"second"[..]));
+        down.put_back(first.clone());
+        assert_eq!(
+            waiting().as_deref(),
+            Some(&b"second"[..]),
+            "an older chunk never takes a newer one's place"
+        );
+
+        let receive = async || {
+            let mut buf = [0; MAX_RECEIVED];
+            let received = board.recv(&mut buf);
+            let len = tokio::time::timeout(std::time::Duration::from_secs(10), received)
+                .await
+                .expect("a datagram")
+                .expect("receive");
+            chunk(&buf[..len])
+        };
+        assert_eq!(receive().await, b"second");
+        assert_eq!(waiting(), None);
+
+        down.put_back(first);
+        relay.inner.forward(&path, &down, b"third");
+        assert_eq!(waiting(), None, "a chunk that went leaves no older one");
+        assert_eq!(receive().await, b"third");
+    }
 
     #[test]
     fn only_udp_only_keeps_boards_on_the_datagram_path_whatever_it_loses() {

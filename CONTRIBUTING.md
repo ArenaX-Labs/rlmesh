@@ -27,7 +27,7 @@ CI runs the full suite once the pull request is ready for review. [Testing](docs
 
 - Update the Python API surface snapshot, `python/surface/api_surface.json`.
 - Regenerate the native stubs with `mise run generate:python`.
-- For an API in more than one language, follow [When check:parity or conformance fails](docs/testing.md#when-checkparity-or-conformance-fails).
+- For an API in more than one language, follow [When check:capabilities or conformance fails](docs/testing.md#when-checkcapabilities-or-conformance-fails).
 - Before you add a workflow edition default, read [Adding a Default](docs/editions/index.md#adding-a-default).
 
 ## Open a pull request

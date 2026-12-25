@@ -1,6 +1,3 @@
-//! Link and lag metrics per participant, as the host sees them,
-//! plus what each participant reports in its heartbeats.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
@@ -8,7 +5,6 @@ use crate::wire::{ChannelId, ChunkTiming, DataPath, DatagramStats, Health, Parti
 
 use crate::clock::OffsetEstimate;
 
-/// Heartbeat arrival gaps and round-trip jitter over a sliding window.
 #[derive(Clone, Debug)]
 pub struct LinkStats {
     window: usize,
@@ -20,28 +16,20 @@ pub struct LinkStats {
     report: Report,
 }
 
-/// What the latest heartbeat reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// The newest sample seq received per subscribed channel.
     pub last_seq_seen: Vec<(ChannelId, u64)>,
-    /// Edges: the newest accepted chunk's seq.
     pub last_chunk_accepted: u64,
-    /// Edges: the newest applied chunk's seq.
     pub last_chunk_applied: u64,
-    /// Edges: queued actions.
     pub queue_depth: u32,
-    /// Self-reported health.
     pub health: Health,
 }
 
 impl LinkStats {
-    /// When the newest heartbeat arrived (host clock).
     pub fn last_arrival_ns(&self) -> Option<i64> {
         self.last_arrival_ns
     }
 
-    /// Stats over the last `window` heartbeat gaps.
     pub fn new(window: usize) -> Self {
         Self {
             window: window.max(1),
@@ -54,7 +42,6 @@ impl LinkStats {
         }
     }
 
-    /// A heartbeat arrived at host time `arrival_ns`.
     pub fn on_heartbeat(&mut self, arrival_ns: i64) {
         if let Some(last) = self.last_arrival_ns {
             if self.gaps_ns.len() == self.window {
@@ -67,12 +54,10 @@ impl LinkStats {
         self.heartbeats += 1;
     }
 
-    /// Keeps the latest heartbeat's channel and edge report.
     pub fn on_report(&mut self, report: Report) {
         self.report = report;
     }
 
-    /// A completed exchange measured round trip `rtt_ns`.
     pub fn on_round_trip(&mut self, rtt_ns: u64) {
         if let Some(last) = self.last_rtt_ns {
             let d = rtt_ns.abs_diff(last) as f64;
@@ -81,7 +66,6 @@ impl LinkStats {
         self.last_rtt_ns = Some(rtt_ns);
     }
 
-    /// The health row at host time `now_ns`.
     pub fn health(
         &self,
         participant: &ParticipantId,
@@ -111,55 +95,30 @@ impl LinkStats {
     }
 }
 
-/// One participant's link health, as the host measured it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticipantHealth {
-    /// Whose link.
     pub participant: ParticipantId,
-    /// Heartbeats received.
     pub heartbeats: u64,
-    /// The latest round trip.
     pub rtt_ns: Option<u64>,
-    /// Smoothed round-trip jitter.
     pub jitter_ns: u64,
-    /// Largest gap between heartbeat arrivals in the window.
     pub heartbeat_gap_max_ns: u64,
-    /// Time since the last heartbeat.
     pub last_heartbeat_age_ns: Option<u64>,
-    /// The clock mapping; its `rtt_ns` is the window minimum.
+    /// Its `rtt_ns` is the window's minimum.
     pub offset: Option<OffsetEstimate>,
-    /// The latest heartbeat's report.
     pub report: Report,
-    /// The report's streams and timed parts by name, `robot:path`.
     pub parts: BTreeMap<ChannelId, String>,
-    /// Edges: how each commanded part's chunks arrived, and how many were
-    /// accepted (its latest heartbeat).
     pub chunk_timing: Vec<ChunkTiming>,
-    /// Edges: chunks accepted since attach.
     pub chunks_accepted: u64,
-    /// Robots: the path their realtime parts ride.
     pub data_path: DataPath,
-    /// Robots on the datagram path: the board's counters (its heartbeat)
-    /// and the host's for it.
     pub datagram_board: Option<DatagramStats>,
-    /// The host's counters for it.
     pub datagram_host: Option<DatagramStats>,
-    /// Robots offered the datagram path: where their realtime parts rode
-    /// since they attached.
     pub path_time: Option<PathTime>,
-    /// Robots offered the datagram path: how long the host took to relay
-    /// their chunks, from its subscriber to the socket.
     pub datagram_relay: Option<RelayTiming>,
 }
 
-/// How long the host took to relay a robot's chunks: from its subscriber
-/// receiving each to the datagram written to the socket, in buckets of
-/// milliseconds as an edge times chunks (`[0, 1)`, `[1, 2)`, `[2, 4)`, ...
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RelayTiming {
-    /// Chunks by the time they took.
     pub ms: [u64; crate::wire::LATE_BUCKETS],
-    /// The longest any took, in microseconds.
     pub max_us: u64,
 }
 
@@ -174,18 +133,11 @@ impl RelayTiming {
     }
 }
 
-/// Where a robot's realtime parts rode since it attached: time on the
-/// host's datagram path and on the session's links, and the moves the host
-/// made between them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PathTime {
-    /// On the datagram path.
     pub datagram: std::time::Duration,
-    /// On the session's links.
     pub session: std::time::Duration,
-    /// Moves back to the session's links.
     pub fallbacks: u32,
-    /// Moves onto the path again.
     pub returns: u32,
 }
 

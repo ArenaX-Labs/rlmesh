@@ -6,9 +6,11 @@ use std::ffi::{CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
+use crate::border::Out;
+use crate::user_data::UserData;
+use crate::value::dtype::static_str;
 use rlmesh::{ErrorClass, ErrorCode, ModelErrorCode};
 
-/// Integer values are stable (ABI).
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RLMeshStatus {
@@ -27,8 +29,6 @@ pub enum RLMeshStatus {
     Internal = 99,
 }
 
-/// The exact class of the last error: `INVALID` (0) for none, then the 13
-/// classes in the order of the cross-language error table.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RLMeshErrorClass {
@@ -205,20 +205,9 @@ fn model_code_from_wire(value: c_int) -> Option<ModelErrorCode> {
     })
 }
 
-// The pointer is owned by the slot. Its deleter may run on any thread.
 struct OpaquePayload {
-    pointer: *mut c_void,
-    free: Option<unsafe extern "C" fn(*mut c_void)>,
+    data: UserData,
     tag: usize,
-}
-// SAFETY: the host promises that payload destruction is thread-safe.
-unsafe impl Send for OpaquePayload {}
-impl Drop for OpaquePayload {
-    fn drop(&mut self) {
-        if let Some(free) = self.free {
-            unsafe { free(self.pointer) };
-        }
-    }
 }
 type HostPayload = Arc<Mutex<Option<OpaquePayload>>>;
 thread_local! {
@@ -251,7 +240,7 @@ impl Drop for CallbackFrame {
         drop(previous);
     }
 }
-// A callback runs on a tokio worker thread, not the export caller's, so errors travel by value to the outermost export,
+// A callback runs on another thread, so its error travels by value to the export that called it,
 // which writes the last-error slot on the caller's thread.
 thread_local! {
     static CALLBACK_MESSAGE: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
@@ -259,8 +248,7 @@ thread_local! {
 pub(crate) fn callback_message() -> String {
     CALLBACK_MESSAGE.with(|s| s.borrow().as_ref().map(|v| v.0.clone()).unwrap_or_default())
 }
-/// The text of the library call that failed with `status` in this callback, if it is the one the
-/// callback returns.
+/// `None` when the callback returns another status than the library call that failed in it.
 pub(crate) fn failed_call_text(status: i32) -> Option<String> {
     last_error(|slot| {
         let slot = slot.borrow();
@@ -278,7 +266,6 @@ pub(crate) fn attach_callback_payload(error: rlmesh::Error) -> rlmesh::Error {
         None => error,
     }
 }
-/// Attach an opaque type/domain tag; the library never dereferences it.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_ext_callback_set_tagged_error_payload(
     pointer: *mut c_void,
@@ -287,8 +274,7 @@ pub extern "C" fn rlmesh_ext_callback_set_tagged_error_payload(
 ) {
     let previous = CALLBACK_PAYLOAD.with(|slot| {
         slot.replace(Some(Arc::new(Mutex::new(Some(OpaquePayload {
-            pointer,
-            free,
+            data: UserData::new(pointer, free),
             tag: tag as usize,
         })))))
     });
@@ -298,13 +284,11 @@ fn take_last_payload() -> Option<OpaquePayload> {
     let payload = last_error(|slot| slot.borrow_mut().as_mut()?.payload.take())?;
     payload.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
-/// Transfer a payload together with its owner's deleter and opaque tag.
-/// Invalid output arguments do not consume the payload.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_ext_last_error_take_payload_owned(
-    out: *mut *mut c_void,
-    free: *mut Option<unsafe extern "C" fn(*mut c_void)>,
-    tag: *mut *const c_void,
+    out: Out<*mut c_void>,
+    free: Out<Option<unsafe extern "C" fn(*mut c_void)>>,
+    tag: Out<*const c_void>,
 ) -> RLMeshStatus {
     guard(|| {
         if out.is_null() || free.is_null() || tag.is_null() {
@@ -314,20 +298,14 @@ pub unsafe extern "C" fn rlmesh_ext_last_error_take_payload_owned(
                 .with(|slot| slot.borrow().as_ref().and_then(|last| last.payload.clone()));
             return Err(error);
         }
-        // SAFETY: the caller supplies three distinct writable output slots.
-        unsafe {
-            out.write(std::ptr::null_mut());
-            free.write(None);
-            tag.write(std::ptr::null());
-        }
-        if let Some(mut owned) = take_last_payload() {
-            // SAFETY: these output slots were validated above; transfer only
-            // the deleter, so dropping the envelope cannot free the payload.
-            unsafe {
-                out.write(owned.pointer);
-                free.write(owned.free.take());
-                tag.write(owned.tag as *const c_void);
-            }
+        out.clear()?;
+        free.write(None)?;
+        tag.write(std::ptr::null())?;
+        if let Some(payload) = take_last_payload() {
+            let (pointer, deleter) = payload.data.into_parts();
+            out.write(pointer)?;
+            free.write(deleter)?;
+            tag.write(payload.tag as *const c_void)?;
         }
         Ok(())
     })
@@ -593,8 +571,6 @@ where
     }
 }
 
-/// Valid until the next RLMesh call on this thread; NULL if none. Read only
-/// after a nonzero status.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_message() -> *const c_char {
     last_error(|slot| match &*slot.borrow() {
@@ -603,8 +579,6 @@ pub extern "C" fn rlmesh_last_error_message() -> *const c_char {
     })
 }
 
-/// The same error's message without the `[CODE] ` an environment or model error's
-/// starts with. Valid until the next RLMesh call on this thread; NULL if none.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_text() -> *const c_char {
     last_error(|slot| match &*slot.borrow() {
@@ -613,10 +587,6 @@ pub extern "C" fn rlmesh_last_error_text() -> *const c_char {
     })
 }
 
-/// The status the most recent failing call on this thread recorded — the code a
-/// status-returning call would have returned. This is the only status channel
-/// the pointer-returning exports have (they report failure as NULL).
-/// `RLMESH_OK` when no error is recorded.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_status() -> RLMeshStatus {
     last_error(|slot| {
@@ -626,14 +596,11 @@ pub extern "C" fn rlmesh_last_error_status() -> RLMeshStatus {
     })
 }
 
-/// Python's `getattr(exc, "is_recoverable", False)`: nonzero only for a
-/// recoverable Environment or Model error.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_is_recoverable() -> c_int {
     c_int::from(last_error_recoverable())
 }
 
-/// The exact class of the last error on this thread; `INVALID` when none.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_class() -> RLMeshErrorClass {
     last_error(|slot| {
@@ -643,30 +610,21 @@ pub extern "C" fn rlmesh_last_error_class() -> RLMeshErrorClass {
     })
 }
 
-/// Write the last error's code (the wire number of an `RLMeshErrorCode` for the
-/// Environment family, of an `RLMeshModelErrorCode` for the Model class) and
-/// return true; return false with `*out` untouched when the class carries no
-/// code. A NULL `out` only reports whether there is a code.
-///
 /// # Safety
 /// `out` is NULL or points to a writable `int32_t`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_last_error_code(out: *mut i32) -> bool {
+pub unsafe extern "C" fn rlmesh_last_error_code(out: Out<i32>) -> bool {
     let code = last_error(|slot| slot.borrow().as_ref().and_then(|last| last.code));
     match code {
         Some(code) => {
-            if let Some(out) = unsafe { out.as_mut() } {
-                *out = code.wire();
-            }
+            // NULL only asks whether there is a code.
+            let _ = out.write(code.wire());
             true
         }
         None => false,
     }
 }
 
-/// The last error's code as Python's `code` text (`"INVALID_ACTION"`); NULL
-/// when the class carries no code. Valid until the next RLMesh call on this
-/// thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_last_error_code_str() -> *const c_char {
     last_error(|slot| {
@@ -677,43 +635,14 @@ pub extern "C" fn rlmesh_last_error_code_str() -> *const c_char {
     })
 }
 
-fn static_cstr(text: Option<&'static str>) -> *const c_char {
-    macro_rules! table {
-        ($($name:literal),*) => {
-            match text {
-                $(Some($name) => concat!($name, "\0").as_ptr().cast(),)*
-                _ => std::ptr::null(),
-            }
-        };
-    }
-    table!(
-        "UNSPECIFIED",
-        "TIMEOUT",
-        "INVALID_ACTION",
-        "NOT_READY",
-        "BUSY",
-        "UNSUPPORTED",
-        "INTERNAL",
-        "CRASHED",
-        "CANCELLED",
-        "CLOSED",
-        "INVALID_REQUEST",
-        "NOT_CONFIGURED"
-    )
-}
-
-/// The text of an env error code (`"BUSY"`); NULL for an unknown value. The
-/// string is static.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_error_code_str(code: c_int) -> *const c_char {
-    static_cstr(env_code_from_wire(code).map(ErrorCode::as_str))
+    env_code_from_wire(code).map_or(std::ptr::null(), |code| static_str(code.as_str()))
 }
 
-/// The text of a model error code (`"INVALID_REQUEST"`); NULL for an unknown
-/// value. The string is static.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_model_error_code_str(code: c_int) -> *const c_char {
-    static_cstr(model_code_from_wire(code).map(ModelErrorCode::as_str))
+    model_code_from_wire(code).map_or(std::ptr::null(), |code| static_str(code.as_str()))
 }
 
 #[cfg(test)]

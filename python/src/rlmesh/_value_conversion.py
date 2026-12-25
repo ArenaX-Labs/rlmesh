@@ -13,7 +13,7 @@ ValueT = TypeVar("ValueT")
 
 class ValueBridge(Protocol):
     name: str
-    #: Whether ``tree_stack`` builds one array from the rows, so they must share a shape.
+    #: Whether rows are stacked into one array, so that they must share a shape.
     stacks: bool
 
     def ensure_available(self) -> None: ...
@@ -35,6 +35,56 @@ class ValueBridge(Protocol):
     def to_host(self, value: object) -> object: ...
 
 
+def cannot_split(value: object, n: int) -> ValueError:
+    return ValueError(
+        f"cannot split a batched action leaf of type {type(value).__name__} into "
+        f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
+        f"per-lane list of {n} actions"
+    )
+
+
+def check_lanes(kind: str, shape: Sequence[int], n: int) -> None:
+    if tuple(shape[:1]) != (n,):
+        raise ValueError(
+            f"a batched predict corner must return leaves with leading batch axis "
+            f"{n}; got a {kind} of shape {tuple(shape)}"
+        )
+
+
+def stack_rows(
+    rows: list[object],
+    stack: Callable[[list[object]], object],
+    ragged: tuple[type[Exception], ...] = (TypeError, ValueError),
+) -> object:
+    """``stack(rows)``; text stays a list, and rows that do not fit together raise ``ragged``."""
+    # numpy would silently make an object array of it.
+    if any(row is None for row in rows):
+        raise ValueError(
+            f"cannot fuse a None observation leaf across {len(rows)} lanes; a "
+            "batched predict needs every lane to return a value for every leaf"
+        )
+    if isinstance(rows[0], (str, bytes)):
+        return list(rows)
+    try:
+        return stack(rows)
+    except ragged as exc:
+        raise ValueError(
+            f"cannot fuse a ragged observation leaf across {len(rows)} lanes "
+            "(per-lane shapes differ); a batched predict needs every non-text leaf "
+            "to stack into [N, ...]"
+        ) from exc
+
+
+def _unstack_tensor(value: object, n: int) -> list[object]:
+    if isinstance(value, Tensor) and value.shape[:1] == [n]:
+        data, size = memoryview(value.copy()).cast("B"), value.nbytes // n
+        return [
+            Tensor(data[i * size : (i + 1) * size], value.shape[1:], value.dtype)
+            for i in range(n)
+        ]
+    raise cannot_split(value, n)
+
+
 class IdentityBridge:
     name: str = "rlmesh"
     stacks: bool = False
@@ -49,22 +99,17 @@ class IdentityBridge:
         return cast(Value, value)
 
     def tree_stack(self, trees: Sequence[object]) -> object:
-        # Opaque native Values can't be fused into a batched tensor.
         return list(trees)
 
     def tree_unstack(
         self, value: object, n: int, *, chunks: bool = False, space: object = None
     ) -> list[object]:
-        if isinstance(value, (list, tuple)):
-            seq = cast("Sequence[object]", value)
-            if len(seq) == n:
-                return list(seq)
-        raise ValueError(
-            f"cannot split a batched action leaf of type "
-            f"{type(cast(object, value)).__name__} into "
-            f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
-            f"per-lane list of {n} actions"
-        )
+        if getattr(space, "kind", None) == "tuple":
+            return tree_unstack(value, n, _unstack_tensor, chunks=chunks, space=space)
+        rows = cast("Sequence[object]", value)
+        if isinstance(rows, (list, tuple)) and len(rows) == n:
+            return list(rows)
+        return _unstack_tensor(value, n)
 
     def supports_device(self) -> bool:
         return False
@@ -123,14 +168,7 @@ def encode_tree(value: object, leaf_encoder: Callable[[object], object]) -> Valu
 def tree_stack(
     trees: Sequence[object], stack_leaf: Callable[[list[object]], object]
 ) -> object:
-    """Fuse N identically-shaped decoded trees into one with batched leaves.
-
-    Containers (dict/list/tuple) recurse structurally; aligned leaves across the N
-    trees are handed to ``stack_leaf`` (the framework's stack op), which gives each
-    leaf a new leading batch axis. A Dict observation therefore fuses to
-    ``{key: array[N, ...]}`` -- the "keys get batched" shape every RL/VLA runtime
-    hands a policy. Lanes share an observation space, so structures align.
-    """
+    """N lanes' trees as one whose leaves have a leading batch axis."""
     first = trees[0]
     if isinstance(first, dict):
         maps = [cast("Mapping[str, object]", t) for t in trees]
@@ -196,42 +234,58 @@ def holds_lanes(
 ) -> bool:
     """Whether a list or tuple has an item for each of ``n`` lanes, not one for each part of a Tuple.
 
-    ``space`` is that of one lane's value, ``None`` when it is not known.
+    For a Tuple space a tuple is the parts, and a list has a tuple for each lane. ``space`` is that of
+    one lane's value, ``None`` when it is not known.
     """
     size = len(value)
     if space is None:
         return size == n
-    if space.kind != "tuple":
-        if size != n:
-            raise ValueError(
-                f"a batched predict returned a {type(value).__name__} of {size} items for "
-                f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
-                f"per-lane list of {n} actions"
+    if space.kind == "tuple":
+        parts = len(_parts(space))
+        if isinstance(value, tuple) and size == parts:
+            return False
+        if isinstance(value, tuple) or not all(
+            _is_action(item, space)
+            or (
+                chunks
+                and isinstance(item, list)
+                and _are_actions(cast(object, item), space)
             )
-        return True
-    parts = len(_parts(space))
-
-    def action(item: object) -> bool:
-        return (
-            isinstance(item, (list, tuple)) and len(cast("list[object]", item)) == parts
+            for item in value
+        ):
+            raise ValueError(
+                f"for a Tuple space of {parts} parts return a tuple of the parts, each batched, or a "
+                "list of one tuple for each lane or step, as list(actions) is; got a "
+                f"{type(value).__name__} of {size} items that is neither"
+            )
+    if size != n:
+        raise ValueError(
+            f"a batched predict returned a {type(value).__name__} of {size} items for "
+            f"{n} lanes; return one batched value (leaves [{n}, ...]) or a "
+            f"per-lane list of {n} actions"
         )
+    return True
 
-    def lane(item: object) -> bool:
-        if not chunks:
-            return action(item)
-        return isinstance(item, list) and all(map(action, cast("list[object]", item)))
 
-    lanes = size == n and all(map(lane, value))
-    if size == parts and not (lanes and n > 1 and isinstance(value, list)):
-        return False
-    if lanes and size != parts:
-        return True
-    raise ValueError(
-        f"a batched predict returned a {type(value).__name__} of {size} items for {n} lanes "
-        f"of a Tuple space with {parts} parts, "
-        + ("which can mean the lanes or the parts" if lanes else "which is neither")
-        + f"; return a tuple of {parts} batched values"
+def _is_action(item: object, space: Any) -> bool:
+    """Whether the nesting of ``item`` is that of one action of a Tuple space."""
+    return isinstance(item, tuple) and _has_parts(cast("Sequence[object]", item), space)
+
+
+def _has_parts(item: Sequence[object], space: Any) -> bool:
+    parts = _parts(space)
+    return len(item) == len(parts) and all(
+        part.kind != "tuple"
+        or (
+            isinstance(one, (list, tuple))
+            and _has_parts(cast("Sequence[object]", one), part)
+        )
+        for one, part in zip(item, parts, strict=True)
     )
+
+
+def _are_actions(items: object, space: Any) -> bool:
+    return all(_is_action(item, space) for item in cast("Sequence[object]", items))
 
 
 def tree_unstack(
@@ -276,7 +330,6 @@ def tree_unstack(
 
 
 def tree_map(value: object, leaf_fn: Callable[[object], object]) -> object:
-    """Apply ``leaf_fn`` to every leaf of a tree, preserving its container shape."""
     if isinstance(value, dict):
         mapping = cast("Mapping[str, object]", value)
         return {key: tree_map(item, leaf_fn) for key, item in mapping.items()}
@@ -295,12 +348,10 @@ def _bridge_or_identity(bridge: ValueBridge | None) -> ValueBridge:
 
 
 def to_value(value: object, bridge: ValueBridge | None = None) -> Value:
-    """Encode a backend/native Python payload into the canonical Value tree."""
     return _bridge_or_identity(bridge).encode(value)
 
 
 def from_value(value: Value | None, bridge: ValueBridge | None = None) -> object:
-    """Decode a canonical Value tree into the requested backend."""
     return _bridge_or_identity(bridge).decode(value)
 
 
@@ -311,18 +362,9 @@ def encode_framework_array_batch(
     space: SpaceSpec,
     num_envs: int,
 ) -> object:
-    """Encode a single framework array batch for the native batched codec.
+    """A batch in one array as one Tensor, which the native codec splits.
 
-    Vector environment APIs commonly pass one array shaped
-    ``(num_envs, *action_shape)`` for leaf array spaces. A batch whose lanes
-    are arrays encodes once, as one Tensor the native codec splits on its
-    leading axis; a batch of scalar lanes becomes the list of Python scalars
-    each lane's ``item()`` gives. Either way the lanes match encoding each
-    one on its own, which is what an array batch of any other kind still does.
-
-    Non-array batches, composite spaces, text spaces, identity/native values, and
-    count mismatches pass through unchanged so the native batched codec remains
-    the final authority.
+    Whatever is not such a batch passes through: the native codec decides.
     """
     active_bridge = _bridge_or_identity(bridge)
     if active_bridge.name == identity_bridge.name:
@@ -350,26 +392,12 @@ def encode_framework_array_batch(
 
 
 def _is_framework_array_batch(value: object) -> bool:
-    """Return true for a single framework array batch, not a container batch."""
-    if isinstance(value, (str, bytes, bytearray, Mapping)):
-        return False
-    if isinstance(value, (list, tuple)):
-        return False
-    if isinstance(value, Sequence):
+    if isinstance(value, (Mapping, Sequence)):
         return False
     return hasattr(value, "__len__") and hasattr(value, "__iter__")
 
 
 class FrameworkBridge:
-    """Tree-walking value conversion for one array framework.
-
-    Implements the internal ``ValueBridge`` protocol. Tensor leaves decode
-    through ``decode_leaf``; arbitrary leaves encode through ``encode_leaf``,
-    which returns ``UNHANDLED`` to pass a value through unchanged.
-    Availability is checked on first use and the success is cached, keeping
-    repeated ``decode``/``encode``/``stack`` calls off the check.
-    """
-
     stacks: bool = True
 
     def __init__(
@@ -395,7 +423,6 @@ class FrameworkBridge:
         self._to_host_leaf = to_host_leaf
 
     def ensure_available(self) -> None:
-        """Run the framework availability check, caching the first success."""
         if self._available:
             return
         self._ensure_available()
@@ -423,34 +450,18 @@ class FrameworkBridge:
         return self._to_device_leaf is not None
 
     def to_device(self, value: object, device: object) -> object:
-        """Move every framework tensor leaf of ``value`` onto ``device``.
-
-        A no-op when this framework has no device concept or ``device`` is None;
-        non-tensor leaves (e.g. a Discrete action's int) pass through unchanged.
-        """
         if self._to_device_leaf is None or device is None:
             return value
         leaf = self._to_device_leaf
         return tree_map(value, lambda item: leaf(item, device))
 
     def to_host(self, value: object) -> object:
-        """Coerce a reward/terminated/truncated leaf back to a host scalar/list.
-
-        Keeps a per-element device sync off the hot path for a GPU-resident
-        reward/done tensor; a plain Python scalar passes through unchanged.
-        """
         if self._to_host_leaf is None:
             return value
         return self._to_host_leaf(value)
 
 
 def resolve_bridge(framework: str | ValueBridge) -> ValueBridge:
-    """Resolve a framework name (or a bridge) to its :class:`ValueBridge` singleton.
-
-    Accepts ``"numpy"``/``"torch"``/``"jax"`` (lazy-imported so the resolver does
-    not pull in a framework that isn't asked for) or a ready ``ValueBridge``,
-    which passes through. Unknown names raise ``ValueError`` at the call site.
-    """
     if not isinstance(framework, str):
         return framework
     name = framework.strip().lower()

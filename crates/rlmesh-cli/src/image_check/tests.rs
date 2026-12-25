@@ -1,5 +1,3 @@
-//! Tests of the image checks.
-
 use super::*;
 use rlmesh::binding::CURRENT_WORKFLOW_EDITION;
 
@@ -590,6 +588,83 @@ fn edition_table() {
         if let Some(count) = case.warnings {
             assert_eq!(report.warnings.len(), count, "{name}: {report:?}");
         }
+    }
+}
+
+#[test]
+fn an_image_is_judged_by_the_pair_and_only_an_older_one_by_the_session() {
+    let this_build = EditionTarget::this_build();
+    let alpha_8 = EditionTarget::platform(None, Some(PAIR_SINCE_WIRE_REVISION));
+    let alpha_6 = EditionTarget::platform(None, Some(2));
+    for (name, session, pair, target, ok, fact) in [
+        (
+            "0.2.0-alpha.8 here",
+            PAIR_SINCE_WIRE_REVISION,
+            None,
+            &this_build,
+            true,
+            "pair revision 1",
+        ),
+        (
+            "this build on 0.2.0-alpha.8",
+            WIRE_REVISION,
+            Some(1),
+            &alpha_8,
+            true,
+            "pair revision 1",
+        ),
+        (
+            "a later session, the same pair",
+            WIRE_REVISION + 1,
+            Some(1),
+            &this_build,
+            true,
+            "pair revision 1",
+        ),
+        (
+            "another pair",
+            WIRE_REVISION,
+            Some(2),
+            &this_build,
+            false,
+            "speaks pair revision 2, this rlmesh build speaks pair revision 1; rebuild the image \
+             with the rlmesh release of this rlmesh build",
+        ),
+        (
+            "0.2.0-alpha.6 here",
+            2,
+            None,
+            &this_build,
+            false,
+            "session wire revision 2",
+        ),
+        (
+            "this build on 0.2.0-alpha.6",
+            WIRE_REVISION,
+            Some(1),
+            &alpha_6,
+            false,
+            "speaks session wire revision",
+        ),
+        (
+            "a label that names no pair",
+            WIRE_REVISION + 1,
+            None,
+            &this_build,
+            false,
+            "speaks session wire revision",
+        ),
+    ] {
+        let runtime = DescribeRuntime {
+            protocol_generation: Some(PROTOCOL_GENERATION.to_owned()),
+            session_wire_revision: Some(session),
+            pair_revision: pair,
+            ..DescribeRuntime::default()
+        };
+        let report = check_editions(&runtime, target);
+        assert_eq!(report.ok(), ok, "{name}: {report:?}");
+        let said = if ok { &report.passed } else { &report.failed };
+        assert!(said.iter().any(|m| m.contains(fact)), "{name}: {report:?}");
     }
 }
 

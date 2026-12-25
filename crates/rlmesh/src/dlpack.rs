@@ -1,5 +1,4 @@
-//! Shared DLPack ABI and ownership. Only this module dereferences producers'
-//! pointers; the Python layer handles capsule negotiation and naming.
+//! Only this module dereferences a producer's pointers.
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;

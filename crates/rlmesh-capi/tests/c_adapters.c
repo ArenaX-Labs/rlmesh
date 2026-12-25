@@ -1,14 +1,7 @@
-#include <rlmesh.h>
-#include <stdio.h>
 #include <string.h>
-static int failures;
-#define CHECK(x)                                                                                \
-  do {                                                                                          \
-    if (!(x)) {                                                                                 \
-      fprintf(stderr, "%s:%d: %s (%s)\n", __FILE__, __LINE__, #x, rlmesh_last_error_message()); \
-      ++failures;                                                                               \
-    }                                                                                           \
-  } while (0)
+
+#include "check.h"
+
 static RLMeshValue* vector(double number) {
   const size_t shape[] = {1};
   RLMeshTensor* tensor = NULL;
@@ -141,7 +134,7 @@ static void image_shapes(void) {
   int seen = 0;
   RLMeshModelVtable policy = RLMESH_MODEL_VTABLE_INIT;
   policy.predict = see_hwc;
-  policy.workflow_edition = rlmesh_current_workflow_edition();
+  policy.edition = rlmesh_current_workflow_edition();
   RLMeshModelOptions mo = RLMESH_MODEL_OPTIONS_INIT;
   mo.spec = (RLMeshSpecArg){RLMESH_SPEC_KIND_NO_ADAPTER, NULL};
   RLMeshModel* model = NULL;
@@ -334,7 +327,7 @@ int main(void) {
   CHECK(rlmesh_adapters_tag(env, tags, NULL) == RLMESH_OK);
   RLMeshModelVtable policy = RLMESH_MODEL_VTABLE_INIT;
   policy.predict = predict;
-  policy.workflow_edition = rlmesh_current_workflow_edition();
+  policy.edition = rlmesh_current_workflow_edition();
   RLMeshModelOptions mo = RLMESH_MODEL_OPTIONS_INIT;
   mo.spec = (RLMeshSpecArg){RLMESH_SPEC_KIND_MODEL_SPEC, spec};
   RLMeshModel* model = NULL;

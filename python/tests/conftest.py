@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import tempfile
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -55,12 +56,19 @@ def _restore_environ() -> Iterator[None]:
             os.environ[key] = value
 
 
+@pytest.fixture(autouse=True)
+def _no_run_of_an_earlier_test_has_the_signals(request: pytest.FixtureRequest) -> None:
+    # `test_control.py` leaves them to end with their host, and presses no Ctrl-C in this process.
+    if request.path.name != "test_control.py":
+        for thread in threading.enumerate():
+            if thread.name == "drives a program":
+                thread.join(20)
+                assert not thread.is_alive()
+
+
 @pytest.fixture
 def session_port() -> int:
-    """A port free when returned, not held: only for a number a process needs before it hosts.
-
-    Everywhere else host on ``":0"`` and read the bound address back.
-    """
+    # Free when returned, not held: everywhere else host on ":0" and read the bound address back.
     for _ in range(64):
         with (
             socket.socket() as tcp,

@@ -1,4 +1,3 @@
-// A transport that never reaches a host, and a clock the test moves.
 #ifndef FAKE_BOARD_H_
 #define FAKE_BOARD_H_
 

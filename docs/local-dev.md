@@ -65,7 +65,7 @@ Without `RLMESH_RELEASE_BUILD=1`, you get a [dev build](#dev-builds). Install th
 
 A build from this checkout is a dev build. `crates/rlmesh/build.rs` stamps it with the 12-character HEAD commit, which `rlmesh.build_info()` reports as `git`, with `build_source == "git"`. `RLMESH_RELEASE_BUILD=1` makes a release build instead.
 
-`rlmesh --version` shows a dev build's commit, as in `rlmesh 0.2.0-alpha.8 (1a2b3c4d5e6f)`, and only the version for a release build. `rlmesh version` adds the workflow edition and the session wire revision. Every build reports the same workflow edition, and any two builds talk when their session wire revisions match, whatever their kind or commit.
+`rlmesh --version` shows a dev build's commit, as in `rlmesh 0.2.0-alpha.9 (1a2b3c4d5e6f)`, and only the version for a release build. `rlmesh version` adds the workflow edition and the session wire revision. Every build reports the same workflow edition, and any two builds talk when their session wire revisions match, whatever their kind or commit.
 
 ## Compile and package caches
 
@@ -77,4 +77,4 @@ uv keeps one cache per user, `~/.cache/uv`, and hardlinks from it, so syncing a 
 
 The user docs and the Python API reference are at [rlmesh.dev/docs](https://rlmesh.dev/docs/). To generate an API reference from this checkout, run `uv run rlmesh-api-surface docs-api-surface --output-dir <dir>`.
 
-This `docs/` directory holds the maintainer docs, the CLI reference, the workflow edition specs, the language parity spec that `check:parity` reads, and the env tags JSON grammar.
+This `docs/` directory holds the maintainer docs, the CLI reference, the workflow edition specs, and the env tags JSON grammar.

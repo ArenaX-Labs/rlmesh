@@ -1,6 +1,3 @@
-//! Resolving each source to the one image it holds, with the attestations its
-//! index carries along.
-
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
@@ -12,7 +9,6 @@ use super::tags::check_tag;
 use crate::image_check::{ImageConfig, PACKAGE_LABEL};
 use crate::variant;
 
-/// An image reference split the way docker reads it:
 /// `[host[:port]/]path[:tag][@digest]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reference {
@@ -49,39 +45,28 @@ impl Reference {
     }
 }
 
-/// One source resolved to the single image it holds.
 #[derive(Debug, Clone)]
 pub(crate) struct Child {
-    /// The reference as given on the command line.
     pub source: String,
-    /// `repository@digest` of what the source names (its index when it has one, so
-    /// attestations come along).
+    /// `repository@digest` of the index when there is one, so attestations come along.
     pub pinned: String,
-    /// The digest of the image manifest itself.
     pub image_digest: String,
-    /// The image manifest's media type (OCI, or Docker schema2).
     pub media_type: String,
-    /// `os/architecture[/variant]`: the index descriptor's platform when the source
-    /// is an index (checked to agree with the config), else the config's.
+    /// `os/architecture[/variant]`.
     pub platform: String,
     pub config: ImageConfig,
-    /// The attestation manifests the source's index carries along.
     pub attestations: Vec<Attestation>,
-    /// The `dev.rlmesh.package` annotation on the source's own index.
     pub index_annotation: Option<String>,
 }
 
-/// An attestation manifest riding in a source's index.
 #[derive(Debug, Clone)]
 pub(crate) struct Attestation {
     pub digest: String,
     pub media_type: String,
-    /// The image it describes (`vnd.docker.reference.digest`).
     pub subject: Option<String>,
 }
 
 impl Child {
-    /// Whether the fleet can select this child, from its checked platform.
     pub(super) fn selectable(&self) -> bool {
         let mut parts = self.platform.split('/');
         variant::selectable(parts.next().unwrap_or(""), parts.next().unwrap_or(""))
@@ -94,8 +79,6 @@ impl Child {
     }
 }
 
-/// Resolve a source to its one linux image: an index may hold that image plus
-/// attestation manifests, nothing else.
 pub(super) fn resolve_source(tools: &impl Imagetools, source: &str) -> Result<Child> {
     let reference = Reference::parse(source)?;
     let (manifest, digest) = read_manifest(tools, source)?;
@@ -119,7 +102,7 @@ pub(super) fn resolve_source(tools: &impl Imagetools, source: &str) -> Result<Ch
 struct Selected {
     digest: String,
     media_type: String,
-    /// The index descriptor's platform; `None` for a bare manifest.
+    /// `None` for a bare manifest.
     platform: Option<String>,
     attestations: Vec<Attestation>,
 }
@@ -296,8 +279,6 @@ fn platform_or_less(platform: &str) -> &str {
     }
 }
 
-/// Every carried attestation must describe one of the version's children: an
-/// attestation whose subject is not among them would dangle in the index.
 pub(crate) fn attestation_errors(children: &[Child]) -> Vec<String> {
     let selected: BTreeSet<&str> = children
         .iter()
@@ -331,10 +312,6 @@ pub(crate) fn attestation_errors(children: &[Child]) -> Vec<String> {
         .collect()
 }
 
-/// `docker buildx imagetools create` writes a Docker manifest list, which
-/// carries no annotations, when every descriptor it assembles (images and
-/// attestations alike) is a Docker schema2 manifest; the `--index-package`
-/// annotation would then be dropped.
 pub(crate) fn docker_list_error(children: &[Child]) -> Option<String> {
     (!children.is_empty() && children.iter().all(Child::docker_media_only)).then(|| {
         format!(

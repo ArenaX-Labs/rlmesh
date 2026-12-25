@@ -13,12 +13,12 @@ from ._internals import require_spec_kind, spec_details
 
 @final
 class Text(Space[Value]):
-    """Bounded text space.
+    """A string.
 
     Args:
-        max_length: Maximum string length, or an existing native ``SpaceSpec``.
-        min_length: Minimum string length.
-        charset: Optional allowed character set.
+        max_length: The longest one, or a native spec.
+        min_length: The shortest one.
+        charset: The characters it may hold; ``None`` is any.
     """
 
     __slots__ = ("charset", "max_length", "min_length")

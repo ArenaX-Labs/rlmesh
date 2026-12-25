@@ -16,7 +16,7 @@ use rlmesh_session::{
 };
 
 const WAIT: Duration = Duration::from_secs(20);
-// For a holder that must stay live throughout: longer than a loaded machine holds its heartbeats.
+// Longer than a loaded machine holds its heartbeats.
 const LIVE_GRACE: Duration = Duration::from_secs(5);
 
 const ARM: &str = r#"{
@@ -24,8 +24,7 @@ const ARM: &str = r#"{
             "command": "position", "safe": "stop", "hold_max_ms": 100, "max_action_age_ms": 1000}
 }"#;
 
-// For an arm that gets no chunk while a publisher is away: it holds for longer than the absence,
-// where `ARM` would go safe and end its lease.
+// Holds for longer than a publisher is away, where `ARM` would go safe and end its lease.
 const PATIENT_ARM: &str = r#"{
     "arm": {"kind": "joints", "count": 6, "fields": ["pos"], "hz": 500,
             "command": "position", "safe": "stop", "hold_max_ms": 5000, "max_action_age_ms": 1000}

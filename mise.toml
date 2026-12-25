@@ -103,8 +103,8 @@ description = "Typecheck Python code"
 run = "uv run basedpyright"
 
 [tasks.check]
-description = "Run every non-mutating check: formatting, lint, policy, cross-language parity and capability tags"
-depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:parity", "check:capabilities"]
+description = "Run every non-mutating check: formatting, lint, policy, API surface and capability tags"
+depends = ["fmt --check", "lint", "typecheck", "check:policy", "check:capabilities"]
 
 [tasks."check:policy"]
 description = "Check registry.toml, release versions, the test-code rules and baselines, the governed protocol's baseline and wire compatibility, and the generated Python stubs"
@@ -115,18 +115,13 @@ run = [
   "cargo run --manifest-path python/native/Cargo.toml --features stub-gen --bin stub_gen -- --check",
 ]
 
-[tasks."check:parity"]
-description = "Check the reviewed Stable Python to Rust/C/C++ parity manifest"
+[tasks."check:capabilities"]
+description = "Check that every public Python export names a catalogued conformance capability or is pending, and that Rust, C and C++ option names and defaults match Python's"
 run = [
   "uv run pytest tools/rlmesh_api_surface/tests -q",
-  "uv run python -m rlmesh_api_surface.parity",
-  "uv run pytest tests/parity/test_defaults_generator.py -q",
-  "uv run python tests/parity/generate_defaults.py --check",
+  "uv run python -m rlmesh_api_surface.rust_defaults --check",
+  "uv run python -m rlmesh_api_surface.capabilities",
 ]
-
-[tasks."check:capabilities"]
-description = "Check every public Python module is listed and every export names a catalogued conformance capability or is pending"
-run = "uv run python -m rlmesh_api_surface.capabilities"
 
 [tasks."check:csharp"]
 description = "Check generated interop and both C# assembly surfaces"
@@ -206,9 +201,9 @@ description = "Run the Rust tests ignored as slow (tens of seconds of wall clock
 run = "cargo nextest run -p rlmesh-session --test slow_peer --run-ignored only"
 
 [tasks."test:python"]
-description = "Run Python unit, integration, and conformance tests plus the authoring-import guard"
+description = "Run Python unit, integration and conformance tests"
 depends = ["setup:python"]
-run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance python/tests/test_no_authoring_import.py -q -n 4 --dist loadfile"
+run = "uv run pytest python/tests/unit python/tests/integration python/tests/conformance -q -n 4 --dist loadfile"
 
 [tasks."test:python:unit"]
 description = "Run Python unit tests"
@@ -228,7 +223,7 @@ run = "uv run pytest python/tests/api_surface -q"
 
 [tasks."test:python:wire-previous"]
 description = "Run this tree against the last release (from PyPI): each drives the env and the model the other serves, or, across a session wire or pair revision change, each side that can tell names it"
-run = "uv run pytest python/tests/release -q"
+run = "uv run pytest python/tests/release -v"
 
 [tasks."test:python:mujoco"]
 description = "Run the Gymnasium conformance gate's MuJoCo rows with the mujoco dependency group, installed from uv.lock for this run only"

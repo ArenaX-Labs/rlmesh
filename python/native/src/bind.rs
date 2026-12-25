@@ -1,22 +1,22 @@
 use crate::facade::{PyFacadeHooks, value_to_py};
 use crate::model::LastPyError;
 use crate::spaces::{
-    ValueBackend, env_contract_to_py, meta_map_to_pydict, py_any_to_meta_map,
+    ValueBackend, action_misfit, env_contract_to_py, meta_map_to_pydict, py_any_to_meta_map,
     py_any_to_space_value_with_backend,
 };
 use crate::types::to_py_err;
 use pyo3::prelude::*;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
-use std::sync::{Arc, Mutex};
+use rlmesh::binding::lock::Mutex;
+use std::sync::Arc;
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh")]
 pub struct PyBinding {
     /// `None` while a call is using it.
     inner: Mutex<Option<rlmesh::Binding<'static>>>,
-    /// The process it was made in.
-    process: u32,
+    made_in: u32,
     contract: Py<PyAny>,
     action_space: rlmesh_spaces::SpaceSpec,
     last_error: LastPyError,
@@ -24,27 +24,6 @@ pub struct PyBinding {
     render: Arc<dyn Fn() -> rlmesh::Result<rlmesh::Value> + Send + Sync>,
 }
 impl PyBinding {
-    pub(crate) fn connect(
-        py: Python<'_>,
-        model: rlmesh::binding::model::PreparedModel,
-        last_error: LastPyError,
-        address: &str,
-        replan_every: Option<u32>,
-    ) -> PyResult<Self> {
-        let binding = py
-            .detach(|| {
-                rlmesh::binding::model::bind_prepared(
-                    model,
-                    address.to_owned().into(),
-                    rlmesh::BindOptions {
-                        replan_every,
-                        ..Default::default()
-                    },
-                )
-            })
-            .map_err(to_py_err)?;
-        Self::from_binding(py, binding, last_error)
-    }
     pub(crate) fn from_binding(
         py: Python<'_>,
         binding: rlmesh::Binding<'static>,
@@ -63,7 +42,7 @@ impl PyBinding {
             contract: env_contract_to_py(py, &contract)?,
             action_space,
             inner: Mutex::new(Some(binding)),
-            process: std::process::id(),
+            made_in: std::process::id(),
             last_error,
         })
     }
@@ -73,23 +52,30 @@ impl PyBinding {
         py: Python<'_>,
         call: impl FnOnce(&mut rlmesh::Binding<'static>) -> rlmesh::Result<R> + Send,
     ) -> PyResult<R> {
-        if self.process != std::process::id() {
+        if self.made_in != std::process::id() {
             return Err(crate::types::inherited("Binding"));
         }
-        let outcome = py.detach(|| {
+        crate::gate::check_open("Binding")?;
+        let outcome = crate::gate::detach(py, || {
             rlmesh::binding::lock::lend(&self.inner, |binding| {
                 self.last_error.take();
                 let cancel = rlmesh::binding::model::binding_cancellation(binding);
-                let error = self.last_error.clone();
-                let poll = crate::facade::signal_poll(error, move || cancel.cancel());
+                let signalled = LastPyError::default();
+                let poll = crate::facade::signal_poll(signalled.clone(), move || cancel.cancel());
                 let out = rlmesh::binding::model::with_caller_poll(poll, || call(binding));
-                (out, self.last_error.take())
+                (out, signalled.take(), self.last_error.take())
             })
         });
-        let (out, kept) = outcome.ok_or_else(|| {
+        let (out, signalled, kept) = outcome.ok_or_else(|| {
             pyo3::exceptions::PyRuntimeError::new_err("a binding operation is already in progress")
         })?;
-        out.map_err(|err| kept.unwrap_or_else(|| to_py_err(err)))
+        // A Ctrl-C the env took while it closed outlives a binding's close.
+        let kept = kept.filter(|kept| out.is_err() || crate::types::ends_program(py, kept));
+        match (out, crate::model::what_ends(py, signalled, kept)) {
+            (_, Some(raised)) => Err(raised),
+            (Ok(out), None) => Ok(out),
+            (Err(err), None) => Err(to_py_err(err)),
+        }
     }
 }
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
@@ -146,6 +132,7 @@ impl PyBinding {
                     .and_then(|a| {
                         rlmesh::binding::value_from_space(&self.action_space, a).map_err(to_py_err)
                     })
+                    .map_err(|err| action_misfit(py, &self.action_space, err))
             })
             .transpose()?;
         let (obs, reward, terminated, truncated, info) =
@@ -159,7 +146,7 @@ impl PyBinding {
         ))
     }
     fn render<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let frame = py.detach(|| (self.render)()).map_err(to_py_err)?;
+        let frame = crate::gate::detach(py, || (self.render)()).map_err(to_py_err)?;
         if matches!(frame, rlmesh::Value::None) {
             Ok(None)
         } else {
@@ -167,30 +154,41 @@ impl PyBinding {
         }
     }
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        if self.process != std::process::id() {
+        if self.made_in != std::process::id() || crate::gate::is_closed() {
             return Ok(());
         }
         self.with(py, |b| b.close())
     }
     /// Closes the binding for a program that ends, and waits at most `seconds` for it: whether it
     /// is closed. One that another thread is using is left to that thread.
-    fn close_at_exit(&self, py: Python<'_>, seconds: f64) -> bool {
+    fn close_at_exit(&self, py: Python<'_>, seconds: f64) -> PyResult<bool> {
         let taken = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         let Some(mut binding) = taken else {
-            return true;
+            return Ok(true);
         };
-        if self.process != std::process::id() {
+        if self.made_in != std::process::id() {
             std::mem::forget(binding);
-            return true;
+            return Ok(true);
         }
-        py.detach(|| {
+        crate::gate::detach(py, || {
             let (closed, wait) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = binding.close();
                 let _ = closed.send(());
             });
             let limit = std::time::Duration::try_from_secs_f64(seconds).unwrap_or_default();
-            wait.recv_timeout(limit).is_ok()
+            let began = std::time::Instant::now();
+            loop {
+                let left = limit.saturating_sub(began.elapsed());
+                let look = left.min(std::time::Duration::from_millis(50));
+                if wait.recv_timeout(look).is_ok() {
+                    return Ok(true);
+                }
+                if left.is_zero() {
+                    return Ok(false);
+                }
+                crate::client::check_signals()?;
+            }
         })
     }
 }
@@ -205,10 +203,17 @@ impl Drop for PyBinding {
         if binding.is_none() {
             return;
         }
-        // A pyclass finalizer must release the GIL while the facade drains callbacks on close.
-        // A forked child's copy is its parent's to close.
-        if self.process != std::process::id()
-            || Python::try_attach(|py| py.detach(|| drop(binding.take()))).is_none()
+        // Closing waits for callbacks, which need Python's lock. A forked child's copy is its
+        // parent's to close, and past the gate nobody is left who could.
+        if self.made_in != std::process::id()
+            || crate::gate::is_closed()
+            || crate::gate::try_attach(|py| {
+                crate::lifecycle::close_dropped(py, || {
+                    crate::gate::detach(py, || drop(binding.take()));
+                    self.last_error.take_ending()
+                });
+            })
+            .is_none()
         {
             std::mem::forget(binding);
         }

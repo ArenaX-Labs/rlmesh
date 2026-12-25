@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn malformed_actions_are_recoverable_before_python_callbacks() {
-    let env = Python::attach(|py| {
+    let env = crate::gate::attach(|py| {
         pyo3::types::PyModule::from_code(
             py,
             pyo3::ffi::c_str!(
@@ -26,7 +26,7 @@ env = Env()
     });
     let mut env = PyEnvironment::new(env, false).unwrap();
     if !matches!(env.dispatch, Dispatch::Facade(..)) {
-        env.dispatch = Dispatch::Pinned;
+        env.dispatch = Dispatch::Pinned(None);
     }
     for policy in [
         ValidationPolicy::Warn,
@@ -51,29 +51,22 @@ env = Env()
             let err = env
                 .step_single(SingleStepRequest {
                     action: Some(action.clone()),
-                    timeout_ms: 0,
                 })
                 .await
                 .unwrap_err();
-            assert_eq!(err.code, EnvErrorCode::InvalidAction);
-            assert!(err.is_recoverable);
-            assert_eq!(err.message, text);
+            assert!(matches!(err, EnvRuntimeError::InvalidValue(ref message) if message == text));
             let err = env
                 .step_vector(EnvStepRequest {
                     actions: vec![action],
-                    ..Default::default()
                 })
                 .await
                 .unwrap_err();
             assert!(matches!(err, EnvRuntimeError::InvalidValue(ref message) if message == text));
         }
         assert!(
-            env.step_single(SingleStepRequest {
-                action: None,
-                timeout_ms: 0,
-            })
-            .await
-            .is_ok()
+            env.step_single(SingleStepRequest { action: None })
+                .await
+                .is_ok()
         );
     }
 }
@@ -131,8 +124,8 @@ impl rlmesh::binding::model::ModelHandler for Chunks {
 /// the frame shows.
 #[derive(Default)]
 struct Film {
-    lanes: std::sync::Mutex<BTreeMap<u32, [i64; 3]>>,
-    frames: std::sync::Mutex<Vec<([i64; 3], [u8; 3])>>,
+    lanes: rlmesh::binding::lock::Mutex<BTreeMap<u32, [i64; 3]>>,
+    frames: rlmesh::binding::lock::Mutex<Vec<([i64; 3], [u8; 3])>>,
 }
 
 impl Film {
@@ -195,7 +188,7 @@ impl rlmesh::binding::RuntimeHooks for Film {
 async fn film(chunk: u32, served: &str, seeds: &[i64]) -> Vec<[i64; 3]> {
     use rlmesh::binding::env::{WireEnvAdapter, WireLaneAdapter};
     use rlmesh::binding::runtime::{ChunkSchedule, RuntimeDriver, RuntimeSessionSpec};
-    let served = Python::attach(|py| {
+    let served = crate::gate::attach(|py| {
         let module = pyo3::types::PyModule::from_code(
             py,
             FILMED,
@@ -210,12 +203,12 @@ async fn film(chunk: u32, served: &str, seeds: &[i64]) -> Vec<[i64; 3]> {
         };
         match env.unwrap() {
             PyServerEnv::Vector(vector) => {
-                Arc::new(WireEnvAdapter::new(*vector)) as Arc<dyn rlmesh::lockstep::Served>
+                Arc::new(WireEnvAdapter::new(*vector).unwrap()) as Arc<dyn rlmesh::lockstep::Served>
             }
             PyServerEnv::Lanes(lanes) => Arc::new(WireLaneAdapter::new(lanes).unwrap()),
         }
     });
-    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes")
         .await
         .unwrap();
     let address = binding.address();

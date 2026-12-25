@@ -1,6 +1,3 @@
-//! What the participant's tasks share: `ctl` calls and their replies, the
-//! authority snapshot it keeps, and the key task's work.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,10 +24,7 @@ pub(super) enum KeyWork {
     Unanswered(u64, Command, watch::Sender<Option<CtlReply>>),
 }
 
-/// A request the host did not answer before its call timed out: its
-/// outcome is unknown. The participant keeps sending it under its id, which
-/// the host answers from its reply cache without applying the verb twice,
-/// until the answer comes or this generation ends.
+/// Its outcome is unknown. It is sent again under its id, which the host never applies twice.
 #[derive(Clone, Debug)]
 pub struct Pending {
     id: u64,
@@ -38,13 +32,10 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// The request's id.
     pub fn id(&self) -> u64 {
         self.id
     }
 
-    /// The host's answer (a refusal stays in it, keys are installed), once
-    /// it comes; [`SessionError::Closed`] when this generation ended first.
     pub async fn reply(mut self) -> Result<CtlReply, SessionError> {
         let reply = self.reply.wait_for(Option::is_some).await;
         reply
@@ -314,7 +305,7 @@ impl Shared {
         let sealed = {
             let mut link = lock(link);
             if stamp {
-                // Taken under the link's lock so time spent waiting for it never counts as network time in the clock mapping.
+                // Under the link's lock, or waiting for it counts as network time in the mapping.
                 heartbeat.t1_ns = self.clock.now_ns();
             }
             link.heartbeat(publisher.key_expr().as_str(), &heartbeat)

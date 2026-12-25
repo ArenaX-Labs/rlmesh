@@ -256,6 +256,8 @@ impl<'a> Binder<'a> {
                 .map(|i| found[*i].0.iter().filter(|c| c.fits(assignment)).count())
                 .collect()
         };
+        // One assignment that fits every required entry binds, several are ambiguous, and none is
+        // explained under the one that fits most.
         let survivors: Vec<&Vec<(String, String)>> = assignments
             .iter()
             .filter(|a| tally(a).iter().all(|n| *n == 1))
@@ -266,8 +268,8 @@ impl<'a> Binder<'a> {
                 .iter()
                 .max_by_key(|a| {
                     let ones = tally(a).iter().filter(|n| **n == 1).count();
-                    // max_by_key keeps the last maximum; prefer the first.
                     (
+                        // max_by_key keeps the last maximum; prefer the first.
                         ones,
                         core::cmp::Reverse(assignments.iter().position(|b| b == *a)),
                     )
@@ -561,7 +563,6 @@ impl<'a> Binder<'a> {
             };
             let applied = rows[0].applied;
             let history = rows.iter().map(|r| r.history).max().unwrap_or(1);
-            let mode = contract::mode(part, rows[0].source_hz, replan, history);
             let bounds: Vec<(Duration, bool)> = rows
                 .iter()
                 .filter_map(|r| r.max_age.map(|m| (m, r.max_age_explicit)))
@@ -572,10 +573,12 @@ impl<'a> Binder<'a> {
                 .filter(|(_, e)| *e == explicit)
                 .map(|(m, _)| *m)
                 .min();
+            let bound = max_age.filter(|_| explicit && history == 1);
+            let delivery_hz = contract::delivery_hz(replan, rows[0].source_hz, bound);
             let c = StreamContract {
                 channel,
-                mode,
-                delivery_hz: replan,
+                mode: contract::mode(part, rows[0].source_hz, delivery_hz, history),
+                delivery_hz,
                 history,
                 max_age,
                 max_age_explicit: explicit,

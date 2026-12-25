@@ -1,65 +1,44 @@
-//! Workflow editions: the row of behavioural defaults a participant runs under.
-//!
-//! An edition is declared in source and never negotiated or overridden at deploy time. A
-//! participant runs at its type's declaration
-//! ([`Policy::edition`](crate::Policy::edition),
-//! [`EnvFactory::edition`](crate::EnvFactory::edition), or either's `workflow_edition`,
-//! another name for it), else the oldest edition this build knows, so a new edition never
-//! moves a participant that declares none. A plain env declares nothing.
-//!
-//! A blank value declares nothing. An edition this build does not know is the ValueError class.
+//! A participant runs at its declared edition, else at the oldest this build knows, so that a new
+//! edition never moves one that declares none. Nothing is negotiated.
+#![allow(missing_docs)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{Error, Result};
 
-/// The newest workflow edition this build knows: the one to declare in new source,
-/// a bare `YYYY.MM`, the same on every build of a release line. A participant that
-/// declares nothing runs at [`Edition::undeclared`], not this.
+/// The newest: the one to declare in new source.
 pub const CURRENT_WORKFLOW_EDITION: &str = "2026.12";
 
-/// A workflow edition this build knows: one row of behavioural defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Edition {
-    /// The `2026.12` edition.
     E2026_12,
 }
 
 impl Edition {
-    /// Every edition this build knows, oldest first. Their names are
-    /// `rlmesh_protocol::wire::version::WORKFLOW_EDITIONS`.
+    /// Oldest first.
     pub const ALL: &'static [Edition] = &[Edition::E2026_12];
 
-    /// The edition's `YYYY.MM` name.
     pub const fn name(&self) -> &'static str {
         match self {
             Edition::E2026_12 => "2026.12",
         }
     }
 
-    /// The newest edition this build knows ([`CURRENT_WORKFLOW_EDITION`]): the one to
-    /// declare in new source.
     pub fn current() -> Edition {
         Edition::parse(CURRENT_WORKFLOW_EDITION).expect("CURRENT_WORKFLOW_EDITION names an arm")
     }
 
-    /// The edition a participant that declares none runs at: the oldest this build
-    /// knows, so adding an edition never moves an undeclared participant.
     pub fn undeclared() -> Edition {
         let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
         Edition::parse(undeclared_in(&names)).expect("undeclared_in picks a known name")
     }
 
-    /// What a participant that declares no edition is told, when declaring one would
-    /// change its defaults: `None` while the oldest and current editions are the same.
+    /// `None` while the oldest and the current edition are the same.
     pub fn undeclared_notice() -> Option<String> {
         let names: Vec<&str> = Edition::ALL.iter().map(Edition::name).collect();
         undeclared_notice_in(&names)
     }
 
-    /// Resolve an edition name to the edition it names.
-    ///
-    /// # Errors
-    /// [`UnknownEdition`] when this build does not know the name, typically an
-    /// edition from a newer release.
     pub fn parse(edition: &str) -> std::result::Result<Edition, UnknownEdition> {
         let name = edition.trim();
         Edition::ALL
@@ -70,7 +49,6 @@ impl Edition {
     }
 }
 
-/// The edition an undeclared participant runs at among `known`, oldest first.
 pub fn undeclared_in<'a>(known: &[&'a str]) -> &'a str {
     known
         .first()
@@ -78,7 +56,6 @@ pub fn undeclared_in<'a>(known: &[&'a str]) -> &'a str {
         .expect("a build knows at least one edition")
 }
 
-/// The notice for an undeclared participant among `known`, oldest first.
 pub fn undeclared_notice_in(known: &[&str]) -> Option<String> {
     let (oldest, newest) = (undeclared_in(known), *known.last()?);
     (oldest != newest).then(|| {
@@ -95,12 +72,10 @@ impl std::fmt::Display for Edition {
     }
 }
 
-/// An edition name this build does not know.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownEdition(String);
 
 impl UnknownEdition {
-    /// The rejected name, trimmed.
     pub fn name(&self) -> &str {
         &self.0
     }
@@ -132,38 +107,27 @@ impl std::fmt::Display for UnknownEdition {
 
 impl std::error::Error for UnknownEdition {}
 
-/// What to declare instead of an edition name a release once used and replaced.
 pub fn renamed_edition_hint(name: &str) -> Option<&'static str> {
     (name.trim() == "2026.10").then_some(
         "2026.10 was the provisional name of 2026.12, which replaces it: declare 2026.12",
     )
 }
 
-/// The defaults one [`Edition`] promises: the values a participant would
-/// otherwise hardcode, so changing one is a new edition rather than an edit to
-/// a code path an older edition depends on.
+/// To change one is a new edition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditionDefaults {
-    /// Per-episode step bound applied when the session sets no explicit
-    /// `max_episode_steps` and the runtime owns resets, so a broken termination
-    /// condition surfaces as a truncation instead of hanging the run.
+    /// So that a broken termination truncates the episode instead of hanging the run.
     pub default_max_episode_steps: i64,
 
-    /// The single reserved `ResetRequest.options` key this edition defines.
     pub trial_index_option_key: &'static str,
 
-    /// The autoreset modes under which the RUNTIME owns lane restarts (it issues
-    /// the `Reset`s), as opposed to the env rolling its own lanes.
+    /// The modes in which the driver sends the resets, not the env.
     pub driver_owned_reset_modes: &'static [rlmesh_spaces::AutoresetMode],
 
-    /// The `final_info` keys this edition reads an episode's task outcome from,
-    /// in priority order: the first key holding a bool, integer, or number
-    /// decides, a numeric value coercing by truthiness (`1`/`1.0` → true); a key
-    /// holding any other kind is skipped.
+    /// In priority order: the first bool or number decides, by truthiness; a key of another kind is
+    /// skipped.
     pub success_info_keys: &'static [&'static str],
 
-    /// The reserved info-map key a served env reports value-conformance
-    /// warnings under.
     pub conformance_warning_info_key: &'static str,
 }
 
@@ -175,7 +139,6 @@ static DEFAULTS_2026_12: EditionDefaults = EditionDefaults {
     conformance_warning_info_key: "rlmesh.conformance.warning",
 };
 
-/// The defaults row of `edition`.
 pub const fn defaults(edition: Edition) -> &'static EditionDefaults {
     match edition {
         Edition::E2026_12 => &DEFAULTS_2026_12,
@@ -188,79 +151,42 @@ pub fn current_workflow_edition() -> &'static str {
     CURRENT_WORKFLOW_EDITION
 }
 
-/// Refuse an edition this build does not know, naming the editions it knows
-/// and the remedy; return it trimmed.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] for an edition this build does not know.
 pub fn validate_workflow_edition(edition: &str) -> Result<String> {
     Edition::parse(edition)
         .map(|edition| edition.name().to_string())
         .map_err(|unknown| Error::invalid_argument(unknown.to_string()))
 }
 
-/// The one edition a type declares under its two names: `edition`, and the older
-/// `workflow_edition`. A blank value declares nothing.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] when both name different editions.
-pub fn declared_edition(
-    edition: Option<String>,
-    workflow_edition: Option<String>,
-) -> Result<Option<String>> {
-    let set = |value: Option<String>| value.filter(|value| !value.trim().is_empty());
-    match (set(edition), set(workflow_edition)) {
-        (Some(edition), Some(older)) if edition.trim() != older.trim() => {
-            Err(Error::invalid_argument(format!(
-                "edition = {edition:?} and workflow_edition = {older:?} declare different \
-                 editions; declare one, as edition"
-            )))
-        }
-        (Some(edition), _) => Ok(Some(edition)),
-        (None, older) => Ok(older),
-    }
-}
-
-/// The edition a participant runs at: its in-source declaration `declared`,
-/// else the oldest edition this build knows. A blank declaration declares nothing.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] for an edition this build does not know.
+/// A blank value declares nothing.
 pub fn resolve_workflow_edition(declared: Option<&str>) -> Result<String> {
     match declared.filter(|value| !value.trim().is_empty()) {
         Some(declared) => validate_workflow_edition(declared),
         None => {
             if let Some(notice) = Edition::undeclared_notice() {
-                static NOTICED: std::sync::Once = std::sync::Once::new();
-                NOTICED.call_once(|| tracing::warn!("{notice}"));
+                static NOTICED: AtomicBool = AtomicBool::new(false);
+                if !NOTICED.swap(true, Ordering::Relaxed) {
+                    tracing::warn!("{notice}");
+                }
             }
             Ok(Edition::undeclared().name().to_string())
         }
     }
 }
 
-/// What a driver assumes for an env when the run does not say otherwise: the
-/// env's `driver_defaults`, published in its handshake and describe envelope
-/// and filled from the env's declared edition. A driver reads these, never the
-/// edition's name; for an env that publishes none it applies [`DriverDefaults::unpublished`].
+/// What a driver assumes for an env: read from what the env published, never from an edition's
+/// name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriverDefaults {
-    /// The step bound of an episode when the run sets none and the driver issues resets.
     pub default_max_episode_steps: i64,
-    /// The reset option that carries the trial ordinal, when the env declares it.
     pub trial_index_option_key: String,
-    /// Whether the driver issues this env's resets; `None` decides from the env's
-    /// autoreset mode by the row's rule (an env that published nothing).
+    /// `None` decides by the env's autoreset mode.
     pub driver_resets: Option<bool>,
-    /// The `info` keys an episode's outcome is read from, in priority order.
+    /// In priority order.
     pub success_info_keys: Vec<String>,
     reset_modes: &'static [rlmesh_spaces::AutoresetMode],
 }
 
 impl DriverDefaults {
-    /// The row of `edition`, deciding resets from the env's autoreset mode: what an env
-    /// publishes. A driver never builds defaults from an edition name; it reads what the
-    /// env published, else [`DriverDefaults::unpublished`].
     #[doc(hidden)]
     pub fn of(edition: Edition) -> Self {
         let row = defaults(edition);
@@ -277,9 +203,7 @@ impl DriverDefaults {
         }
     }
 
-    /// What a driver applies for an env that publishes none: the values every env used
-    /// before envs published their driver defaults. They are written out here, not read
-    /// from an edition, so they never move when editions are added.
+    /// Written out, not read from an edition: they never move when one is added.
     pub fn unpublished() -> Self {
         use rlmesh_spaces::AutoresetMode;
         Self {
@@ -293,20 +217,18 @@ impl DriverDefaults {
         }
     }
 
-    /// What an env at `edition` whose autoreset mode is `mode` publishes.
     pub fn published(edition: Edition, mode: rlmesh_spaces::AutoresetMode) -> Self {
         let mut defaults = Self::of(edition);
         defaults.driver_resets = Some(defaults.driver_resets(mode));
         defaults
     }
 
-    /// Whether the driver issues the resets of an env whose autoreset mode is `mode`.
     pub fn driver_resets(&self, mode: rlmesh_spaces::AutoresetMode) -> bool {
         self.driver_resets
             .unwrap_or_else(|| self.reset_modes.contains(&mode))
     }
 
-    /// The `driver_defaults` JSON object; `None` until resets are decided.
+    /// `None` until resets are decided.
     pub fn to_json(&self) -> Option<serde_json::Value> {
         Some(serde_json::json!({
             "default_max_episode_steps": self.default_max_episode_steps,
@@ -316,11 +238,7 @@ impl DriverDefaults {
         }))
     }
 
-    /// Parse a `driver_defaults` object a peer published.
-    ///
-    /// # Errors
-    /// The field that is missing or malformed: a broken peer, not an edition this build does
-    /// not know.
+    /// An error is a broken peer, not an edition this build does not know.
     pub fn from_json(value: &serde_json::Value) -> std::result::Result<Self, String> {
         if !value.is_object() {
             return Err(format!("driver_defaults must be an object, got {value}"));
@@ -365,8 +283,7 @@ impl DriverDefaults {
     }
 }
 
-/// The `driver_defaults` JSON a describe envelope carries for an env at `edition` whose
-/// autoreset mode is `mode`; `None` for an edition this build does not know.
+/// `None` for an edition this build does not know.
 pub fn described_driver_defaults(
     edition: &str,
     mode: rlmesh_spaces::AutoresetMode,
@@ -512,32 +429,5 @@ mod tests {
                  write the published key there too"
             );
         }
-    }
-
-    #[test]
-    fn a_type_declares_one_edition_under_either_name() {
-        let both = |a: Option<&str>, b: Option<&str>| {
-            declared_edition(a.map(str::to_string), b.map(str::to_string))
-        };
-        assert_eq!(
-            both(Some("2026.12"), None).unwrap().as_deref(),
-            Some("2026.12")
-        );
-        assert_eq!(
-            both(None, Some("2026.12")).unwrap().as_deref(),
-            Some("2026.12")
-        );
-        assert_eq!(
-            both(Some(" 2026.12"), Some("2026.12 ")).unwrap().as_deref(),
-            Some(" 2026.12")
-        );
-        assert_eq!(both(Some("  "), None).unwrap(), None);
-        let err = both(Some("2026.12"), Some("2027.06")).unwrap_err();
-        assert_eq!(err.class(), crate::ErrorClass::ValueError);
-        assert!(
-            err.to_string().contains("edition = \"2026.12\"")
-                && err.to_string().contains("workflow_edition = \"2027.06\""),
-            "{err}"
-        );
     }
 }

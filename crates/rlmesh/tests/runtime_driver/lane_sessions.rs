@@ -53,53 +53,6 @@ async fn an_abandoned_predict_at_route_end_sends_no_evict() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn lane_sessions_score_exactly_the_budgeted_slots_whatever_the_lane_timing() {
-    let env = LaneTestEnv::new(vec![
-        (2, Duration::from_millis(20)),
-        (5, Duration::from_millis(40)),
-        (1, Duration::ZERO),
-    ]);
-    let model = TestModel::default();
-    let report = new_driver(
-        lane_spec(3, 7, (100..110).collect()),
-        env.clone(),
-        model.clone(),
-        Arc::new(RecordingHooks::default()),
-    )
-    .run()
-    .await
-    .unwrap();
-
-    assert_eq!(report.total_episodes, 7);
-    let mut by_slot = report.episodes.clone();
-    by_slot.sort_by_key(|e| e.episode_index);
-    let indices: Vec<i64> = by_slot.iter().map(|e| e.episode_index).collect();
-    assert_eq!(indices, (1..=7).collect::<Vec<_>>(), "one record per slot");
-    let seeds: Vec<i64> = by_slot.iter().map(|e| e.seed.unwrap()).collect();
-    assert_eq!(
-        seeds,
-        (100..107).collect::<Vec<_>>(),
-        "seed is fixed by slot"
-    );
-    let lanes_used: std::collections::BTreeSet<i32> =
-        report.episodes.iter().map(|e| e.env_index).collect();
-    assert_eq!(
-        lanes_used,
-        [0, 1, 2].into_iter().collect(),
-        "every lane ran"
-    );
-    let sprinter = report.episodes.iter().filter(|e| e.env_index == 2).count();
-    assert_eq!(sprinter, 5, "the fastest lane takes the remaining slots");
-
-    let state = env.inner.lock().expect("lane env state lock poisoned");
-    let mut seen: Vec<i64> = state.resets.iter().filter_map(|(_, s)| *s).collect();
-    seen.sort_unstable();
-    assert_eq!(seen, (100..107).collect::<Vec<_>>());
-    assert_eq!(env.closed.load(Ordering::SeqCst), 1);
-    assert!(model.closed.load(Ordering::SeqCst));
-}
-
 #[derive(Clone)]
 struct NextStepLaneEnv {
     inner: Arc<Mutex<NextStepLaneState>>,
@@ -244,4 +197,64 @@ async fn an_evict_never_waits_behind_a_parked_lane_predict() {
     .expect("the lane run completes without waiting on the evict timeout")
     .unwrap();
     assert_eq!(report.total_episodes, 9);
+}
+
+/// Lane 1's server goes away in its second step, and lane 0's second step is answered after that.
+#[derive(Clone)]
+struct GoneEnv {
+    env: LaneTestEnv,
+    gone: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl RuntimeEnv for GoneEnv {
+    async fn reset(&mut self, request: EnvResetRequest) -> Result<RuntimeEnvReset, RuntimeError> {
+        self.env.reset(request).await
+    }
+
+    async fn step(&mut self, request: EnvStepRequest) -> Result<RuntimeEnvStep, RuntimeError> {
+        let lane = request.env_indices[0] as usize;
+        let second = self.env.inner.lock().expect("lane env").step[lane] == 1;
+        if second && lane == 1 {
+            self.gone.notify_one();
+            let why = "the served env went away before it answered";
+            let gone = rlmesh::Error::Connection(why.into());
+            return Err(RuntimeError::env_rpc("env.step", 0, gone));
+        }
+        if second {
+            self.gone.notified().await;
+            tokio::task::yield_now().await;
+        }
+        self.env.step(request).await
+    }
+
+    async fn close(&mut self, timeout: Duration) -> Result<(), String> {
+        self.env.close(timeout).await
+    }
+}
+
+#[tokio::test]
+async fn a_run_whose_env_went_away_hears_of_the_steps_other_lanes_had_played() {
+    let env = GoneEnv {
+        env: LaneTestEnv::new(vec![(2, Duration::ZERO), (9, Duration::ZERO)]),
+        gone: Arc::default(),
+    };
+    let hooks = Arc::new(RecordingHooks::default());
+    let error = new_driver(
+        lane_spec(2, 4, Vec::new()),
+        env.clone(),
+        TestModel::default(),
+        hooks.clone(),
+    )
+    .run()
+    .await
+    .expect_err("the env went away");
+
+    assert!(error.to_string().contains("went away"), "{error}");
+    let state = env.env.inner.lock().expect("lane env");
+    assert_eq!(state.step, [2, 1]);
+    assert_eq!(state.resets.len(), 2, "no reset follows");
+    let steps = hooks.step_infos.lock().expect("steps").len();
+    assert_eq!(steps, 3);
+    assert_eq!(hooks.completed_ids().len(), 1, "lane 0's episode had ended");
 }

@@ -1,7 +1,6 @@
 //! A route run with plays on (`RLMESH_ENV_PLAY=1`) and off gives the same episodes, actions and
-//! predicts, across a single env, RLMesh's lanes and vector envs, at several schedules; and every
-//! case the driver cannot reproduce exactly takes one request per tick. These tests set a process
-//! environment variable, so they take one lock.
+//! predicts, and every case the driver cannot reproduce exactly takes one request per tick. These
+//! tests set a process environment variable, so they take one lock.
 
 #![allow(
     clippy::unwrap_used,
@@ -33,10 +32,8 @@ use common::{EchoModel, EchoVectorEnv, RecordingHooks, contract, vector_spec};
 
 static ENV: Mutex<()> = Mutex::new(());
 
-/// Every play of the next run fails once it delivered all its ticks.
 static FAILS_AFTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the env of the next run fails to render a lane at a tick of an episode:
 /// `(lane, episode, tick)`, the episode counted from 1 at the lane's first reset.
 type RenderFails = fn(u32, u64, u64) -> bool;
 
@@ -46,7 +43,6 @@ fn render_fails() -> Option<RenderFails> {
     *RENDER_FAILS.lock().unwrap()
 }
 
-/// The env's own failure to render.
 fn no_display() -> rlmesh::EnvironmentError {
     rlmesh::EnvironmentError {
         code: rlmesh::ErrorCode::Internal,
@@ -61,10 +57,8 @@ fn switch(on: bool) {
     unsafe { std::env::set_var("RLMESH_ENV_PLAY", if on { "1" } else { "0" }) }
 }
 
-/// A plan's lanes and actions, one per tick.
 type Plan = (Vec<u32>, Vec<Vec<Bytes>>);
 
-/// What the wrapped env was asked: plays, steps, ticks played, observations carried, plans.
 #[derive(Default)]
 struct Asked {
     resets: AtomicU64,
@@ -76,27 +70,25 @@ struct Asked {
     plans: Mutex<Vec<Plan>>,
 }
 
-/// An env that plays chunks the way a served env does: each tick is one step of the env it
-/// wraps, it stops after the tick on which a lane's episode ends, and it carries the observation
-/// only of the ticks asked for and the last.
+/// Plays chunks as a served env does: each tick is one step of the env it wraps, it stops after the
+/// tick on which a lane's episode ends, and it carries the observation only of the ticks asked for
+/// and the last.
 #[derive(Clone)]
 struct Playing<E> {
     inner: E,
     asked: Arc<Asked>,
     lane_ticks: Arc<Mutex<Vec<u64>>>,
-    /// Per lane: its episode (counted from 1 at its first reset), its tick in that episode, and
-    /// whether its next step is a roll.
+    /// Per lane: its episode (counted from 1 at its first reset), its tick in it, and whether its
+    /// next step is a roll.
     shown: Arc<Mutex<Vec<(u64, u64, bool)>>>,
     chunk: usize,
-    /// A play's tick at this offset never finishes: it waits until the play is cancelled.
+    /// It waits until the play is cancelled.
     stall_at: Option<usize>,
-    /// A step of a lane that has run this many ticks since its reset fails, either way.
+    /// A step of a lane that has run this many ticks since its reset fails, in a play or not.
     fail_at: Option<u64>,
     /// A play that delivered every tick it was asked for then fails.
     fails_after: bool,
-    /// Episodes end and render by their seed rather than by lane.
     seeded: Option<Arc<Seeded>>,
-    /// The frames the env fails to render, which a play leaves out as a served env does.
     render_fails: Option<RenderFails>,
 }
 
@@ -128,7 +120,7 @@ impl<E> Playing<E> {
         }
     }
 
-    /// Moves what each lane shows past a reset (`step` `None`) or past `step`.
+    /// `step` of `None` is a reset.
     fn show(&self, env_indices: &[u32], step: Option<&RuntimeEnvStep>) {
         let mut shown = self.shown.lock().unwrap();
         let lanes: Vec<usize> = if env_indices.is_empty() {
@@ -162,7 +154,6 @@ impl<E> Playing<E> {
         Ok(())
     }
 
-    /// Whether the env fails to render `lane` at the tick it shows.
     fn render_fails(&self, lane: u32) -> bool {
         let (episode, tick, _) = self.shown.lock().unwrap()[lane as usize];
         self.render_fails
@@ -178,9 +169,8 @@ impl<E> Playing<E> {
         Bytes::from(format!("lane {lane} episode {episode} tick {tick}"))
     }
 
-    /// Notes the seeds a reset starts the lanes' episodes with, and holds the next reset of a
-    /// lane other than [`Seeded::first`]'s until that episode's end frame is being rendered.
-    /// Whether it held the reset.
+    /// Holds the next reset of a lane other than [`Seeded::first`]'s until that episode's end frame
+    /// is being rendered. Returns whether it held the reset.
     async fn reset_seeded(&self, request: &EnvResetRequest) -> bool {
         let Some(seeded) = &self.seeded else {
             return false;
@@ -224,7 +214,6 @@ impl<E> Playing<E> {
         }
     }
 
-    /// Ends each lane's episode at the tick its seed names.
     fn end_seeded(&self, env_indices: &[u32], step: &mut RuntimeEnvStep) {
         let Some(seeded) = &self.seeded else { return };
         let ticks = self.lane_ticks.lock().unwrap();
@@ -256,10 +245,9 @@ impl<E> Playing<E> {
     }
 }
 
-/// A lanes env whose episodes are their seeds: an episode lasts its seed's last two digits in
-/// ticks and its frames name its seed and tick, whichever lane runs it. Two gates force the
-/// interleavings the lanes comparison needs, whatever the timing; neither waits on the driver
-/// for anything but a request it must send anyway.
+/// An episode lasts its seed's last two digits in ticks and its frames name its seed and tick,
+/// whichever lane runs it. Two gates force the interleavings the lanes comparison needs, whatever
+/// the timing; neither waits on the driver for anything but a request it must send anyway.
 struct Seeded {
     seeds: Mutex<Vec<Option<i64>>>,
     /// Its end frame is rendered while another lane's next reset is in flight.
@@ -267,13 +255,12 @@ struct Seeded {
     /// Its second tick, mid-chunk, waits until `first` has ended.
     second: i64,
     first_ended: tokio::sync::watch::Sender<bool>,
-    /// `first`'s end frame is being rendered, or its lane has moved on without it.
+    /// Its end frame is being rendered, or its lane has moved on without it.
     first_settled: tokio::sync::watch::Sender<bool>,
-    /// Another lane has reset into a new episode.
     other_reset: tokio::sync::watch::Sender<bool>,
     overlapped: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
-    /// Per play a lane's episode ended in: its seed, the offset it ended at, the play's length.
+    /// A lane's seed, the offset its episode ended at and the play's length.
     ends: Mutex<Vec<(i64, u32, u32)>>,
 }
 
@@ -439,7 +426,7 @@ impl<E: RuntimeEnv + Clone + Send + Sync + 'static> RuntimeEnv for Playing<E> {
     }
 }
 
-/// A route's shape: lane episode lengths, RLMesh's lanes or one vector, and how the env resets.
+/// Lane episode lengths, RLMesh's lanes or one vector, and how the env resets.
 #[derive(Clone, Copy, Debug)]
 struct Shape {
     lengths: &'static [usize],
@@ -473,7 +460,6 @@ const VECTOR_WIDE: Shape = Shape {
     autoreset: AutoresetMode::NextStep,
 };
 
-/// A schedule: replan cadence, latency, whether the model reads history, the env's chunk.
 #[derive(Clone, Copy, Debug)]
 struct Pace {
     every: u32,
@@ -503,7 +489,6 @@ const PACES: [Pace; 3] = [
     },
 ];
 
-/// What a run did, for comparing two runs of one route.
 #[derive(Debug, PartialEq)]
 struct Outcome {
     played: Vec<Vec<Vec<u8>>>,
@@ -530,7 +515,7 @@ async fn run(
     run_stalling(shape, pace, hooks, tweak, plays, None).await
 }
 
-/// [`run`], with every play stalling at tick `stall_at` until it is cancelled.
+/// Every play stalls at tick `stall_at` until it is cancelled.
 async fn run_stalling(
     shape: Shape,
     pace: Pace,
@@ -542,7 +527,7 @@ async fn run_stalling(
     run_on(shape, pace, hooks, tweak, plays, stall_at, None).await
 }
 
-/// [`run_stalling`], with a lane's step failing once it has run `fail_at` ticks.
+/// A lane's step fails once it has run `fail_at` ticks.
 async fn run_on(
     shape: Shape,
     pace: Pace,
@@ -625,9 +610,9 @@ fn noop() -> Arc<dyn RuntimeHooks> {
     Arc::new(NoopRuntimeHooks)
 }
 
-/// The parts of two runs of one route that must be identical: everything, except what the env
-/// itself played past a hook's end (void ticks) and, for RLMesh's lanes, which lane took which of
-/// the run's last episodes (lanes claim the episode budget as they finish, whatever the path).
+/// Everything but what the env itself played past a hook's end (void ticks) and, for RLMesh's
+/// lanes, which lane took which of the run's last episodes: lanes claim the episode budget as they
+/// finish, whatever the path.
 fn compared(
     outcome: &Result<Outcome, String>,
     shape: Shape,
@@ -658,7 +643,6 @@ fn compared(
     })
 }
 
-/// How many episodes each lane played in both runs.
 fn common_episodes(on: &Result<Outcome, String>, off: &Result<Outcome, String>) -> Vec<usize> {
     let played = |outcome: &Result<Outcome, String>| -> Vec<usize> {
         let lanes = outcome.as_ref().map_or(&[][..], |outcome| &outcome.played);
@@ -671,7 +655,6 @@ fn common_episodes(on: &Result<Outcome, String>, off: &Result<Outcome, String>) 
         .collect()
 }
 
-/// Runs `shape` at `pace` both ways and asserts the results are identical, returning both.
 async fn both_ways(
     shape: Shape,
     pace: Pace,
@@ -820,7 +803,6 @@ async fn a_single_env_takes_one_request_per_replan_and_carries_only_the_observat
     );
 }
 
-/// The renders a step event carried, by its step.
 type Frames = (i64, Vec<(u32, Bytes)>);
 
 /// Chunk-safe hooks that read every tick and end the episode running at `end_at` steps.
@@ -1135,7 +1117,6 @@ async fn an_ordinary_env_without_plays_takes_one_request_per_tick_and_says_why()
     );
 }
 
-/// Hooks that read every tick and take a second over each.
 struct Slow;
 
 #[async_trait]
@@ -1408,32 +1389,30 @@ async fn renders_ride_the_play_and_show_the_frame_of_their_own_tick() {
     }
 }
 
-/// A frame an event carried: the event's kind (`"step"` or `"reset"`), the lane, the lane's
-/// episode and tick as the hook counts them, and the frame.
+/// The event's kind (`"step"` or `"reset"`), the lane, the lane's episode and tick as the hook
+/// counts them, and the frame.
 type Frame = (&'static str, u32, u64, u64, String);
 
-/// Hooks that read renders as a recorder does: every third step, each episode's reset and end
-/// frames, and only the episodes whose index is odd (the first, the third and so on). They count each lane's episode and tick
-/// from the events, and note every frame that is not the one they expected.
+/// Reads renders as a recorder does: every third step, each episode's reset and end frames, and
+/// only the episodes whose index is odd. It counts each lane's episode and tick from the events,
+/// and notes every frame that is not the one it expected.
 struct Recorder {
     needs: rlmesh::binding::runtime::RenderNeeds,
     state: Mutex<RecorderState>,
-    /// The frames the env fails to render, which no event carries.
     fails: Option<RenderFails>,
 }
 
 #[derive(Default)]
 struct RecorderState {
-    /// Per lane: episode (from 1), tick, and whether its running episode's renders are read
-    /// (an episode past the run's budget is never asked about, and is not).
+    /// Per lane: episode (from 1), tick, and whether its running episode's renders are read: an
+    /// episode past the run's budget is never asked about, and is not.
     lanes: std::collections::BTreeMap<u32, (u64, u64, bool)>,
-    /// The lanes the last step rolled, whose reset frame rides on the next observation.
+    /// Their reset frame rides on the next observation.
     rolled: Vec<u32>,
     frames: Vec<Frame>,
     wrong: Vec<String>,
-    /// The frames the hooks read that the env failed to render: kind, lane, episode, tick.
+    /// Kind, lane, episode, tick.
     missed: Vec<(&'static str, u32, u64, u64)>,
-    /// The warnings the driver logged to the hooks.
     warned: Vec<String>,
 }
 
@@ -1449,8 +1428,6 @@ impl Recorder {
         }
     }
 
-    /// `expected`, less the lanes whose frame at their current tick the env fails to render,
-    /// which are noted as missed.
     fn rendered(
         &self,
         state: &mut RecorderState,
@@ -1481,8 +1458,6 @@ impl Recorder {
 }
 
 impl RecorderState {
-    /// Checks that `renders` are exactly the frames of `expected` lanes, each the frame its lane
-    /// shows, and keeps them.
     fn check(&mut self, kind: &'static str, expected: &[u32], renders: &[(u32, Bytes)]) {
         let mut carried: Vec<u32> = renders.iter().map(|(lane, _)| *lane).collect();
         carried.sort_unstable();
@@ -1583,8 +1558,6 @@ impl RuntimeHooks for Recorder {
     }
 }
 
-/// Runs `shape` both ways with a [`Recorder`], checks every frame either way, and returns the
-/// frames of each run.
 async fn recorded(shape: Shape, tweak: &Tweak) -> [Vec<Frame>; 2] {
     let mut frames = Vec::new();
     for plays in [false, true] {
@@ -1712,8 +1685,7 @@ async fn a_recorded_episode_takes_its_frames_in_five_requests_with_plays_where_i
     );
 }
 
-/// [`Playing`] served as a pair env: the served env's own loop plays its chunks, one step of
-/// the wrapped env per tick, and its renders show what the wrapped env shows.
+/// Over the pair, the served env's own loop plays the chunks, one step of the wrapped env per tick.
 struct Served(
     Playing<common::EchoVectorEnv>,
     rlmesh_spaces::EnvContract,
@@ -1798,8 +1770,6 @@ impl Served {
     }
 }
 
-/// Runs `shape` against [`Served`] over the pair with a [`Recorder`], plays on or off: the
-/// frames, the render requests the driver sent apart from its plays and the transport.
 async fn served_frames(shape: Shape, plays: bool) -> (Vec<Frame>, u64, TransportKind) {
     let hooks = Arc::new(Recorder::new());
     let report = served_run(shape, plays, hooks.clone())
@@ -1816,7 +1786,6 @@ async fn served_frames(shape: Shape, plays: bool) -> (Vec<Frame>, u64, Transport
     (state.frames, renders, kind)
 }
 
-/// Runs `shape` against [`Served`] over the pair with `hooks`, plays on or off.
 async fn served_run(
     shape: Shape,
     plays: bool,
@@ -1835,7 +1804,7 @@ async fn served_run(
         common::EchoVectorEnv::new(0, shape.lengths.to_vec()),
         shape.lengths.len(),
     );
-    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/frames", false)
+    let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/frames")
         .await
         .unwrap();
     let address = binding.address();
@@ -1899,18 +1868,17 @@ async fn a_pair_env_shows_the_tick_an_episode_ended_on_to_the_render_after_its_p
     }
 }
 
-/// The seed plan of the lanes comparison: each seed's last two digits are its episode's length.
-/// Lengths 1, 5 and 9 end on the first tick of a four-tick chunk, 4, 8 and 12 on its last, and
-/// 3, 6, 9 and 12 on the stride.
+/// Each seed's last two digits are its episode's length. Lengths 1, 5 and 9 end on the first tick
+/// of a four-tick chunk, 4, 8 and 12 on its last, and 3, 6, 9 and 12 on the stride.
 const LANE_PLAN: [i64; 12] = [
     105, 207, 304, 408, 501, 606, 709, 803, 912, 1002, 1111, 1204,
 ];
 
-/// Every frame a [`SeedRecorder`] kept, by the episode's seed: the event's kind, the step, the frame.
+/// By the episode's seed: the event's kind, the step, the frame.
 type SeedFrames = std::collections::BTreeMap<i64, Vec<(&'static str, i64, String)>>;
 
-/// Hooks that record renders by episode seed: every third step and each episode's reset and end
-/// frames, of the episodes at even positions in [`LANE_PLAN`].
+/// Every third step and each episode's reset and end frames, of the episodes at even positions in
+/// [`LANE_PLAN`].
 struct SeedRecorder {
     needs: rlmesh::binding::runtime::RenderNeeds,
     state: Mutex<SeedRecorderState>,
@@ -2014,15 +1982,12 @@ impl RuntimeHooks for SeedRecorder {
     }
 }
 
-/// What a lanes run gave: the frames by seed, the gates' witnesses, the plays' ends, the transport.
 struct LaneRun {
     frames: SeedFrames,
     seeded: Arc<Seeded>,
     kind: TransportKind,
 }
 
-/// Runs [`LANE_PLAN`] over three RLMesh lanes with a [`SeedRecorder`], plays on or off, against
-/// the env in this process or served as a pair env.
 async fn lane_run(plays: bool, served: bool) -> LaneRun {
     switch(plays);
     let lanes = 3;
@@ -2045,7 +2010,7 @@ async fn lane_run(plays: bool, served: bool) -> LaneRun {
     };
     let schedule = ChunkSchedule::new(PACES[0].every, 0, 1, None).unwrap();
     let report = if served {
-        let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes", false)
+        let binding = rlmesh::lockstep::bind_env("127.0.0.1:0/lanes")
             .await
             .unwrap();
         let address = binding.address();
@@ -2152,7 +2117,6 @@ async fn each_episode_s_frames_over_rlmesh_lanes_are_the_same_both_ways_by_its_s
 #[path = "common/toy.rs"]
 mod toy;
 
-/// The toy model with a chunked predict: each frame acts on the observation it was computed from.
 struct Chunked;
 
 impl rlmesh::Policy for Chunked {
@@ -2181,7 +2145,6 @@ impl rlmesh::Policy for Chunked {
     }
 }
 
-/// The toy's step recorder: a Rust hook that overrides nothing but `on_step`.
 #[derive(Default)]
 struct SafeSteps(toy::Steps);
 
@@ -2273,7 +2236,6 @@ fn a_served_env_run_through_the_public_api_is_the_same_with_plays_on_and_off() {
     server.shutdown().unwrap();
 }
 
-/// The toy, counting the resets and steps it is asked for.
 #[derive(Clone, Default)]
 struct Counted {
     toy: Arc<Mutex<Option<toy::Toy>>>,
@@ -2321,48 +2283,6 @@ impl rlmesh::Env for Counted {
     }
 }
 
-/// The toy, declaring a chunk of 2 and recording the length of every plan it is handed.
-struct PlannedToy {
-    toy: toy::Toy,
-    plans: Arc<Mutex<Vec<usize>>>,
-}
-
-impl rlmesh::Env for PlannedToy {
-    fn observation_space(&self) -> rlmesh::spaces::Space {
-        self.toy.observation_space()
-    }
-
-    fn action_space(&self) -> rlmesh::spaces::Space {
-        self.toy.action_space()
-    }
-
-    fn metadata(&self) -> Option<rlmesh::Metadata> {
-        let mut metadata = rlmesh::Metadata::new();
-        metadata.insert(rlmesh::ENV_CHUNK_KEY, rlmesh::Value::Int(2));
-        Some(metadata)
-    }
-
-    fn reset(
-        &mut self,
-        seed: Option<i64>,
-        options: Option<&rlmesh::InfoDict>,
-    ) -> rlmesh::Result<(rlmesh::Value, rlmesh::InfoDict)> {
-        self.toy.reset(seed, options)
-    }
-
-    fn step(
-        &mut self,
-        action: Option<rlmesh::Value>,
-    ) -> rlmesh::Result<(rlmesh::Value, f64, bool, bool, rlmesh::InfoDict)> {
-        self.toy.step(action)
-    }
-
-    fn plan(&mut self, actions: &[rlmesh::Value]) -> rlmesh::Result<()> {
-        self.plans.lock().unwrap().push(actions.len());
-        Ok(())
-    }
-}
-
 #[test]
 fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served() {
     use rlmesh::{EnvServer, EnvServerOptions, Model, ModelOptions, RunOptions};
@@ -2377,9 +2297,10 @@ fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served(
         }
     }
     let plans = Arc::new(Mutex::new(Vec::new()));
-    let mut env = PlannedToy {
-        toy: toy::Toy::new(),
+    let mut env = toy::Declaring {
+        chunk: Some(2),
         plans: Arc::clone(&plans),
+        ..Default::default()
     };
     let mut local = SafeSteps::default();
     let ran = model.run(&mut env, options(&mut local)).unwrap();
@@ -2392,9 +2313,10 @@ fn a_chunking_env_runs_with_a_rust_hook_that_overrides_nothing_local_and_served(
 
     let served = Arc::new(Mutex::new(Vec::new()));
     let server = EnvServer::new(
-        PlannedToy {
-            toy: toy::Toy::new(),
+        toy::Declaring {
+            chunk: Some(2),
             plans: Arc::clone(&served),
+            ..Default::default()
         },
         EnvServerOptions {
             address: Some("127.0.0.1:0/planned".into()),
@@ -2463,8 +2385,7 @@ fn an_action_transform_a_hook_did_not_declare_fails_the_run() {
     assert!(why.contains("did not declare"), "{why}");
 }
 
-/// A handler with no route setup that says it computes chunks: every row's chunk of two of the
-/// toy's action 0.
+/// A handler with no route setup that says it computes chunks.
 struct ReportsChunks(bool);
 
 #[async_trait]
@@ -2495,16 +2416,17 @@ impl rlmesh::binding::model::ModelHandler for ReportsChunks {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_worker_whose_handler_reports_chunks_runs_a_chunking_env() {
-    use rlmesh::binding::model::{ModelWorker, RunLocalOptions};
-    use rlmesh::{EnvServer, EnvServerOptions};
+#[test]
+fn a_prepared_model_whose_handler_reports_chunks_runs_a_chunking_env() {
+    use rlmesh::binding::model::{PreparedModel, run_prepared};
+    use rlmesh::{EnvServer, EnvServerOptions, RunOptions};
     let _env = lock();
     let plans = Arc::new(Mutex::new(Vec::new()));
     let server = EnvServer::new(
-        PlannedToy {
-            toy: toy::Toy::new(),
+        toy::Declaring {
+            chunk: Some(2),
             plans: Arc::clone(&plans),
+            ..Default::default()
         },
         EnvServerOptions {
             address: Some("127.0.0.1:0/planned-worker".into()),
@@ -2513,31 +2435,33 @@ async fn a_worker_whose_handler_reports_chunks_runs_a_chunking_env() {
     )
     .unwrap();
     server.start().unwrap();
-    let options = || {
-        RunLocalOptions::parse(server.address())
-            .unwrap()
-            .for_episodes(2)
-            .base_seed(1)
+    let run = |reports| {
+        let model = PreparedModel {
+            handler: Box::new(ReportsChunks(reports)),
+            presentation: None,
+            run_gate: Arc::default(),
+            run_lease: None,
+            cadence: Default::default(),
+            workflow_edition: None,
+            has_chunk: None,
+        };
+        let options = RunOptions {
+            seeds: Some(vec![1, 2]),
+            ..Default::default()
+        };
+        run_prepared(model, server.address().into(), options)
     };
-    let silent = ModelWorker::new(ReportsChunks(false))
-        .run_local_async(options())
-        .await
-        .unwrap_err()
-        .to_string();
+    let silent = run(false).unwrap_err().to_string();
     assert!(
         silent.contains("does not say it computes chunks"),
         "{silent}"
     );
-    let report = ModelWorker::new(ReportsChunks(true))
-        .run_local_async(options())
-        .await
-        .unwrap();
+    let result = run(true).unwrap();
     server.shutdown().unwrap();
-    assert_eq!(report.total_episodes, 2);
+    assert_eq!(result.episodes.len(), 2);
     assert!(!plans.lock().unwrap().is_empty());
 }
 
-/// The warnings logged in this process, each its fields by name (`message` among them).
 static WARNINGS: Mutex<Vec<std::collections::BTreeMap<String, String>>> = Mutex::new(Vec::new());
 
 struct Warnings;
@@ -2566,7 +2490,6 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
     }
 }
 
-/// The warnings about failed renders logged since the last call.
 fn render_warnings() -> Vec<std::collections::BTreeMap<String, String>> {
     use tracing_subscriber::layer::SubscriberExt;
     static INSTALLED: std::sync::Once = std::sync::Once::new();
@@ -2580,14 +2503,11 @@ fn render_warnings() -> Vec<std::collections::BTreeMap<String, String>> {
         .collect()
 }
 
-/// The env fails to render lanes 0 and 2 at chosen ticks, among them reset, stride and end
-/// frames, and lane 1 never.
+/// At chosen ticks, among them reset, stride and end frames; lane 1 never fails.
 fn fails_some(lane: u32, episode: u64, tick: u64) -> bool {
     lane != 1 && (u64::from(lane) + episode + tick).is_multiple_of(3)
 }
 
-/// What a run with a [`Recorder`] gave: its episodes, the frames the hooks got and the ones the
-/// env failed to render, and the failed-render warnings it logged.
 struct SoftRun {
     episodes: Vec<(i32, i64, u64, bool, bool)>,
     frames: Vec<Frame>,

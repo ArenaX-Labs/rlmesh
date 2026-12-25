@@ -1,5 +1,3 @@
-//! `ctl` requests: opening, dispatching and executing a verb, and its reply.
-
 use core::time::Duration;
 use std::collections::BTreeMap;
 
@@ -346,6 +344,7 @@ fn header(state: AuthoritySnapshot) -> AuthoritySnapshot {
         demands: Vec::new(),
         ended: Vec::new(),
         held: Vec::new(),
+        left: Vec::new(),
         ..state
     }
 }

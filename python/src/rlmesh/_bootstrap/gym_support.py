@@ -1,4 +1,4 @@
-"""Gymnasium/Gym factory construction and HF make_env adaptation helpers."""
+"""Making Gymnasium, Gym and Hugging Face environments, one or many."""
 
 from __future__ import annotations
 
@@ -11,15 +11,10 @@ from typing import Any, cast
 
 
 class EpisodeSeedEnv:
-    """Seed autoreset rolls and report every episode's seed as ``info["seed"]``.
+    """Reports every episode's seed as ``info["seed"]``.
 
-    A gym vector env rolls a finished lane with a bare ``reset()``, so the seed of
-    every episode after the first is unknowable to the caller. This wrapper (one
-    per lane) derives it as ``base + ordinal`` from the lane's last explicit seed,
-    keeping the result in the non-negative ``i64`` range the wire carries.
-
-    Duck-typed proxy for any env with ``reset``; :func:`episode_seed_env` picks a
-    real ``gym.Wrapper`` subclass instead when the lane is a ``gym.Env``.
+    A gym vector env restarts a finished lane with a bare ``reset()``, whose seed nobody would know:
+    it becomes the lane's last explicit seed plus the count of episodes since.
     """
 
     def __init__(self, env: Any) -> None:
@@ -36,7 +31,6 @@ class EpisodeSeedEnv:
 
 
 def episode_seed_env(env: Any) -> Any:
-    """Wrap one lane in the seed wrapper matching its kind (see ``EpisodeSeedEnv``)."""
     for module in import_gym_modules():
         env_cls = getattr(module, "Env", None)
         wrapper_cls = getattr(module, "Wrapper", None)
@@ -104,7 +98,6 @@ def make_gym_environment(
     num_envs: int,
     vectorization_mode: str | None,
 ) -> object:
-    """Construct a single or vectorized Gymnasium/Gym environment."""
     env_kwargs = dict(kwargs)
     make = load_callable(gym_module, "make")
     if num_envs <= 1:
@@ -137,7 +130,6 @@ def vectorize(
     *,
     gym_module: object | None = None,
 ) -> object:
-    """Wrap ``num_envs`` copies of ``make_one()`` in a gym Sync/Async vector env."""
     if vectorization_mode not in (None, "sync", "async"):
         raise ValueError(
             "vectorization_mode must be 'sync' or 'async' (or None for auto); "
@@ -166,7 +158,6 @@ def _has_vector_entry_point(gym_module: object, env_id: str) -> bool:
 
 
 def import_gym_modules() -> list[ModuleType]:
-    """Import supported Gym modules in preference order."""
     modules: list[ModuleType] = []
     for module_name in ("gymnasium", "gym"):
         try:
@@ -183,13 +174,10 @@ def call_hf_make_env(
     num_envs: int,
     vectorization_mode: str | None,
 ) -> object:
-    """Call an HF ``make_env`` with the eval shape mapped onto its signature.
+    """Name the lanes in ``make_env``'s own words.
 
-    ``n_envs``/``use_async_envs`` are injected into a signature that names them;
-    a bare ``**kwargs`` signature only receives them when vectorization is
-    actually requested (``num_envs != 1`` or async mode), so the default
-    single-env case never crashes a natural passthrough ``make_env(**kwargs)``
-    that forwards to a constructor without those names.
+    A bare ``**kwargs`` gets them only when lanes were asked for: it may pass them on to a constructor
+    that does not know them.
     """
     call_kwargs = dict(kwargs)
     accepts_kwargs, keyword_names = _callable_keyword_parameters(make_env)

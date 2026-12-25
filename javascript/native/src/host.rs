@@ -6,7 +6,6 @@ use rlmesh_session::sdk::{self, EmbeddedHost};
 use crate::errors::{failed, session_err};
 use crate::{join_or_host, seconds};
 
-/// A session host in this process.
 #[napi]
 pub struct NativeHost(EmbeddedHost);
 
@@ -41,7 +40,6 @@ pub struct RecordStats {
     pub bytes: i64,
 }
 
-/// An observer writing a session to an MCAP file.
 #[napi]
 pub struct NativeRecorder {
     recorder: tokio::sync::Mutex<Option<rlmesh_session::record::Recorder>>,

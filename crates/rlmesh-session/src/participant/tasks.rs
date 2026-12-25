@@ -1,5 +1,3 @@
-//! The participant's background tasks: keys, retries, heartbeats, demands and stream reports.
-
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -118,6 +116,7 @@ pub(super) async fn heartbeat_loop(
     let mut interval = tokio::time::interval(period);
     interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut seq = 0_u64;
+    let mut failing = false;
     loop {
         tokio::select! {
             () = cancel.cancelled() => break,
@@ -164,9 +163,13 @@ pub(super) async fn heartbeat_loop(
             chunks_accepted: shared.edge.accepted(),
             datagram: None,
         };
-        if let Err(err) = shared.send_heartbeat(heartbeat, true).await {
+        let sent = shared.send_heartbeat(heartbeat, true).await;
+        if let Err(err) = &sent
+            && !failing
+        {
             warn!(participant = %shared.id, %err, "heartbeat failed");
         }
+        failing = sent.is_err();
     }
 }
 

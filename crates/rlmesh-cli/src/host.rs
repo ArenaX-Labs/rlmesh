@@ -1,6 +1,3 @@
-//! `rlmesh host` (installed as `rlmeshd` too): this machine's session host, in
-//! the foreground or as a service.
-
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -26,7 +23,6 @@ use zeroize::Zeroizing;
 use crate::cli::HostArgs;
 use crate::devices::{DEVICES, Pin, Table};
 
-/// The host's own keys in the state directory.
 pub const HOST_KEY: &str = "host.key";
 const RELOAD: Duration = Duration::from_millis(500);
 
@@ -44,7 +40,6 @@ fn init_logging() {
         .try_init();
 }
 
-/// The state directory: `dir`, else [`address::daemon_dir`].
 pub fn state_dir(dir: Option<&Path>) -> Result<PathBuf> {
     dir.map(Path::to_path_buf)
         .or_else(address::daemon_dir)
@@ -66,8 +61,6 @@ fn read_pair(path: &Path) -> Result<Option<Zeroizing<[[u8; 32]; 2]>>> {
     Ok(Some(Zeroizing::new(pair)))
 }
 
-/// The address key `local.key` holds (`{secret}.{host}` and any extensions), read with the one
-/// address parser: `None` when there is none, an error naming the file and why otherwise.
 fn read_local(path: &Path) -> Result<Option<AddressKey>> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => Zeroizing::new(text),
@@ -79,8 +72,6 @@ fn read_local(path: &Path) -> Result<Option<AddressKey>> {
         .with_context(|| format!("{} is not an address key", path.display()))
 }
 
-/// The host identity in `dir`, made on first start (`host.key` and `local.key`,
-/// 0600).
 pub fn identity(dir: &Path) -> Result<HostIdentity> {
     let fresh = || -> Result<Arc<HostIdentity>> {
         Ok(HostConfig::new(TenantId::new(TENANT)?, session_id(DEFAULT_SESSION)).identity)
@@ -143,7 +134,6 @@ pub fn advertised(base: SocketAddr) -> Vec<String> {
     }
 }
 
-/// `rlmesh host`: hosts until SIGINT or SIGTERM.
 pub async fn host(args: &HostArgs, stdout: &mut impl Write, stderr: &mut impl Write) -> Result<()> {
     init_logging();
     let dir = state_dir(args.state_dir.as_deref())?;

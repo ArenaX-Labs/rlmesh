@@ -130,19 +130,23 @@ fn a_run_dials_an_address_or_an_env_server() {
 }
 
 #[test]
-fn a_run_refuses_a_bare_port_and_a_v1_env_endpoint() {
+fn a_run_refuses_an_address_that_is_none_and_names_the_right_one() {
     let model = ones();
     for (address, text) in [
         (
             "5555",
-            "Model.run(\"5555\"): \"5555\" is a bare port, which names no host: write \":5555\" for \
-             this machine's port 5555 (or \"host:5555\")",
+            "Model.run: \"5555\" is a bare port, which names no host: write \":5555\" for this \
+             machine's port 5555 (or \"host:5555\")",
         ),
         (
             "https://127.0.0.1:1",
-            "Model.run(\"https://127.0.0.1:1\"): a v1 env endpoint, which rlmesh 0.2 no longer \
-             dials; serve the env at a session address (EnvServer(env, \":0/name\")) and run \
-             against that, or pass the env object itself",
+            "Model.run: \"https://127.0.0.1:1\" has a scheme, as addresses of RLMesh 0.1 had: \
+             write \"host:port/env\", with 0.2 on both sides",
+        ),
+        (
+            "127.0.0.1",
+            "Model.run: \"127.0.0.1\" has no port: write \"127.0.0.1:7447/env\", with the server's \
+             port",
         ),
     ] {
         let error = model.run(address, RunOptions::default()).unwrap_err();
@@ -357,7 +361,25 @@ fn options_are_checked_before_anything_dials() {
             clock: Clock::wall().into(),
             ..Default::default()
         })
-        .starts_with("Clock.wall() is not run by Model.run yet")
+        .starts_with("tcp://127.0.0.1:1 is not a robot's address")
+    );
+    assert_eq!(
+        refused(RunOptions {
+            duration: Some(Duration::from_secs(1)),
+            mode: Some(crate::RunMode::Shadow),
+            ..Default::default()
+        }),
+        "duration, mode are refused: they belong to the wall clock, and this run is on the \
+         stepped clock, which runs episodes against an env"
+    );
+    assert_eq!(
+        refused(RunOptions {
+            clock: Clock::wall().into(),
+            episodes: Some(3),
+            ..Default::default()
+        }),
+        "episodes is refused: it belongs to the stepped clock, and this run is on the wall \
+         clock, which drives a robot for its duration or until it is stopped, with no episodes"
     );
 }
 
@@ -630,6 +652,7 @@ fn results_print_as_python_does() {
     let result = RunResult {
         advisories: Vec::new(),
         clock: None,
+        wall: None,
         episodes: vec![episode],
         telemetry: vec![TelemetryRow {
             op: "env.step".into(),
@@ -971,7 +994,7 @@ fn a_run_cancelled_while_its_env_closes_is_whole_for_its_hooks_and_a_route_keeps
 }
 
 #[test]
-fn a_close_that_fails_fails_the_run_and_its_hooks_still_get_the_whole_result() {
+fn a_close_that_fails_warns_and_leaves_the_whole_result() {
     struct Stuck(Steps);
     impl Env for Stuck {
         fn observation_space(&self) -> Space {
@@ -1000,18 +1023,63 @@ fn a_close_that_fails_fails_the_run_and_its_hooks_still_get_the_whole_result() {
         hooks: Some(&mut hooks),
         ..Default::default()
     };
-    let error = ones().run(&mut Stuck(Steps::new()), options).unwrap_err();
-    assert!(error.to_string().contains("stuck"), "{error}");
-    assert!(hooks.0[0].clock.is_some());
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&said);
+    crate::set_warning_handler(Some(Box::new(move |warning| {
+        heard.lock().unwrap().push(warning.message.clone());
+        Err(Error::Runtime("a warning is an error here".into()))
+    })));
+    let result = ones().run(&mut Stuck(Steps::new()), options).unwrap();
+    assert_eq!((result.num_episodes(), &result), (1, &hooks.0[0]));
+    let said = said.lock().unwrap();
+    assert!(
+        matches!(&said[..], [only] if only.contains("stuck")),
+        "{said:?}"
+    );
 }
 
 #[test]
-fn an_error_of_on_run_end_that_the_run_does_not_return_is_logged() {
+fn an_error_of_on_run_end_is_the_runs_though_the_close_fails_too() {
     use crate::binding::routes::{Route, run_routes};
+
+    struct Fails;
+    impl RunHooks for Fails {
+        fn on_run_end(&mut self, _: &RunResult) -> Result<()> {
+            Err(Error::Runtime("the summary was not written".into()))
+        }
+    }
+    for route in [false, true] {
+        let mut env = Closing(Steps::new(), crate::ext::CancelToken::new(), true);
+        let mut hooks = Fails;
+        let options = RunOptions {
+            close_env: true,
+            hooks: Some(&mut hooks),
+            ..Default::default()
+        };
+        let model = ones();
+        let outcome = if route {
+            let routes = vec![Route::new(&mut env, options)];
+            run_routes(&model, routes).unwrap().remove(0)
+        } else {
+            model.run(&mut env, options)
+        };
+        let error = outcome.unwrap_err().to_string();
+        assert!(
+            error.contains("the summary was not written"),
+            "{route}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_error_of_on_run_end_after_a_failed_run_is_logged() {
     use std::io::{Read, Seek};
 
     struct Fails;
     impl RunHooks for Fails {
+        fn on_step(&mut self, _: &StepEvent) -> Result<Flow> {
+            Err(Error::Runtime("the step was not kept".into()))
+        }
         fn on_run_end(&mut self, _: &RunResult) -> Result<()> {
             Err(Error::Runtime("the summary was not written".into()))
         }
@@ -1023,35 +1091,22 @@ fn an_error_of_on_run_end_that_the_run_does_not_return_is_logged() {
         .with_max_level(tracing::Level::WARN)
         .with_writer(move || writer.try_clone().unwrap())
         .finish();
-    // Not for this thread alone: a route has a thread of its own.
-    tracing::subscriber::set_global_default(subscriber).unwrap();
-    for route in [false, true] {
-        let token = crate::ext::CancelToken::new();
-        let mut env = Closing(Steps::new(), token.clone(), true);
-        let mut hooks = Fails;
-        let options = RunOptions {
-            close_env: true,
-            cancel: route.then_some(token),
-            hooks: Some(&mut hooks),
-            ..Default::default()
-        };
-        let model = ones();
-        let outcome = if route {
-            let routes = vec![Route::new(&mut env, options)];
-            run_routes(&model, routes).unwrap().remove(0)
-        } else {
-            model.run(&mut env, options)
-        };
-        match outcome {
-            Ok(result) => assert!(route && result.num_episodes() == 1),
-            Err(error) => assert!(!route && error.to_string().contains("cut short"), "{error}"),
-        }
-    }
+    let mut hooks = Fails;
+    let options = RunOptions {
+        hooks: Some(&mut hooks),
+        ..Default::default()
+    };
+    let error = tracing::subscriber::with_default(subscriber, || {
+        ones().run(&mut Steps::new(), options).unwrap_err()
+    });
+    assert!(
+        error.to_string().contains("the step was not kept"),
+        "{error}"
+    );
     let mut logged = String::new();
     log.rewind().unwrap();
     log.read_to_string(&mut logged).unwrap();
-    let lines = logged.matches("the summary was not written").count();
-    assert_eq!(lines, 2, "{logged}");
+    assert!(logged.contains("the summary was not written"), "{logged}");
 }
 
 #[test]
@@ -1096,7 +1151,7 @@ impl<const RETIRED: bool> Declaring<RETIRED> {
 }
 
 impl<const RETIRED: bool> EnvFactory for Declaring<RETIRED> {
-    fn workflow_edition() -> Option<String> {
+    fn edition() -> Option<String> {
         Some(if RETIRED {
             "2026.06".to_string()
         } else {

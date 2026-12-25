@@ -1,9 +1,3 @@
-//! Host-side custom rotation encodings on the wire.
-//!
-//! A [`CustomEncoding`] is an object in the `encoding` slot, `{base, name?, from_base?,
-//! to_base?}`, next to the bare-string and accept-set forms. [`StateEncoding`] (observation)
-//! and [`ActionEncoding`] (action) hold either form; the native forms keep their wire bytes.
-
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -21,29 +15,21 @@ fn is_default_name(name: &str) -> bool {
     name == "custom"
 }
 
-/// A rotation re-packing layered on a native `base` encoding.
-///
-/// The arms are `module:callable` references, never executed here: a custom encoding is a
-/// describe/validate schema, and its transform runs only in the process that defined the callable.
+/// The arms name callables that only the process which registered them can run. Everything here
+/// treats the value as its `base`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomEncoding {
-    /// The native encoding this field resolves as. Role matching, range mapping and the
-    /// env conversion run on `base`; the custom arms repack it at the same width.
     pub base: RotationEncoding,
-    /// Display name surfaced by `describe`.
     #[serde(default = "default_name", skip_serializing_if = "is_default_name")]
     pub name: String,
-    /// `base -> custom`, applied host-side on the observation side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_base: Option<String>,
-    /// `custom -> base`, applied host-side on the action side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_base: Option<String>,
 }
 
 impl CustomEncoding {
-    /// A repacking of `base` named `custom`, with neither arm set.
     pub fn new(base: RotationEncoding) -> Self {
         Self {
             base,
@@ -53,13 +39,10 @@ impl CustomEncoding {
         }
     }
 
-    /// The native base encoding this field resolves as.
     pub fn base(&self) -> RotationEncoding {
         self.base
     }
 
-    /// Structural invariant checked at parse: a custom encoding is meaningless
-    /// with neither arm.
     pub fn validate(&self) -> Result<(), String> {
         if self.from_base.is_none() && self.to_base.is_none() {
             return Err(format!(
@@ -72,28 +55,17 @@ impl CustomEncoding {
     }
 }
 
-/// A rotation declaration in the `encoding` slot: a native form (`N` -- an
-/// accept-set on the observation side, a single encoding on the rigid action
-/// side) or a host-side [`CustomEncoding`] object that shadows to its `base`.
-///
-/// A JSON object is a [`CustomEncoding`]; anything else is read by `N`, so the
-/// observation side ([`StateEncoding`]) accepts an accept-set list and the action side
-/// ([`ActionEncoding`]) rejects one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Encoding<N> {
     Native(N),
     Custom(CustomEncoding),
 }
 
-/// Model observation side: an accept-set of native encodings (preference order),
-/// or a single host-side custom re-packing.
 pub type StateEncoding = Encoding<AcceptSet<RotationEncoding>>;
 
-/// Model action side: a single native encoding, or a custom re-packing.
 pub type ActionEncoding = Encoding<RotationEncoding>;
 
 impl<N> Encoding<N> {
-    /// The custom re-packing, if this declaration is one.
     pub fn custom(&self) -> Option<&CustomEncoding> {
         match self {
             Encoding::Custom(custom) => Some(custom),
@@ -103,8 +75,6 @@ impl<N> Encoding<N> {
 }
 
 impl StateEncoding {
-    /// The declaration as an accept-set for the resolver's negotiation: the
-    /// native set as-is, or the single `base` a custom encoding shadows to.
     pub fn accept_set(&self) -> AcceptSet<RotationEncoding> {
         match self {
             Encoding::Native(set) => set.clone(),
@@ -112,8 +82,6 @@ impl StateEncoding {
         }
     }
 
-    /// The effective native encoding (first recognized, or a custom's `base`),
-    /// used to size an optional part's zero fill.
     pub fn base(&self) -> Option<RotationEncoding> {
         match self {
             Encoding::Native(set) => set.first_known(),
@@ -123,8 +91,6 @@ impl StateEncoding {
 }
 
 impl ActionEncoding {
-    /// The native base encoding this actuator resolves as (a custom shadows to
-    /// its `base`).
     pub fn base(&self) -> RotationEncoding {
         match self {
             Encoding::Native(encoding) => *encoding,

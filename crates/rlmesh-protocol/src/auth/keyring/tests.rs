@@ -493,12 +493,8 @@ fn the_lowest_id_among_equal_versions_is_the_one_sent_under() {
             0,
         );
     }
-    let request = LockstepRequest {
-        request_id: 1,
-        op: crate::wire::LockstepOp::Probe,
-    };
     let sealed = holder
-        .seal_lockstep_request(KEY, &pid("arm"), LeaseToken(5), &request)
+        .seal_chunk(KEY, &pid("arm"), &chunk(5, ChannelId(3), "controller"))
         .expect("seal");
     assert_eq!(Header::parse(&sealed).expect("header").key_id, 20);
 }
@@ -511,16 +507,11 @@ fn a_two_phase_open_checks_the_stream_key_against_its_robot_and_part() {
     reader.install(&stream_key(9, 1, false, Security::Mac), 0);
     let msg = robot.seal_sample(KEY, &sample(1), false).expect("seal");
     let windows = StreamWindows::default();
-    let sample_of = |who: &str, channel| reader.begin_open_sample(&msg, &pid(who), channel, false);
     let stream_of =
         |who: &str, channel| reader.begin_open_stream(&msg, &pid(who), channel, false, &windows);
-    assert!(sample_of("arm", ChannelId(3)).is_ok());
+    assert!(stream_of("arm", ChannelId(3)).is_ok());
     assert!(stream_of("arm", ChannelId(4)).is_ok());
     for (who, channel) in [("gripper", ChannelId(3)), ("arm", ChannelId(5))] {
-        assert!(
-            matches!(sample_of(who, channel), Err(KeyError::Scope(_))),
-            "{who} {channel}"
-        );
         assert!(
             matches!(stream_of(who, channel), Err(KeyError::Scope(_))),
             "{who} {channel}"
@@ -602,90 +593,6 @@ fn a_sample_is_sealed_only_under_a_stream_key_of_this_robot() {
 }
 
 #[test]
-fn a_lockstep_request_travels_under_its_robots_command_key_of_that_token() {
-    let key = |send| lease_key(30, KeyPurpose::Command, "controller", "arm", 5, send);
-    let mut holder = Keyring::new(Some(pid("controller")), 1);
-    let mut edge = Keyring::new(Some(pid("arm")), 1);
-    let mut other = Keyring::new(Some(pid("gripper")), 1);
-    holder.install(&key(true), 0);
-    edge.install(&key(false), 0);
-    other.install(&key(false), 0);
-    let request = LockstepRequest {
-        request_id: 1,
-        op: crate::wire::LockstepOp::Probe,
-    };
-    let sealed = holder
-        .seal_lockstep_request(KEY, &pid("arm"), LeaseToken(5), &request)
-        .expect("seal");
-    assert_eq!(
-        edge.open_lockstep_request(KEY, sealed.clone())
-            .expect("open"),
-        (request.clone(), LeaseToken(5))
-    );
-    assert!(
-        matches!(
-            other.open_lockstep_request(KEY, sealed),
-            Err(KeyError::Scope(_))
-        ),
-        "another robot's key"
-    );
-    for (robot, token) in [("gripper", 5), ("arm", 6)] {
-        assert!(
-            matches!(
-                holder.seal_lockstep_request(KEY, &pid(robot), LeaseToken(token), &request),
-                Err(KeyError::NoKey(_))
-            ),
-            "{robot} {token}"
-        );
-    }
-}
-
-#[test]
-fn a_lockstep_response_travels_under_this_robots_reply_key_of_that_token() {
-    let key = |send| lease_key(31, KeyPurpose::LockstepReply, "arm", "arm", 5, send);
-    let mut edge = Keyring::new(Some(pid("arm")), 1);
-    let mut holder = Keyring::new(Some(pid("controller")), 1);
-    edge.install(&key(true), 0);
-    edge.install(
-        &lease_key(32, KeyPurpose::LockstepReply, "arm", "gripper", 7, true),
-        0,
-    );
-    holder.install(&key(false), 0);
-    let response = LockstepResponse {
-        request_id: 1,
-        result: crate::wire::LockstepResult::Probe,
-    };
-    let mut seal = || {
-        edge.seal_lockstep_response(KEY, LeaseToken(5), &response)
-            .expect("seal")
-    };
-    let (good, robot, token) = (seal(), seal(), seal());
-    assert_eq!(
-        holder
-            .open_lockstep_response(KEY, good, &pid("arm"), LeaseToken(5))
-            .expect("open"),
-        response
-    );
-    assert!(matches!(
-        holder.open_lockstep_response(KEY, robot, &pid("gripper"), LeaseToken(5)),
-        Err(KeyError::Scope(_))
-    ));
-    assert!(matches!(
-        holder.open_lockstep_response(KEY, token, &pid("arm"), LeaseToken(6)),
-        Err(KeyError::Scope(_))
-    ));
-    for token in [6, 7] {
-        assert!(
-            matches!(
-                edge.seal_lockstep_response(KEY, LeaseToken(token), &response),
-                Err(KeyError::NoKey(_))
-            ),
-            "{token}"
-        );
-    }
-}
-
-#[test]
 fn an_estop_signal_opens_only_as_coming_from_its_keys_sender() {
     let mut member = Keyring::new(Some(pid("controller")), 1);
     let mut edge = Keyring::new(Some(pid("arm")), 1);
@@ -720,75 +627,4 @@ fn a_keyrings_debug_output_never_shows_a_keys_bytes() {
     crate::crypto::assert_redacted(&ring, &secret);
     crate::crypto::assert_redacted(&key, &secret);
     crate::crypto::assert_redacted(&KeyBytes(secret), &secret);
-}
-
-#[test]
-fn a_lockstep_response_in_segments_opens_as_the_one_sealed_and_only_once() {
-    let slab = Bytes::from((0..20_000).map(|i| i as u8).collect::<Vec<_>>());
-    let response = LockstepResponse {
-        request_id: 1,
-        result: crate::wire::LockstepResult::Frame(slab.clone()),
-    };
-    for security in [Security::Mac, Security::Seal] {
-        let key = |send| IssuedKey {
-            security,
-            ..lease_key(31, KeyPurpose::LockstepReply, "arm", "arm", 5, send)
-        };
-        let mut edge = Keyring::new(Some(pid("arm")), 1);
-        let mut holder = Keyring::new(Some(pid("controller")), 1);
-        edge.install(&key(true), 0);
-        holder.install(&key(false), 0);
-
-        let segments = edge
-            .seal_lockstep_response_segments(KEY, LeaseToken(5), &response)
-            .expect("seal");
-        assert_eq!(
-            segments.iter().any(|s| s.as_ptr() == slab.as_ptr()),
-            security == Security::Mac
-        );
-        let joined = segments.concat();
-        let arrived: Vec<&[u8]> = joined.chunks(7000).collect();
-        let mut open = |msg: &[&[u8]]| {
-            holder.open_lockstep_response_segments(KEY, msg, &pid("arm"), LeaseToken(5))
-        };
-        let mut changed = joined.clone();
-        changed[joined.len() / 2] ^= 1;
-        assert!(matches!(
-            open(&changed.chunks(7000).collect::<Vec<_>>()),
-            Err(KeyError::Open(OpenError::Auth))
-        ));
-        assert_eq!(open(&arrived).expect("open"), response);
-        assert!(matches!(
-            open(&arrived),
-            Err(KeyError::Open(OpenError::Replayed(_)))
-        ));
-        for (robot, token) in [("gripper", 5), ("arm", 6)] {
-            let sealed = edge
-                .seal_lockstep_response_segments(KEY, LeaseToken(5), &response)
-                .expect("seal")
-                .concat();
-            assert!(
-                matches!(
-                    holder.open_lockstep_response_segments(
-                        KEY,
-                        &sealed.chunks(7000).collect::<Vec<_>>(),
-                        &pid(robot),
-                        LeaseToken(token)
-                    ),
-                    Err(KeyError::Scope(_))
-                ),
-                "{robot} {token}"
-            );
-        }
-
-        let again = edge
-            .seal_lockstep_response(KEY, LeaseToken(5), &response)
-            .expect("seal");
-        assert_eq!(
-            holder
-                .open_lockstep_response(KEY, again, &pid("arm"), LeaseToken(5))
-                .expect("open"),
-            response
-        );
-    }
 }

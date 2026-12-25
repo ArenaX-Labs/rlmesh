@@ -1,10 +1,4 @@
-"""Route spec (de)serialization through the authoritative Rust codec.
-
-The Rust ``rlmesh-adapters`` crate is the source of truth for the v1 spec
-format. Every spec dict is passed through :func:`normalize_spec`, which
-validates it with the Rust serde codec and re-serializes the canonical form.
-Python keeps only the dataclass<->dict shape mapping.
-"""
+"""The Rust codec is the source of truth: every spec dict passes through it."""
 
 from __future__ import annotations
 
@@ -12,26 +6,23 @@ import dataclasses
 import json
 import math
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, cast
 
 from ..._rlmesh import adapters_spec_normalize, adapters_unknown_word
 from .custom_encoding import LOCAL_ARM, CustomEncoding
 
 
-def normalize_spec(
-    side: str, raw: Mapping[str, Any], *, allow_custom: bool
-) -> dict[str, Any]:
-    """Validate and canonicalize a spec dict via the Rust serde codec.
+def spec_json(side: str, raw: Mapping[str, Any], *, allow_custom: bool = True) -> str:
+    """A spec dict as canonical JSON; ``allow_custom`` is False where it is published."""
+    return adapters_spec_normalize(side, json.dumps(raw, allow_nan=False), allow_custom)
 
-    ``side`` is ``"env"`` or ``"model"``. ``allow_custom`` is False at the
-    publish boundary (rejects entrypoint custom inputs) and True for resolve /
-    round-trip reads. ``allow_nan=False`` refuses the non-RFC-8259
-    ``Infinity``/``NaN`` tokens the Rust codec rejects, with a clean error.
-    """
-    return json.loads(
-        adapters_spec_normalize(side, json.dumps(raw, allow_nan=False), allow_custom)
-    )
+
+def normalize_spec(
+    side: str, raw: Mapping[str, Any], *, allow_custom: bool = True
+) -> dict[str, Any]:
+    """Validate and canonicalize a spec dict."""
+    return json.loads(spec_json(side, raw, allow_custom=allow_custom))
 
 
 def _words(field: str, value: Any) -> Iterator[tuple[str, str]]:
@@ -49,10 +40,9 @@ def _words(field: str, value: Any) -> Iterator[tuple[str, str]]:
 
 
 def warn_unknown_words(declaration: object, *, stacklevel: int) -> None:
-    """Warn an author, once per word, of the words in a declaration no build here knows.
+    """Warn an author, once per word, of the words no build here knows.
 
-    Call it where an author hands a declaration over, never on a peer's: a
-    newer peer may know the word.
+    Never call it on a peer's declaration: a newer peer may know the word.
     """
     for field, word in dict.fromkeys(_words("", declaration)):
         if message := adapters_unknown_word(field, word):
@@ -60,15 +50,9 @@ def warn_unknown_words(declaration: object, *, stacklevel: int) -> None:
 
 
 def one_or_many(value: Any) -> Any:
-    """Normalize a rotation-encoding field to its canonical authored form.
+    """A sequence as a tuple, so a frozen spec stays hashable; one element as itself.
 
-    A single value (a ``str`` rotation name, a ``CustomEncoding``, or ``None``)
-    passes through unchanged; a sequence of rotation names — an *accept-set*, in
-    model-preference order — becomes a ``tuple`` so a frozen spec stays hashable
-    and round-trips by value. A one-element sequence unwraps to its bare
-    element: the Rust codec canonicalizes a one-element accept-set to the bare
-    string on the wire, so unwrapping at construction keeps
-    ``from_json(to_json(spec)) == spec``.
+    The wire writes a one-element set bare, so this keeps ``from_json(to_json(s)) == s``.
     """
     if value is None or isinstance(value, str):
         return value
@@ -80,46 +64,80 @@ def one_or_many(value: Any) -> Any:
     return value
 
 
-def _arm_to_wire(arm: Any) -> str:
-    """One custom-encoding arm as a wire string.
+# Written by an author as any iterable, a NumPy array among them.
+_SEQUENCES = frozenset(
+    {"range", "clip", "reshape", "labels", "render", "offsets", "value"}
+)
 
-    An entrypoint arm travels as its ``module:callable`` reference; an
-    in-process callable as the
-    :data:`~rlmesh.adapters.specs.custom_encoding.LOCAL_ARM` marker.
+
+def fields_to_wire(item: Any, names: Iterable[str] | None = None) -> dict[str, Any]:
+    """A dataclass as its wire object.
+
+    A value goes as it is, and only an unset one is left out, because the Rust codec
+    is what refuses a wrong type.
     """
+    out: dict[str, Any] = {}
+    for field in dataclasses.fields(item):
+        value = getattr(item, field.name)
+        unset = value is None and field.default is None
+        if unset or (names is not None and field.name not in names):
+            continue
+        # An actuator's ``clip`` is a flag.
+        if field.name in _SEQUENCES and field.default is not False:
+            value = list(value)
+        per_axis = field.name in ("scale", "offset") and isinstance(value, tuple)
+        out[f"axis_{field.name}" if per_axis else field.name] = _value_to_wire(value)
+    return out
+
+
+def _value_to_wire(value: Any) -> Any:
+    if isinstance(value, CustomEncoding):
+        return encoding_to_wire(value)
+    if dataclasses.is_dataclass(value):
+        return fields_to_wire(value)
+    # NumPy's bool, which JSON does not know.
+    if type(value).__name__ in ("bool", "bool_"):
+        return bool(value)
+    return value
+
+
+def fields_from_wire(
+    data: Mapping[str, Any], fields: Iterable[dataclasses.Field[Any]]
+) -> dict[str, Any]:
+    """The keywords that build a dataclass from its canonical wire object.
+
+    A key kept for a newer reader (``x-``) is no field, and is left out.
+    """
+    out: dict[str, Any] = {}
+    for field in fields:
+        value = data.get(f"axis_{field.name}", data.get(field.name))
+        if value is not None:
+            out[field.name] = (
+                encoding_from_wire(value)
+                if field.name == "encoding"
+                else tuple(cast("list[Any]", value))
+                if isinstance(value, list)
+                else value
+            )
+    return out
+
+
+def _arm_to_wire(arm: Any) -> str:
     return arm if isinstance(arm, str) else LOCAL_ARM
 
 
-def encoding_to_wire(encoding: Any) -> Any:
-    """Render a rotation-encoding field to its JSON-compatible wire form.
-
-    A native encoding (a ``str``, or a ``tuple`` accept-set of strings) passes
-    through (the tuple as a list); ``None`` stays ``None``. A
-    :class:`~rlmesh.adapters.CustomEncoding` becomes a ``{base, ...}`` schema
-    object (see :func:`_arm_to_wire` for the arms).
-    """
-    if encoding is None or isinstance(encoding, str):
-        return encoding
-    if isinstance(encoding, tuple):
-        return list(cast("tuple[Any, ...]", encoding))
-    if isinstance(encoding, CustomEncoding):
-        out: dict[str, Any] = {"base": encoding.base, "name": encoding.name}
-        if encoding.from_base is not None:
-            out["from_base"] = _arm_to_wire(encoding.from_base)
-        if encoding.to_base is not None:
-            out["to_base"] = _arm_to_wire(encoding.to_base)
-        return out
-    return encoding
+def encoding_to_wire(encoding: CustomEncoding) -> dict[str, Any]:
+    """Render a custom encoding to its wire object."""
+    out: dict[str, Any] = {"base": encoding.base, "name": encoding.name}
+    if encoding.from_base is not None:
+        out["from_base"] = _arm_to_wire(encoding.from_base)
+    if encoding.to_base is not None:
+        out["to_base"] = _arm_to_wire(encoding.to_base)
+    return out
 
 
 def encoding_from_wire(raw: Any) -> Any:
-    """Rebuild a rotation-encoding field from its canonical wire form.
-
-    The inverse of :func:`encoding_to_wire`, reading Rust-validated data: a
-    ``str`` or accept-set list via :func:`one_or_many`, and a ``{base, ...}``
-    object into a :class:`~rlmesh.adapters.CustomEncoding` (whose arms are the
-    published entrypoint strings).
-    """
+    """Rebuild an encoding field from its wire form."""
     if isinstance(raw, Mapping):
         part = cast("Mapping[str, Any]", raw)
         return CustomEncoding(
@@ -132,13 +150,7 @@ def encoding_from_wire(raw: Any) -> Any:
 
 
 def check_accept_set(what: str, role: str | None, encoding: Any) -> None:
-    """Reject a non-string accept-set member at construction.
-
-    An accept-set is a sequence of rotation-name strings; a ``CustomEncoding``
-    is a single host-side packing, never an accept-set member. Caught at the
-    authoring site (naming the role) instead of surfacing later as a raw
-    ``TypeError`` when the spec is JSON-serialized for resolve.
-    """
+    """Refuse a member that is no name where it is written, not when it is serialized."""
     if not isinstance(encoding, tuple):
         return
     for member in cast("tuple[Any, ...]", encoding):
@@ -151,12 +163,7 @@ def check_accept_set(what: str, role: str | None, encoding: Any) -> None:
 
 
 def hashable_node(node: Any) -> Any:
-    """Return a hashable, key-order-canonical rendering of a spec tree node.
-
-    A Dict node is rendered as a key-sorted tuple of ``(key, child)`` pairs,
-    since ``__eq__`` ignores key order. Applies no serialization, so a Custom
-    input stays hashable.
-    """
+    """Render a spec tree hashable, its keys sorted as ``__eq__`` ignores their order."""
     if isinstance(node, Mapping):
         items = cast("Mapping[str, Any]", node)
         return tuple(
@@ -168,11 +175,7 @@ def hashable_node(node: Any) -> Any:
 
 
 def axis_or_scalar(what: str, role: str | None, name: str, value: Any) -> Any:
-    """Normalize a ``float | Sequence[float]`` field.
-
-    A scalar stays a float; a sequence becomes a tuple of floats (the per-axis
-    form, serialized under the ``axis_<name>`` key). ``None`` passes through.
-    """
+    """A number as it is, a sequence as a tuple of floats: the per-axis form."""
     if value is None or isinstance(value, (int, float)):
         return value
     try:
@@ -198,7 +201,7 @@ def check_polarity(what: str, role: str | None, polarity: object) -> None:
 
 
 def check_unit(what: str, role: str | None, unit: object) -> float | None:
-    """A ``unit``: the positive SI size of one command unit, or ``None``."""
+    """A ``unit``: the positive SI size of one unit, or ``None``."""
     if unit is None:
         return None
     if isinstance(unit, bool) or not isinstance(unit, (int, float)):
@@ -207,7 +210,7 @@ def check_unit(what: str, role: str | None, unit: object) -> float | None:
     if not (math.isfinite(value) and value > 0):
         raise ValueError(
             f"{what} {role!r}: unit must be a positive number (the SI size of one "
-            f"command unit), got {unit!r}"
+            f"unit), got {unit!r}"
         )
     return value
 
@@ -222,13 +225,3 @@ def check_labels(what: str, role: str | None, labels: Any) -> tuple[str, ...] | 
     if len(set(names)) != len(names):
         raise ValueError(f"{what} {role!r}: labels must not repeat an axis name")
     return names
-
-
-def to_pair(value: Any) -> tuple[float, float] | None:
-    """Convert a canonical ``[low, high]`` list to a ``(low, high)`` tuple.
-
-    The shape readers run on Rust-validated canonical data, so this is a pure
-    list->tuple conversion (tuples preserve dataclass value-equality); ``None``
-    passes through.
-    """
-    return None if value is None else (float(value[0]), float(value[1]))

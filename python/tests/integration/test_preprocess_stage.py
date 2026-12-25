@@ -28,8 +28,6 @@ def _spec() -> Any:
 
 
 class Drift:
-    """A vector env whose observation is the running sum of its actions."""
-
     def __init__(self, lanes: int = NUM_ENVS) -> None:
         self.num_envs = lanes
         self.single_observation_space = gym.spaces.Dict(
@@ -42,7 +40,6 @@ class Drift:
         self.actions: list[Any] = []
 
     def reset(self, *, seed: Any = None, options: Any = None) -> tuple[Any, Any]:
-        _ = options
         self._t = 0
         start = np.arange(self.num_envs, dtype=np.float32)[:, None] * 0.1
         self._pos = np.repeat(start, 3, axis=1) + np.float32((seed or 0) % 7) * 0.01

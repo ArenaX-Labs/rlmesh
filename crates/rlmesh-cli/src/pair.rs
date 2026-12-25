@@ -1,9 +1,3 @@
-//! `rlmesh pair`: on a laptop, `rlmesh pair HOST` runs the pairing exchange
-//! with the robot's rlmeshd, shows the 6-digit code, and once the owner
-//! approves on the robot keeps the host's key, id and addresses with this
-//! machine's new device key in `~/.config/rlmesh/hosts/{host id}.toml`
-//! ([`HostFile`]); joining that host attaches with them from then on.
-
 use std::io::Write;
 use std::path::Path;
 
@@ -20,7 +14,6 @@ mod browser;
 
 const PAIRED_DAYS: i64 = 180;
 
-/// The local channel's socket in rlmeshd's state directory.
 pub const SOCKET: &str = "pair.sock";
 fn default_cap(kind: &str) -> &'static str {
     match kind {
@@ -35,8 +28,7 @@ fn default_cap(kind: &str) -> &'static str {
 enum Ask {
     /// The machines waiting for approval.
     Pending,
-    /// Approve the machine showing `code`, at `max` (its kind's default when
-    /// absent).
+    /// `max` is the kind's default when absent.
     Approve { code: u32, max: Option<String> },
 }
 
@@ -55,7 +47,6 @@ struct Waiting {
     age_s: u64,
 }
 
-/// `rlmesh pair`.
 pub async fn pair(args: &PairArgs, stdout: &mut impl Write) -> Result<()> {
     match &args.command {
         Some(PairCommand::Approve {
@@ -77,8 +68,6 @@ pub async fn pair(args: &PairArgs, stdout: &mut impl Write) -> Result<()> {
     }
 }
 
-/// Pairs with the rlmeshd at `host` as `name`, of `kind`: the address it
-/// dialed, and what rlmeshd approved.
 async fn pair_as(
     host: &str,
     name: &str,
@@ -211,21 +200,15 @@ fn call(_: &Path, _: &Ask) -> Result<Answer> {
     bail!("rlmeshd's local channel (pair approve) needs Unix")
 }
 
-/// What rlmeshd's side of the local channel works with.
 #[cfg(unix)]
 pub struct Local {
-    /// The state directory.
     pub dir: std::path::PathBuf,
-    /// The pairing endpoint.
     pub service: std::sync::Arc<pairing::PairService>,
-    /// The host's static key, id and addresses.
     pub host: rlmesh_session::wire::PairInfo,
     /// Asks the daemon to apply `devices.toml` now, and answers once it has.
     pub apply: tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
 }
 
-/// Serves the local channel until the returned task is aborted (on drop of the
-/// daemon), the socket left behind removed at the next start.
 #[cfg(unix)]
 pub fn serve_local(local: Local) -> Result<tokio::task::JoinHandle<()>> {
     use std::os::unix::fs::PermissionsExt;

@@ -1,5 +1,3 @@
-//! Byte quantities: `16Gi`, `24G`, `1.5Gi`, `80000000000`.
-
 const UNITS: [(&str, u64); 8] = [
     ("Ti", 1 << 40),
     ("T", 1_000_000_000_000),
@@ -11,16 +9,11 @@ const UNITS: [(&str, u64); 8] = [
     ("K", 1_000),
 ];
 
-/// Why a string is not a byte quantity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantityError {
-    /// It does not match `^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|K|M|G|T)?$`.
     Syntax,
-    /// It is zero.
     Zero,
-    /// It is a fraction of a byte.
     Fractional,
-    /// It is more than a signed 64-bit integer holds.
     TooLarge,
 }
 
@@ -65,17 +58,12 @@ fn quantity_bytes(whole: &str, fraction: &str, multiplier: u64) -> Result<u64, Q
         .ok_or(QuantityError::TooLarge)
 }
 
-/// Parse a byte quantity: digits with an optional fraction and an optional
-/// `Ki`, `Mi`, `Gi`, `Ti` (powers of 1024) or `K`, `M`, `G`, `T` (powers of
-/// 1000) suffix, no suffix meaning bytes.
 pub fn parse_quantity(raw: &str) -> Result<u64, QuantityError> {
     let (whole, fraction, multiplier) = split_quantity(raw).ok_or(QuantityError::Syntax)?;
     quantity_bytes(whole, fraction, multiplier)
 }
 
-/// Render a byte count with the first unit, largest first (`Ti`, `T`, `Gi`,
-/// `G`, `Mi`, `M`, `Ki`, `K`), that divides it exactly, else as plain bytes:
-/// 17179869184 is `16Gi`, 16000000000 is `16G`.
+/// In the largest unit that divides it: 17179869184 is `16Gi`, 16000000000 is `16G`.
 pub fn format_quantity(bytes: u64) -> String {
     UNITS
         .iter()

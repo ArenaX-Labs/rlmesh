@@ -1,6 +1,3 @@
-//! A pair server stopping with a call that never ends: it stops announcing, stops listening and
-//! returns its timeout within its deadline.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, unsafe_code)]
 
 mod common;
@@ -8,13 +5,11 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::echo::{observation, resolve};
 use common::echo_contract;
-use rlmesh::binding::model::{
-    EpisodeInfo, ModelHandler, ModelObservation, ModelRouteContext, ResolveOptions,
-};
+use rlmesh::binding::model::{ModelHandler, ModelObservation, ResolveOptions};
 use rlmesh::lockstep::{GymError, ModelBinding, ModelService, ServedModel};
-use rlmesh_spaces::leaves::encode_leaf_slab;
-use rlmesh_spaces::{DType, SpaceValue, Tensor};
+use rlmesh_spaces::SpaceValue;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -26,25 +21,6 @@ impl ModelHandler for Stalled {
     async fn predict(&mut self, _: ModelObservation) -> rlmesh::Result<Vec<SpaceValue>> {
         self.0.notify_one();
         std::future::pending().await
-    }
-}
-
-fn observation(route: &str) -> ModelObservation {
-    let bytes = [1.0_f32, -1.0]
-        .iter()
-        .flat_map(|x| x.to_le_bytes())
-        .collect();
-    let row = SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap());
-    let space = echo_contract().observation_space.unwrap();
-    ModelObservation {
-        observation: Some(encode_leaf_slab(&[row], &space).unwrap()),
-        route: ModelRouteContext {
-            env_id: route.into(),
-            episodes: vec![EpisodeInfo::default()],
-            ..ModelRouteContext::default()
-        },
-        num_envs: 1,
-        ..ModelObservation::default()
     }
 }
 
@@ -92,7 +68,6 @@ async fn a_model_server_with_a_predict_that_never_ends_stops_within_its_timeout(
     predict.abort();
 }
 
-/// A model whose route resolves wait for a permit, and that counts its releases.
 #[derive(Clone)]
 struct Routes {
     gate: Arc<tokio::sync::Semaphore>,
@@ -156,16 +131,6 @@ async fn serve_routes(
     (address, probe, shutdown)
 }
 
-fn resolve(route: &str) -> rlmesh_session::wire::ModelRequest {
-    rlmesh_session::wire::ModelRequest::Resolve(rlmesh_session::wire::ModelResolve {
-        route: route.into(),
-        contract_json: rlmesh::lockstep::map::contract_to_json(&echo_contract()).to_string(),
-        replan_every: 1,
-        delivers_history: false,
-        reads_advisories: false,
-    })
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_route_whose_resolve_its_driver_gave_up_on_is_released() {
     let routes = Routes::default();
@@ -176,7 +141,7 @@ async fn a_route_whose_resolve_its_driver_gave_up_on_is_released() {
             .unwrap();
     let late = connection
         .link
-        .call(resolve("r"), Some(Duration::from_millis(200)))
+        .call(resolve("r", 1), Some(Duration::from_millis(200)))
         .await;
     assert!(matches!(late, Err(GymError::Timeout(_))), "{late:?}");
     tokio::time::timeout(Duration::from_secs(10), probe.until_abandoned(1))
@@ -210,8 +175,8 @@ async fn the_routes_of_a_driver_whose_connection_ended_are_released() {
     )
     .await
     .unwrap();
-    gone.link.call(resolve("gone"), None).await.unwrap();
-    stays.link.call(resolve("stays"), None).await.unwrap();
+    gone.link.call(resolve("gone", 1), None).await.unwrap();
+    stays.link.call(resolve("stays", 1), None).await.unwrap();
     assert_eq!(probe.routes().len(), 2);
     gone.close().await;
     tokio::time::timeout(Duration::from_secs(10), routes.released.notified())

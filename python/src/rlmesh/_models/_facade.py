@@ -1,5 +1,3 @@
-"""Python target, framework and presentation conversion for the Rust facade."""
-
 from __future__ import annotations
 
 import contextlib
@@ -15,6 +13,7 @@ from ._eval import (
     StepEvent,
     StopRun,
     TelemetryRow,
+    WallRun,
     action_transformer,
     artifact_tap,
     overrides_transforms,
@@ -30,6 +29,7 @@ def result_from_native(report: dict[str, Any]) -> RunResult:
         advisories=tuple(report.get("advisories", ())),
         stop_reason=report.get("stop_reason"),
         clock=report.get("clock"),
+        wall=WallRun(**report["wall"]) if report.get("wall") else None,
     )
 
 
@@ -38,8 +38,6 @@ def _flow(signal: EndEpisode | StopRun) -> Flow:
 
 
 class FacadeHookRelay:
-    """Convert shared facade events; never count steps or reconstruct results."""
-
     def __init__(
         self,
         hooks: RunHooks | None,
@@ -87,18 +85,13 @@ class FacadeHookRelay:
     def wants_frame(self) -> bool:
         return self._viewer() is not None
 
-    def wants_step(self) -> bool:
-        return self.hooks is not None or self._viewer() is not None
-
     def wants_transforms(self) -> bool:
         return self.hooks is not None and overrides_transforms(self.hooks)
 
     def observes(self) -> bool:
-        """Whether a hook or the viewer reads the run: neither means nothing observes it."""
         return self.hooks is not None or self._viewer() is not None
 
     def transforms_actions(self) -> str | None:
-        """The name of the hook that transforms actions, if one does."""
         return action_transformer(self.hooks) if self.hooks is not None else None
 
     def artifacts(self) -> Any:
@@ -208,8 +201,6 @@ class FacadeHookRelay:
 
 
 class EnvTarget:
-    """Convert Python env/server/Docker objects when the core opens its target."""
-
     def __init__(
         self,
         model: Any,
@@ -235,6 +226,11 @@ class EnvTarget:
         self._lent = contextlib.ExitStack()
         self._previous: tuple[Any, Any, Any] | None = None
 
+    @property
+    def robot_address(self) -> str | None:
+        """The address a wall-clock run dials; an env has none."""
+        return cast(str, self.payload) if self.kind == "address" else None
+
     def open(self) -> tuple[str, bool, bool]:
         from .._sandbox.session import SandboxLifecycle
         from ._connect import factory_env, local_edition
@@ -257,7 +253,7 @@ class EnvTarget:
             if isinstance(payload, SandboxLifecycle):
                 if self.context is not None:
                     self.context.bind_client(payload, local=False)
-                address = self._lent.enter_context(payload._lent())  # pyright: ignore[reportPrivateUsage]
+                address = self._lent.enter_context(payload._lend_to_run())  # pyright: ignore[reportPrivateUsage]
                 return address, False, False
             if self.binding:
                 from .._upgrade import removed
@@ -267,9 +263,8 @@ class EnvTarget:
                     "an open RemoteEnv holds its env's lease, so close it and pass the address: bind(address)",
                 )
             from .._client._remote_base import RemoteClientBase
-            from .._rlmesh import is_v2_address
 
-            if isinstance(payload, RemoteClientBase) and is_v2_address(payload.address):
+            if isinstance(payload, RemoteClientBase):
                 from .._upgrade import removed
 
                 removed(
@@ -293,6 +288,13 @@ class EnvTarget:
             self.context.bind_client(self.env)
             self.context.contract = self.server.env_contract
         return self.server.address, False, True
+
+    def explain(self, exc: BaseException) -> None:
+        """Add to ``exc`` what this env knows of its own end."""
+        from .._sandbox.session import SandboxLifecycle
+
+        if isinstance(self.payload, SandboxLifecycle):
+            self.payload._explain(exc)  # pyright: ignore[reportPrivateUsage]
 
     def release(self, close_env: bool) -> None:
         try:

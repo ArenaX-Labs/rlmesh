@@ -58,7 +58,7 @@ with open(report, "w") as file:
 
 
 class FakeProgram:
-    """An in-process program that echoes `echo`, refuses `fail`, answers `answers`, and implements nothing else."""
+    """Echoes `echo`, refuses `fail`, answers `answers`, and implements nothing else."""
 
     touched: ClassVar[set[str]] = set()
     answers: ClassVar[dict[str, Callable[[Mapping[str, Any]], Any]]] = {}
@@ -503,7 +503,7 @@ def test_a_python_client_call_with_no_timeout_of_its_own_is_bounded(
 
 
 class Stalling:
-    """An env whose second step never returns until released."""
+    """Its second step never returns until released."""
 
     def __init__(self) -> None:
         import rlmesh.spaces

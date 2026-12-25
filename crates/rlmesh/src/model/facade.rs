@@ -1,7 +1,3 @@
-//! The concrete [`Model`]: a shared handle over one [`Policy`], its episode
-//! store, its resolved declarations and its hooks, with every corner and hook
-//! call serialized through one FIFO queue run on a plain library thread.
-
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +18,6 @@ pub(crate) use calls::Row;
 pub use erased::{DynPolicy, PolicyDecl};
 pub use queue::RunSlot;
 pub(crate) use queue::Shared;
-pub(crate) use serve::run_local;
 
 use calls::Resolved;
 use erased::Erased;
@@ -154,7 +149,8 @@ fn check_config(keys: Option<&[(String, bool)]>, config: &Kwargs, from_config: b
     Ok(())
 }
 
-pub(crate) fn construct(
+#[doc(hidden)]
+pub fn construct(
     mut policy: Box<dyn DynPolicy>,
     decl: PolicyDecl,
     options: ModelOptions,
@@ -191,7 +187,7 @@ pub(crate) fn construct(
         native_chunk,
         allow_fusion,
         spec,
-        workflow_edition: decl.workflow_edition,
+        edition: decl.edition,
         type_name: decl.type_name,
         load_keys: decl.load_keys,
         trust_entrypoints,
@@ -264,8 +260,8 @@ impl Model {
     }
 
     /// The policy's workflow edition declaration.
-    pub fn workflow_edition(&self) -> Option<&str> {
-        self.shared().decl.workflow_edition.as_deref()
+    pub fn edition(&self) -> Option<&str> {
+        self.shared().decl.edition.as_deref()
     }
 
     /// Release the model: stop every serve still running on it (drain), wait for queued

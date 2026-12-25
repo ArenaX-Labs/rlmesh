@@ -1,11 +1,4 @@
-//! Observer telemetry: what a participant publishes so an observer can
-//! show the counters only the measuring side knows.
-//!
-//! Every [`REPORT_PERIOD`] a participant that publishes streams or runs a controller sends one
-//! [`ParticipantReport`] on `p/{participant}/report`, best effort: its publishers' counts and,
-//! once a [`Controller`](crate::Controller) is bound, its [`run_counters`]. The host relays the
-//! newest report of each participant in its signed `host/health`. The counters are
-//! cumulative, so a dropped report loses nothing, and nothing in the session acts on them.
+//! The counters are cumulative, so a dropped report loses nothing.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,14 +13,10 @@ use crate::clock::Clock;
 use crate::schedule::{RunStats, SkipReason};
 use crate::transport::{ClassQos, TrafficClass, Transport, declare_publisher};
 
-/// How often a participant reports.
 pub const REPORT_PERIOD: Duration = Duration::from_millis(250);
 
-/// A controller runtime's counters at a time on the participant's clock.
 pub type RunSource = Arc<dyn Fn(i64) -> RunCounters + Send + Sync>;
 
-/// A controller's [`RunStats`] and the age of its inference in flight, as
-/// reported.
 pub fn run_counters(stats: &RunStats, pending: Option<Duration>) -> RunCounters {
     let ns = |d: Option<Duration>| d.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
     RunCounters {

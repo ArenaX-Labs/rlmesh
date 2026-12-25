@@ -1,6 +1,3 @@
-//! The [`Recorder`]: subscribing to a session's streams, chunks and authority, and
-//! queueing each envelope for the writer thread.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -15,8 +12,7 @@ use crate::record::{RecordError, RecordStats};
 use crate::transport::{TrafficClass, payload_bytes};
 use crate::wire::codec::{self, schema};
 use crate::wire::{
-    AuthoritySnapshot, ChannelId, Fingerprint, Mode, PartSpec, ParticipantId, Sample, SessionId,
-    StreamSpec,
+    AuthoritySnapshot, ChannelId, Fingerprint, Mode, ParticipantId, SessionId, StreamSpec,
 };
 use crate::{HealthSubscription, Participant, SampleSubscriber, SessionError, SubscribeOptions};
 use bytes::Bytes;
@@ -34,8 +30,6 @@ pub(super) struct Topic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TopicKey {
     Stream(ChannelId),
-    /// A teed stream, per lane (the lockstep path).
-    Lane(ChannelId, u32),
     Chunks(ChannelId),
     Authority,
     Bindings,
@@ -50,7 +44,6 @@ pub(super) enum Entry {
         sequence: u64,
         data: Vec<u8>,
     },
-    /// Something worth keeping happened (rolling capture only).
     Incident {
         label: &'static str,
         log_time: i64,
@@ -60,9 +53,7 @@ pub(super) enum Entry {
     },
 }
 
-/// How many payload bytes may wait for the writer: past it, messages are
-/// dropped and counted, so a disk slower than the session never grows the
-/// host's memory without bound.
+/// Past it messages are dropped and counted, so a slow disk never fills the host's memory.
 pub const QUEUE_BYTES: usize = 256 << 20;
 
 #[derive(Clone)]
@@ -135,23 +126,19 @@ const MISS_WINDOW: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Misses {
-    /// The previous tick's seq and capture time.
+    /// Its seq and capture time.
     last: Option<(u64, i64)>,
-    /// When each recent miss was recorded.
     recent: std::collections::VecDeque<i64>,
 }
 
-/// A session recording in progress: see the crate docs.
 pub struct Recorder {
     participant: Arc<Participant>,
     tx: Tx,
     writer: Option<JoinHandle<Result<RecordStats, RecordError>>>,
     watcher: Option<tokio::task::JoinHandle<Subscriptions>>,
     cancel: tokio::sync::watch::Sender<bool>,
-    /// Authority.
     subscribers: Vec<zenoh::pubsub::Subscriber<()>>,
     _health: HealthSubscription,
-    /// Every robot declared while recording, as metadata records.
     robots: Arc<Mutex<Metadata>>,
 }
 
@@ -164,9 +151,6 @@ struct Subscriptions {
 }
 
 impl Recorder {
-    /// Starts recording the session `participant` is attached to (an
-    /// observer) into a new MCAP file at `path`. Call it on a Tokio
-    /// runtime: the recorder's subscriptions run there.
     pub async fn start(
         participant: Arc<Participant>,
         path: impl AsRef<Path>,
@@ -175,14 +159,7 @@ impl Recorder {
         Self::start_with(participant, Sink::File(Box::new(segment))).await
     }
 
-    /// Starts always-on recording of the session `participant` is attached to
-    /// (an observer): segments of [`Rolling::segment`] under
-    /// `{dir}/rolling/{session}/`, each opening with the newest authority
-    /// snapshot so it replays on its own. The oldest segments of every session go
-    /// when the budgets are exceeded. Below the free-space floor, or when a segment
-    /// cannot be written, it stops writing
-    /// (counted in [`RecordStats::paused_drops`]), reports itself degraded in its
-    /// heartbeats and retries every segment period.
+    /// A segment it cannot write pauses it: it reports itself degraded and retries each period.
     pub async fn start_rolling(
         participant: Arc<Participant>,
         rolling: Rolling,
@@ -378,7 +355,6 @@ impl Recorder {
         })
     }
 
-    /// Stops recording, writes the session metadata and finishes the file.
     pub async fn finish(mut self) -> Result<RecordStats, RecordError> {
         let _ = self.cancel.send(true);
         if let Some(watcher) = self.watcher.take() {
@@ -403,76 +379,8 @@ impl Recorder {
         }
     }
 
-    /// The observer participant the recorder attached as.
     pub fn participant(&self) -> &Arc<Participant> {
         &self.participant
-    }
-
-    /// A handle that writes samples into this recording from inside the
-    /// process: the lockstep path publishes no streams, so its env tees
-    /// each step's slabs here, per lane.
-    pub fn tee(&self) -> SampleTee {
-        SampleTee {
-            tx: self.tx.clone(),
-            stamp: Stamp {
-                participant: self.participant.clone(),
-            },
-            topics: Arc::default(),
-        }
-    }
-}
-
-/// Writes `Sample` envelopes into a recording directly (see
-/// [`Recorder::tee`]). Cheap to clone.
-#[derive(Clone)]
-pub struct SampleTee {
-    tx: Tx,
-    stamp: Stamp,
-    topics: Arc<Mutex<LaneTopics>>,
-}
-
-type LaneTopics = BTreeMap<(ChannelId, u32), Arc<Topic>>;
-
-impl SampleTee {
-    /// Records `sample` of `part` on lane `lane` of `lanes`: on
-    /// `/{robot}/{path}` (or `{path}/_applied` when `applied`), with a
-    /// `lane{i}` segment after the robot when there are several lanes.
-    pub fn record(&self, part: &PartSpec, lane: u32, lanes: u32, applied: bool, sample: &Sample) {
-        let channel = sample.channel;
-        let topic = {
-            let mut topics = self
-                .topics
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            topics
-                .entry((channel, lane))
-                .or_insert_with(|| {
-                    let lane_segment = if lanes > 1 {
-                        format!("lane{lane}/")
-                    } else {
-                        String::new()
-                    };
-                    let suffix = if applied { "/_applied" } else { "" };
-                    Arc::new(Topic {
-                        key: TopicKey::Lane(channel, lane),
-                        name: format!("/{}/{lane_segment}{}{suffix}", part.owner, part.path),
-                        schema: schema::SAMPLE,
-                        metadata: BTreeMap::from([
-                            ("channel".to_string(), channel.0.to_string()),
-                            ("kind".to_string(), part.kind.clone()),
-                            ("lane".to_string(), lane.to_string()),
-                        ]),
-                    })
-                })
-                .clone()
-        };
-        let _ = self.tx.send(Entry::Message {
-            topic,
-            log_time: self.stamp.now(),
-            publish_time: sample.capture_ns,
-            sequence: sample.seq,
-            data: codec::encode_sample(sample).to_vec(),
-        });
     }
 }
 
@@ -536,9 +444,7 @@ async fn watch_parts(
                         .declare_subscriber(key)
                         .callback(move |sample| {
                             let log_time = stamp.now();
-                            // TODO: record verified chunks when the host
-                            // relays what its edges accepted (the heartbeat
-                            // relay above would carry it).
+                            // TODO: record verified chunks once the host relays them.
                             let data = payload_bytes(sample.payload());
                             if let Some(body) = unverified_body(&data) {
                                 on_chunk(&tx, &stamp, &topic, log_time, data.slice(body));

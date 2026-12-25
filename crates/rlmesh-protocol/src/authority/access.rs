@@ -1,17 +1,5 @@
-//! Per-device authorization: what each device may do, by its entry (`max_priority`, part
-//! globs, verbs).
-//!
-//! - An attach above the device's cap is refused (`NOT_AUTHORIZED`), never clamped; an
-//!   `observer` cap attaches only as an observer.
-//! - A lease needs every part it names covered by the device's `parts`, and its class
-//!   within the cap.
-//! - Reading a stream (its `k_stream`, a history query, a lockstep reply) needs `parts`
-//!   to cover it.
-//! - `arm` and `disarm` need their verb; `estop` is every member's.
-//! - The `safety` class is `local`'s alone, and `local` (every holder of an embedded
-//!   host's address) may do everything.
-//!
-//! A device with no entry may do nothing.
+//! An attach above the device's cap is refused, never clamped. A device with no entry may do
+//! nothing; `local` may do everything.
 
 use alloc::collections::BTreeMap;
 
@@ -19,12 +7,9 @@ use crate::auth::LOCAL_DEVICE;
 use crate::prelude::*;
 use crate::wire::{CtlError, CtlStatus, ParticipantId, PriorityClass, Role};
 
-/// A verb that needs its own permission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verb {
-    /// `Arm`.
     Arm,
-    /// `Disarm`.
     Disarm,
 }
 
@@ -37,23 +22,18 @@ impl Verb {
     }
 }
 
-/// One device's entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceAccess {
-    /// The highest class it may attach and lease at; `None`: observer only.
+    /// `None`: observer only.
     pub max_priority: Option<PriorityClass>,
-    /// The roles its participants may attach with (an observer always may): a board only
-    /// embodies a robot, a browser only controls one.
+    /// It may always attach as an observer.
     pub roles: Vec<Role>,
-    /// Globs over `{robot}/{path}` it may lease and read (`*` one path segment, `**` any
-    /// number).
+    /// Globs over `{robot}/{path}`: `*` one path segment, `**` any number.
     pub parts: Vec<String>,
-    /// The verbs it may send besides every member's.
     pub verbs: Vec<Verb>,
 }
 
 impl DeviceAccess {
-    /// The defaults at `max_priority`: every part, and `arm`/`disarm` from `operator` up.
     pub fn new(max_priority: Option<PriorityClass>) -> Self {
         let operator = max_priority.is_some_and(|p| p >= PriorityClass::Operator);
         Self {
@@ -75,7 +55,6 @@ impl DeviceAccess {
     }
 }
 
-/// Every device's entry: [`super::AuthorityConfig::access`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Access {
     devices: BTreeMap<String, DeviceAccess>,
@@ -93,28 +72,16 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-fn class_name(class: Option<PriorityClass>) -> &'static str {
-    match class {
-        None => "observer",
-        Some(PriorityClass::Scripted) => "scripted",
-        Some(PriorityClass::Model) => "model",
-        Some(PriorityClass::Operator) => "operator",
-        Some(PriorityClass::Safety) => "safety",
-    }
-}
-
 impl Access {
-    /// Sets `device`'s entry (`local` has none: it may do everything).
+    /// `local` has no entry.
     pub fn set(&mut self, device: impl Into<String>, access: DeviceAccess) {
         self.devices.insert(device.into(), access);
     }
 
-    /// Removes `device`'s entry: it may do nothing from now on.
     pub fn remove(&mut self, device: &str) {
         self.devices.remove(device);
     }
 
-    /// `device`'s entry, if it has one.
     pub fn get(&self, device: &str) -> Option<&DeviceAccess> {
         self.devices.get(device)
     }
@@ -129,7 +96,7 @@ impl Access {
             .ok_or_else(|| refused(format!("device {device} has no entry on this host")))
     }
 
-    /// The highest class `device` may use (`None`: observer only).
+    /// `None`: observer only.
     pub fn max_priority(&self, device: &str) -> Option<PriorityClass> {
         match self.entry(device) {
             Ok(None) => Some(PriorityClass::Safety),
@@ -149,20 +116,16 @@ impl Access {
         } else {
             format!(
                 "; on the robot: rlmesh devices allow {device} --max {}",
-                class_name(Some(class))
+                class
             )
         };
         Err(refused(format!(
             "{device} may {what} at {} at most (asked {}){hint}",
-            class_name(cap),
-            class_name(Some(class))
+            cap.map_or("observer", PriorityClass::name),
+            class
         )))
     }
 
-    /// Whether `device` may attach with `roles` at `priority`.
-    ///
-    /// # Errors
-    /// `NOT_AUTHORIZED`.
     pub fn check_attach(
         &self,
         device: &str,
@@ -195,10 +158,6 @@ impl Access {
         self.check_class(device, priority, "attach")
     }
 
-    /// Whether `device` may lease `robot`'s part at `path` at `class`.
-    ///
-    /// # Errors
-    /// `NOT_AUTHORIZED`, naming the part.
     pub fn check_lease(
         &self,
         device: &str,
@@ -218,8 +177,7 @@ impl Access {
         self.check_class(device, class, &format!("lease {robot}/{path}"))
     }
 
-    /// Whether `device` may read `robot`'s stream at `path` (a part path, or one with
-    /// `/_applied`).
+    /// `path` may end in `/_applied`.
     pub fn may_read(&self, device: &str, robot: &ParticipantId, path: &str) -> bool {
         let path = path.strip_suffix("/_applied").unwrap_or(path);
         match self.entry(device) {
@@ -229,10 +187,6 @@ impl Access {
         }
     }
 
-    /// Whether `device` may send `verb`.
-    ///
-    /// # Errors
-    /// `NOT_AUTHORIZED`.
     pub fn check_verb(&self, device: &str, verb: Verb) -> Result<(), CtlError> {
         match self.entry(device)? {
             Some(entry) if !entry.verbs.contains(&verb) => Err(refused(format!(

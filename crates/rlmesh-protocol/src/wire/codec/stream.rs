@@ -1,6 +1,3 @@
-//! Samples, batches and action chunks: encoded as segments so the payload
-//! is never copied.
-
 use super::bound;
 use super::convert::{bad_enum, collect, fingerprint_from_pb};
 use super::pb;
@@ -19,27 +16,22 @@ use crate::wire::sample::{
     Applied, EdgeMode, HistoryQuery, Sample, SampleBatch, SampleMeta, SeqRange,
 };
 
-/// An encoded message as buffer segments, to be sent in order. Gathering
-/// transports send the payload segment without copying it.
+/// Sent in order: a gathering transport sends the payload segment without copying it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Encoded {
-    /// The segments, in order.
     pub segments: Vec<Bytes>,
 }
 
 impl Encoded {
-    /// Total length.
     pub fn len(&self) -> usize {
         self.segments.iter().map(Bytes::len).sum()
     }
 
-    /// Whether the message is empty.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The message as one contiguous buffer. Copies the payload: for
-    /// transports that cannot gather segments, and for tests.
+    /// Copies the payload.
     pub fn to_vec(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.len());
         for segment in &self.segments {
@@ -71,8 +63,6 @@ const BATCH_PAYLOAD: u32 = 5;
 
 const CHUNK_ACTIONS: u32 = 12;
 
-/// Encodes a sample. Its payload becomes a segment (a refcount clone, no
-/// copy).
 pub fn encode_sample(sample: &Sample) -> Encoded {
     let head = pb::Sample {
         channel: sample.channel.0,
@@ -93,7 +83,6 @@ pub fn encode_sample(sample: &Sample) -> Encoded {
     Encoded::around(head, SAMPLE_PAYLOAD, &sample.payload, tail)
 }
 
-/// Decodes a sample. The payload slices `buf` (no copy).
 pub fn decode_sample(buf: Bytes) -> Result<Sample, WireError> {
     let s = pb::Sample::decode(buf)?;
     Ok(Sample {
@@ -108,7 +97,6 @@ pub fn decode_sample(buf: Bytes) -> Result<Sample, WireError> {
     })
 }
 
-/// Encodes a batch. Its payload becomes a segment (no copy).
 pub fn encode_batch(batch: &SampleBatch) -> Result<Encoded, WireError> {
     if batch.samples.len() > MAX_BATCH {
         return Err(WireError::malformed(
@@ -151,7 +139,6 @@ pub fn encode_batch(batch: &SampleBatch) -> Result<Encoded, WireError> {
     ))
 }
 
-/// Decodes a batch. The payload slices `buf` (no copy).
 pub fn decode_batch(buf: Bytes) -> Result<SampleBatch, WireError> {
     let b = pb::SampleBatch::decode(buf)?;
     if b.samples.len() > MAX_BATCH {
@@ -186,7 +173,6 @@ pub fn decode_batch(buf: Bytes) -> Result<SampleBatch, WireError> {
     })
 }
 
-/// Encodes a history query.
 pub fn encode_history_query(query: &HistoryQuery) -> Vec<u8> {
     pb::HistoryQuery {
         epoch: query.epoch.0,
@@ -198,7 +184,6 @@ pub fn encode_history_query(query: &HistoryQuery) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Decodes a history query.
 pub fn decode_history_query(buf: &[u8]) -> Result<HistoryQuery, WireError> {
     let q = pb::HistoryQuery::decode(buf)?;
     Ok(HistoryQuery {
@@ -222,7 +207,6 @@ fn check_chunk_size(count: u32, bytes: usize) -> Result<(), WireError> {
     Ok(())
 }
 
-/// Encodes an action chunk. Its actions become a segment (no copy).
 pub fn encode_chunk(chunk: &ActionChunk) -> Result<Encoded, WireError> {
     check_chunk_size(chunk.count, chunk.actions.len())?;
     let head = pb::ActionChunk {
@@ -259,7 +243,6 @@ pub fn encode_chunk(chunk: &ActionChunk) -> Result<Encoded, WireError> {
     ))
 }
 
-/// Decodes an action chunk. The actions slice `buf` (no copy).
 pub fn decode_chunk(buf: Bytes) -> Result<ActionChunk, WireError> {
     bound::check(&buf, &bound::CHUNK)?;
     let c = pb::ActionChunk::decode(buf)?;
@@ -320,6 +303,7 @@ fn applied_to_pb(a: Applied) -> pb::Applied {
         chunk_seq: a.chunk_seq,
         action_index: a.action_index,
         reason: reason_code_to_pb(a.reason),
+        made_safe: a.made_safe,
     }
 }
 
@@ -331,5 +315,6 @@ fn applied_from_pb(a: pb::Applied) -> Result<Applied, WireError> {
         chunk_seq: a.chunk_seq,
         action_index: a.action_index,
         reason: reason_code_from_pb(a.reason),
+        made_safe: a.made_safe,
     })
 }

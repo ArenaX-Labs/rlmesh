@@ -1,5 +1,3 @@
-"""A model, with its weights, goes when the last reference to it goes."""
-
 from __future__ import annotations
 
 import gc
@@ -15,6 +13,7 @@ import numpy as np
 import pytest
 import rlmesh
 from live_support import served_model, wait_until
+from rlmesh import adapters as adapt
 from rlmesh.numpy import Model
 
 
@@ -100,7 +99,7 @@ class _Policy:
 
 @pytest.fixture(autouse=True)
 def _no_collector() -> Iterator[None]:
-    """Freed means by the last reference, not by a collection that happens to run."""
+    # Freed means by the last reference, not by a collection that happens to run.
     gc.collect()
     gc.disable()
     yield
@@ -234,6 +233,47 @@ def test_a_policy_that_keeps_a_model_of_its_own_method_is_collected() -> None:
     assert gone() is None
 
 
+def test_a_model_whose_spec_calls_its_own_method_is_collected() -> None:
+    action = adapt.Action(adapt.Actuator(adapt.ACTION_JOINT_POS, dim=1))
+
+    class Reach(_Env):
+        observation_space = rlmesh.spaces.Dict({"joints": _Env.observation_space})
+        action_space = rlmesh.spaces.Box(0, 1, (1,), "float32")
+
+        def reset(self, **_: Any) -> tuple[Any, dict[str, Any]]:
+            observation, info = super().reset()
+            return {"joints": observation}, info
+
+        def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
+            observation, reward, ended, cut, info = super().step(action)
+            return {"joints": observation}, reward, ended, cut, info
+
+    class Policy(Model):
+        def __init__(self) -> None:
+            super().__init__()
+            self.spec = adapt.ModelSpec(
+                input={"twice": adapt.Custom(self.twice)}, output=action
+            )
+
+        def twice(self, observation: Any) -> Any:
+            return observation["joints"] * 2
+
+        def predict(self, observation: Any) -> Any:
+            return observation["twice"]
+
+    tags = adapt.EnvTags(
+        observation={"joints": adapt.StateTag(adapt.JOINT_POS)}, action=action
+    )
+    model = Policy()
+    model.run(adapt.tag(Reach(), tags), episodes=1)
+    gone = weakref.ref(model)
+
+    del model
+    gc.collect()
+
+    assert gone() is None
+
+
 def test_the_thread_of_an_async_model_that_is_gone_ends() -> None:
     before = set(threading.enumerate())
     model = _Async()
@@ -257,8 +297,11 @@ def test_close_runs_once_and_only_when_asked() -> None:
     model.run(_Env(), episodes=1)
     model.close()
     model.close()
+    gone = weakref.ref(model)
     del model
+    gc.collect()
     assert closed == ["close"]
+    assert gone() is None
 
     model = Closing()
     model.run(_Env(), episodes=1)
@@ -269,18 +312,17 @@ def test_close_runs_once_and_only_when_asked() -> None:
 
 _ENDS_WHILE_SERVING = """
 import threading, rlmesh, rlmesh.numpy
-from live_support import free_base, wait_until
+from live_support import wait_until
 
 class M(rlmesh.numpy.Model):
     def predict(self, observation): return 0
     def close(self): print("CLOSED", flush=True)
 
-base = free_base()
 def serve():
-    M().serve(base, name="policy")
+    M().serve("127.0.0.1:0", name="policy")
 threading.Thread(target=serve, daemon=True).start()
-from rlmesh._models._serving import _serving_models
-wait_until("the model to serve", lambda: len(_serving_models))
+from rlmesh._exit import serving_models
+wait_until("the model to serve", lambda: len(serving_models))
 """
 
 

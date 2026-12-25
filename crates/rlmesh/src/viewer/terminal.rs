@@ -1,6 +1,3 @@
-//! Terminal backend: takes over the terminal (alt-screen, raw mode), runs the key
-//! thread for live source switching + quitting, and orchestrates per-frame drawing.
-
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +11,7 @@ use image::RgbImage;
 
 use crate::viewer::graphics::{self, Graphics};
 
-/// Owns the terminal takeover and the key thread; restores everything on drop.
+/// Restores the terminal on drop.
 pub struct Terminal {
     running: Arc<AtomicBool>,
     keys: Option<JoinHandle<()>>,
@@ -23,8 +20,7 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    /// Take over the terminal (alt-screen, raw mode, hidden cursor) and start the
-    /// key thread that cycles the selected source. `None` if stdout is not a TTY.
+    /// `None` without a terminal to take over.
     pub fn new(shared: Arc<super::http::HttpShared>) -> Option<Self> {
         terminal::enable_raw_mode().ok()?;
         if execute!(io::stdout(), EnterAlternateScreen, cursor::Hide).is_err() {
@@ -43,8 +39,7 @@ impl Terminal {
         })
     }
 
-    /// Draw one frame in place. Caches it so a resize can reflow it from the key
-    /// thread even while the eval is paused.
+    /// Cached, so that a resize redraws it while the run is paused.
     pub fn draw(&self, img: &RgbImage, shared: &super::http::HttpShared) {
         *super::http::lock(&self.last) = Some(img.clone());
         render(self.graphics, img, shared);

@@ -9,14 +9,10 @@ pub struct MultiDiscreteBuilder {
     shape: Vec<i64>,
     nvec: Vec<i64>,
     start: Vec<i64>,
-    /// Deferred construction error (a ragged `matrix(..)`), surfaced by
-    /// [`MultiDiscreteBuilder::build`] so a non-rectangular input fails the build
-    /// rather than being flattened into a different rectangle.
     error: Option<SpaceError>,
 }
 
 impl MultiDiscreteBuilder {
-    /// `MultiDiscrete(nvec: [n0, n1, ...])` sets shape to `[len]`.
     pub fn vector(nvec: impl Into<Vec<i64>>) -> Self {
         let nvec = nvec.into();
 
@@ -29,14 +25,11 @@ impl MultiDiscreteBuilder {
         }
     }
 
-    /// `MultiDiscrete(nvec: [[...], [...]])` flattens the rows row-major and sets
-    /// shape to `[rows, cols]`.
     pub fn matrix(rows: impl Into<Vec<Vec<i64>>>) -> Self {
         let rows = rows.into();
         let r = rows.len();
         let c = rows.first().map(|x| x.len()).unwrap_or(0);
 
-        // A ragged matrix can flatten to an `nvec` of matching length; record it as a deferred error.
         let error = rows.iter().position(|row| row.len() != c).map(|i| {
             SpaceError::invalid(
                 "MultiDiscrete",
@@ -61,7 +54,6 @@ impl MultiDiscreteBuilder {
         self
     }
 
-    /// Each element's lowest value, flat (row-major) as `nvec`.
     pub fn start(mut self, start: impl Into<Vec<i64>>) -> Self {
         self.start = start.into();
         self
@@ -92,7 +84,6 @@ pub(crate) fn validate_multidiscrete_at(space: &SpaceSpec, path: &str) -> Result
     if space.dtype == DType::Unspecified {
         return err_space!(path, "MultiDiscrete", "dtype must be set");
     }
-    // Float dtypes lose precision on the wire.
     if !space.dtype.is_integer() {
         return err_space!(
             path,
@@ -136,7 +127,6 @@ pub(crate) fn validate_multidiscrete_at(space: &SpaceSpec, path: &str) -> Result
         if n <= 0 {
             return err_space!(path, "MultiDiscrete", format!("nvec[{i}] must be > 0"));
         }
-        // Both ends of start[i]..=start[i]+nvec[i]-1 must fit the dtype or values wrap on the wire.
         let low = md.start(i);
         let high = low.checked_add(n - 1);
         let fits = |v: i64| check_int_in_dtype_range(v, space.dtype).is_ok();

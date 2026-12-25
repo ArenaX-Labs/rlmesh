@@ -1,5 +1,3 @@
-//! Calls from the library's threads to the program's functions, which run on the JS thread.
-
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -11,21 +9,20 @@ use tokio_util::sync::CancellationToken;
 
 use crate::errors::{SERVER_CLOSED, core_err, failed};
 
-/// A function of the program. The package wraps each one (`toNativeCallback`), so that it never throws
-/// and answers with a [`Reply`]. A callback keeps no process alive.
+/// The package wraps each function (`toNativeCallback`), so that it never throws. A callback keeps no
+/// process alive.
 pub type Callback<A, R> = Arc<ThreadsafeFunction<A, Promise<Reply<R>>, A, Status, false, true>>;
 
-/// `{ value }`, or `{ error }`, `{ name, message }` of what the function threw.
+/// `{ value }`, or `{ error: { name, message } }` of what the function threw.
 pub struct Reply<R>(std::result::Result<R, Thrown>);
 
-/// An error the program threw.
 pub struct Thrown {
     name: String,
     message: String,
 }
 
 impl Thrown {
-    /// An environment's error, in the class that reaches a client in another language.
+    /// In the class that reaches a client in another language.
     pub fn in_environment(self) -> Error {
         match self.name.as_str() {
             "RangeError" => Error::invalid_argument(self.message),
@@ -60,7 +57,7 @@ impl<R: FromNapiValue> FromNapiValue for Reply<R> {
     }
 }
 
-/// Runs `work`, which blocks, on a thread of its own: the library refuses to block one of a runtime's.
+/// Runs `work` on a thread of its own: the library refuses to block one of a runtime's.
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> rlmesh::Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -72,8 +69,8 @@ pub async fn blocking<T: Send + 'static>(
     }
 }
 
-/// Calls `f` on the JS thread and waits for its answer. Once `stop` is cancelled it waits only
-/// `grace` more, so that a function which never answers holds up nobody.
+/// Calls `f` on the JS thread. Once `stop` is cancelled it waits only `grace` more, so that a function
+/// which never answers holds up nobody.
 pub fn ask<A, R>(
     f: &Callback<A, R>,
     args: A,

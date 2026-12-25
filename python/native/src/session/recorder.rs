@@ -11,7 +11,7 @@ use rlmesh_session::sdk::{self, EmbeddedHost};
 use super::errors::{record_err, session_err};
 use super::{block_on, place, timeout};
 
-/// An MCAP recording of a session, as an observer participant.
+/// An MCAP recording of a session, made by an observer.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[pyclass(module = "rlmesh._rlmesh", name = "V2Recorder", frozen)]
 pub struct PyRecorder {
@@ -24,9 +24,7 @@ pub struct PyRecorder {
 #[cfg_attr(not(feature = "stub-gen"), pyo3_stub_gen_derive::remove_gen_stub)]
 #[pymethods]
 impl PyRecorder {
-    /// Attaches as observer `name` and starts recording every stream,
-    /// chunk and authority change of the session into a new MCAP file at
-    /// `path`.
+    /// Record every stream, chunk and authority change of the session into a new file at ``path``.
     #[new]
     #[pyo3(signature = (address, path, name="recorder", timeout_s=10.0))]
     fn new(
@@ -57,8 +55,7 @@ impl PyRecorder {
         &self.path
     }
 
-    /// Stops recording and finishes the file: `messages`, `channels`,
-    /// `bytes`, `log_time_clamped`. `None` when already closed.
+    /// Finish the file and return its counts; ``None`` when already closed.
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, typing.Any] | None", imports = ("builtins", "typing")))]
     fn close<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let taken = self.recorder.lock().map(|mut r| r.take()).unwrap_or(None);
@@ -79,11 +76,7 @@ impl PyRecorder {
         Ok(Some(d))
     }
 
-    /// Reads a recording back: `messages`, `metadata` (record names),
-    /// `topics` (per topic: `schema`, `channels`, `messages`,
-    /// `first_log_ns`, `last_log_ns`, `log_time_monotonic`,
-    /// `publish_time_monotonic`, `undecodable`) and `leases` (the lease
-    /// timeline: `log_ns`, `part`, `holder`, `priority`, `token`).
+    /// A recording's ``messages``, ``metadata``, ``topics`` and ``leases`` (the lease timeline).
     #[staticmethod]
     #[gen_stub(override_return_type(type_repr = "builtins.dict[builtins.str, typing.Any]", imports = ("builtins", "typing")))]
     fn read<'py>(py: Python<'py>, path: String) -> PyResult<Bound<'py, PyDict>> {
@@ -121,15 +114,11 @@ impl PyRecorder {
         Ok(d)
     }
 
-    /// Every sample of a recording (an MCAP file, or a directory of them)
-    /// split into its declared fields, one at a time (one file's messages
-    /// held, each camera frame decoded as it is taken): `(topic, log_ns,
-    /// capture_ns, fields)`, each field `(name, dtype, shape, bytes)`, in
-    /// log-time order within a file. `capture_ns` is the capture time in
-    /// session time. Topics are `{robot}/{path}` and `{robot}/{path}/_applied`
-    /// (no fields: the edge dispatched nothing); camera frames come as raw
-    /// RGB, or with no bytes under `images=False` (a pass that only needs
-    /// each stream's shape).
+    /// Every sample of a recording (a file, or a directory of them) as ``(topic, log_ns,
+    /// capture_ns, fields)``, each field ``(name, dtype, shape, bytes)``, in log-time order
+    /// within a file. ``capture_ns`` is session time. ``{robot}/{path}/_applied`` has no fields
+    /// where the edge dispatched nothing. A camera frame is raw RGB, or has no bytes with
+    /// ``images=False``.
     #[staticmethod]
     #[pyo3(signature = (path, images = true))]
     fn samples(path: String, images: bool) -> PyResult<PySamples> {

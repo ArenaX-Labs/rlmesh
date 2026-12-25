@@ -1,54 +1,38 @@
-//! Protocol identity and the compatibility rule.
-//!
-//! | Layer | Identifier | Rule |
-//! |---|---|---|
-//! | Generation | [`GENERATION`]: the key prefix `rlmesh/v2` and the protobuf package `rlmesh.session.v2` | A breaking change is a new generation on new keys, so generations never see each other's traffic. |
-//! | Schema | protobuf | Additive only (`pair.proto`, after the freeze: see `docs/release.md`, "Change a frozen protocol"). Unknown fields are ignored; unknown enum values are refused where safety depends on them (`Mode`, `PriorityClass`, `EdgeMode`, dtypes) and ignored elsewhere. |
-//! | New meaning | a feature string | A new field that changes how an old field is read is sent only to a peer that lists its feature: an older one skips the field in silence and misreads the old one. |
-//! | Reset first | `LockstepReset` | An env server runs a step, a play or a plan only for lanes whose last reset on the connection succeeded, and refuses any other, unrun: a client that reconnects, a second one, or one whose reset failed halfway never steps on into an episode it did not start. |
-//! | Unknown on a pair | [`crate::channel`] | An older peer skips a field and runs the call; refuses a request arm, or an operation inside an env or model request, `UNSUPPORTED`, unrun, and keeps the connection; fails the one call an unknown answer arm answers; reads an unknown status as `INVALID_REQUEST`, and an env failure's unknown code as `INTERNAL`, the rest of each kept; refuses an env, by name, over a feature its description requires, a newer table, or an encoding, dtype, channel priority or merge policy in it that it does not know; and never answers an unknown envelope kind or version, so a new one needs a feature. |
-//! | Protocol minor | [`PROTOCOL_MINOR`], announced in `Attach` and `AuthorityState` | Monotonic. Any minor talks to any other; new behaviour is a feature string. |
-//! | Features | `Attach.supports/requires`, `AuthorityState.supports`, `PartSpec.requires` | Attach fails with `CtlStatus::Incompatible` if the host lacks a feature the participant requires. |
-//! | Kind table | [`SPEC_VERSION`], in `DeclareParts` | Additive. A host accepts a robot on any table from 1 up to its own and refuses a newer one. |
-//! | Wire revision | [`WIRE_REVISION`], in `HandshakeRequest` and `HandshakeAccept` | Pre-release only. Each side refuses a peer on another revision or none (0). Both refuse with `CtlStatus::Incompatible`, naming both revisions. |
-//! | Pair revision | [`PAIR_REVISION`], in a pair's `HandshakeRequest` and `HandshakeAccept` | The pair channel's own revision. A server refuses a request on another with `CtlStatus::Incompatible`; a client refuses such an accept. Both name both revisions. A driver from before the pair ([`PAIR_SINCE_WIRE_REVISION`]) waits for a session host that never answers; the pair server warns of it ([`session_participant_at_pair`]). |
+//! - Unknown fields are ignored; unknown enum values are refused where safety depends on them
+//!   (`Mode`, `PriorityClass`, `EdgeMode`, dtypes) and ignored elsewhere.
+//! - A new field that changes how an old one is read is sent only to a peer that lists its feature:
+//!   an older one skips the field in silence and misreads the old one.
+//! - An env server runs a step, a play or a plan only for lanes whose last reset on the connection
+//!   succeeded, so no client steps on into an episode it did not start.
+//! - On a pair, an unknown request arm is refused `UNSUPPORTED`, unrun, and an unknown answer arm
+//!   fails its one call. An unknown envelope kind or version is never answered, so a new one needs
+//!   a feature.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
-/// The name of the realtime session protocol this build speaks.
 pub const PROTOCOL_GENERATION: &str = "rlmesh-realtime-v1";
 
-/// The protocol generation: the `v2` of the key prefix.
 pub const GENERATION: u32 = 2;
 
-/// This build's protocol minor (0 at v0.2).
 pub const PROTOCOL_MINOR: u32 = 0;
 
-/// The version of the table a robot declares its parts by.
 pub const SPEC_VERSION: u32 = 1;
 
-/// The version of the table a Gym env's spaces and tags become parts by, in its description
-/// (the rule for changing it is in `rlmesh`'s `lockstep/part_roles.rs`).
+/// For what a Gym env's spaces and tags become. The rule for changing it is in `rlmesh`'s
+/// `lockstep/part_roles.rs`.
 pub const ENV_SPEC_VERSION: u32 = 1;
 
-/// This build's session wire revision: which transport and wire a 0.2
-/// pre-release speaks, so two builds of one version that cannot talk say so
-/// instead of timing out. Bumped on any change that breaks the robot session's
-/// wire. 0 on the wire means absent.
-pub const WIRE_REVISION: u32 = 4;
+/// Bumped on any change that breaks the robot session's wire. 0 on the wire means absent.
+pub const WIRE_REVISION: u32 = 5;
 
-/// This build's pair channel revision: sent in a pair `HandshakeRequest` and
-/// `HandshakeAccept`, separate from [`WIRE_REVISION`] so the session can change
-/// without touching the pair. A client refuses a server on another revision,
-/// naming both. Frozen at 0.2.0.
+/// Separate from `WIRE_REVISION`, so the session can change without touching the pair. Frozen at
+/// 0.2.0.
 pub const PAIR_REVISION: u32 = 1;
 
-/// The first session wire revision whose builds serve an env on the pair channel. A driver
-/// on an earlier one dials a served env as a robot session and waits for its host.
+/// A driver on an earlier one dials a served env as a robot session and waits for its host.
 pub const PAIR_SINCE_WIRE_REVISION: u32 = 4;
 
-/// The workflow editions this build knows, oldest first: the names a participant can declare.
+/// Oldest first.
 pub const WORKFLOW_EDITIONS: &[&str] = &["2026.12"];
 
 const REVISIONS: &[&str] = &[
@@ -56,10 +40,10 @@ const REVISIONS: &[&str] = &[
     "negotiated editions: 0.2.0-alpha.1",
     "declared editions: 0.2.0-alpha.2 to 0.2.0-alpha.7",
     "no lobby",
-    "the pair channel",
+    "the pair channel: 0.2.0-alpha.8",
+    "robot sessions without lockstep",
 ];
 
-/// What wire revision `revision` is (`"one port"`).
 pub fn wire_revision_name(revision: u32) -> &'static str {
     usize::try_from(revision)
         .ok()
@@ -68,9 +52,7 @@ pub fn wire_revision_name(revision: u32) -> &'static str {
         .unwrap_or("a later pre-release")
 }
 
-/// Why a participant refuses the host `host` (`"the host at 10.0.0.2:7500"`)
-/// whose handshake accept carries `revision`, or `None` when it is this
-/// build's.
+/// `None` when it is this build's.
 pub fn host_revision_mismatch(host: &str, revision: u32) -> Option<String> {
     (revision != WIRE_REVISION).then(|| {
         format!(
@@ -82,7 +64,6 @@ pub fn host_revision_mismatch(host: &str, revision: u32) -> Option<String> {
     })
 }
 
-/// Why a host refuses `participant`'s hello carrying `revision` (0: none), or
 /// `None` when it is this build's.
 pub fn participant_revision_mismatch(participant: &str, revision: u32) -> Option<String> {
     (revision != WIRE_REVISION).then(|| {
@@ -95,8 +76,7 @@ pub fn participant_revision_mismatch(participant: &str, revision: u32) -> Option
     })
 }
 
-/// Why `this` (`"server env"`) refuses `peer` (`"client driver-1"`), which speaks pair revision
-/// `revision`, or `None` when it is this build's.
+/// `None` when it is this build's.
 pub fn pair_revision_mismatch(peer: &str, revision: u32, this: &str) -> Option<String> {
     (revision != PAIR_REVISION).then(|| {
         format!(
@@ -106,16 +86,12 @@ pub fn pair_revision_mismatch(peer: &str, revision: u32, this: &str) -> Option<S
     })
 }
 
-/// Whether a refusal's `message` is a wire or pair revision mismatch, as every 0.2 release
-/// words one. The text is what a peer on another revision keeps: its status codes may be
-/// numbered otherwise (`INCOMPATIBLE` is 13 on revision 2, `GROUP_BUSY` here).
+/// The text is what a peer on another revision keeps: its status codes may be numbered otherwise.
 pub fn names_revision_mismatch(message: &str) -> bool {
     message.contains(" speaks session wire revision ") || message.contains(" speaks pair revision ")
 }
 
-/// Why the pair server `server` serving `kind` cannot serve `participant`, which waits at its
-/// address for a robot session's host: such a driver is from before the pair channel, and its
-/// build cannot say so itself.
+/// Such a driver is from before the pair channel, and its build cannot say so itself.
 pub fn session_participant_at_pair(
     participant: &str,
     server: &str,
@@ -132,69 +108,41 @@ pub fn session_participant_at_pair(
     )
 }
 
-/// A robot's `Attach.supports` asks for its device view, which a host
-/// listing it publishes on `host/view/{robot}`.
+/// The robot asks for its device view.
 pub const VIEW_DEVICE: &str = "view.device";
 
-/// A robot's `Attach.supports` asks for its device view sealed under its own
-/// `k_down` on `p/{robot}/view` (kind 20): a board opens that at a symmetric
-/// cipher's cost and checks no signature. A host listing it publishes this view
-/// to such a robot in place of the signed one.
+/// The robot asks for its device view sealed under its own `k_down`: a board then checks no
+/// signature.
 pub const VIEW_DEVICE_SEALED: &str = "view.device.sealed";
 
-/// A robot's `Attach.supports` asks for its device view without its parts
-/// (`DeviceView.parts` empty), except in the answer to its `DeclareParts`: it
-/// declared them, takes the host's normalised form once from that answer, and
-/// reads nothing of them in a view after. A host that does not list it sends
-/// the parts, which the robot skips unread.
+/// The view comes without its parts, except in the answer to the robot's `DeclareParts`.
 pub const VIEW_DEVICE_LEAN: &str = "view.device.lean";
 
-/// A robot's `Attach.supports` takes its realtime parts over the datagram path
-/// its host offered in the handshake (`HandshakeAccept.datagram`): the host
-/// lists their routes in its device view, and relays its chunks and samples
-/// between those routes and their keys.
+/// The robot takes its realtime parts over the datagram path its host offered in the handshake.
 pub const LINK_DATAGRAM: &str = "link.datagram";
 
-/// A hand-back: a release that names the participant its lease preempted
-/// (`ReleaseLease.to`), which takes the parts again (`LeaseEnd.to`). A holder
-/// asks for one only from a host that lists it. A participant lists it in
-/// `Attach.supports` to say it resumes a part handed back to it; the host
-/// refuses a hand-back to one that does not.
+/// A release may name the participant its lease preempted, which takes the parts again. The host
+/// refuses a hand-back to a participant that does not list this.
 pub const LEASE_HANDBACK: &str = "lease.handback";
 
-/// A robot's `Attach.supports` declares that it runs on the lockstep clock: it
-/// advances one step per `l/{robot}` request and waits between them. The roster
-/// carries it (`ParticipantInfo.supports`); a robot that does not list it is on
-/// the wall clock. It is not a host feature.
-pub const CLOCK_LOCKSTEP: &str = "clock.lockstep";
-
-/// A pair env server answers a describe
-/// ([`Operation::EnvDescribe`](crate::wire::channel::Operation::EnvDescribe)); a driver that
-/// learns an env from it requires it.
+/// The env server answers a describe.
 pub const PAIR_ENV_DESCRIBE: &str = "env.describe";
 
-/// A pair server may answer one request with several replies (`index`, `last`), and a pair
-/// client reads them in order.
+/// One request may get several replies, which the client reads in order.
 pub const PAIR_REPLIES: &str = "replies.several";
 
-/// A pair client joins an answer sent in parts
-/// ([`ChannelBody::Part`](crate::wire::channel::ChannelBody::Part)). Every pair server requires it.
+/// Every pair server requires it of its clients.
 pub const PAIR_PARTS: &str = "replies.parts";
 
-/// A pair env server plays a chunk of ticks for one request
-/// ([`LockstepOp::Play`](crate::wire::LockstepOp::Play)) and streams them back.
+/// The env plays a chunk of ticks for one request and streams them back.
 pub const PAIR_ENV_PLAY: &str = "env.play";
 
-/// A pair env server hands an env that chunks itself its next actions
-/// ([`LockstepOp::Plan`](crate::wire::LockstepOp::Plan)), and plays such an env's chunks.
+/// The env takes the next actions of the chunks it makes itself.
 pub const PAIR_ENV_CHUNK: &str = "env.chunk";
 
-/// A pair model server honours `ModelGroup.starts`: it drops the actions it recorded for a row
-/// from the step the driver says that row's next chunk starts at. A driver whose route may cut a
-/// chunk short of what the model returned requires it.
+/// The model honours `ModelGroup.starts`. A driver whose route may cut a chunk short requires it.
 pub const PAIR_MODEL_CHUNK_STARTS: &str = "model.chunk_starts";
 
-/// The features a pair env server of this build states in its accept.
 pub const PAIR_ENV_FEATURES: &[&str] = &[
     PAIR_ENV_DESCRIBE,
     PAIR_REPLIES,
@@ -202,13 +150,10 @@ pub const PAIR_ENV_FEATURES: &[&str] = &[
     PAIR_ENV_CHUNK,
 ];
 
-/// The features a pair model server of this build states in its accept.
 pub const PAIR_MODEL_FEATURES: &[&str] = &[PAIR_REPLIES, PAIR_MODEL_CHUNK_STARTS];
 
-/// The features a pair client of this build states in its hello.
 pub const PAIR_CLIENT_FEATURES: &[&str] = &[PAIR_REPLIES, PAIR_PARTS];
 
-/// The features a pair server of `kind` in this build states in its accept.
 pub fn pair_server_features(kind: crate::wire::ServerKind) -> Vec<String> {
     let features = match kind {
         crate::wire::ServerKind::Env => PAIR_ENV_FEATURES,
@@ -217,7 +162,6 @@ pub fn pair_server_features(kind: crate::wire::ServerKind) -> Vec<String> {
     features.iter().map(|f| (*f).to_string()).collect()
 }
 
-/// The features a pair client of this build states in its hello.
 pub fn pair_client_features() -> Vec<String> {
     PAIR_CLIENT_FEATURES
         .iter()
@@ -225,7 +169,7 @@ pub fn pair_client_features() -> Vec<String> {
         .collect()
 }
 
-/// Features this build implements as a host: behaviour added in later minors.
+/// What this build implements as a host.
 pub const FEATURES: &[&str] = &[
     "auth.sealed",
     VIEW_DEVICE,
@@ -234,7 +178,7 @@ pub const FEATURES: &[&str] = &[
     LEASE_HANDBACK,
 ];
 
-/// The features in `required` that `supported` lacks (empty: compatible).
+/// Empty: compatible.
 pub fn missing_features<'a>(required: &'a [String], supported: &[String]) -> Vec<&'a str> {
     required
         .iter()
@@ -257,15 +201,16 @@ mod tests {
             host_revision_mismatch("the host at 10.0.0.2:7500", 0).as_deref(),
             Some(
                 "the host at 10.0.0.2:7500 speaks session wire revision 0 (four ports: an earlier \
-                 0.2 pre-release); this build speaks revision 4 (the pair channel); rebuild both \
-                 from the same release"
+                 0.2 pre-release); this build speaks revision 5 (robot sessions without \
+                 lockstep); rebuild both from the same release"
             )
         );
         assert_eq!(
-            host_revision_mismatch("the host at 10.0.0.2:7500", 3).as_deref(),
+            host_revision_mismatch("the host at 10.0.0.2:7500", 4).as_deref(),
             Some(
-                "the host at 10.0.0.2:7500 speaks session wire revision 3 (no lobby); this build \
-                 speaks revision 4 (the pair channel); rebuild both from the same release"
+                "the host at 10.0.0.2:7500 speaks session wire revision 4 (the pair channel: \
+                 0.2.0-alpha.8); this build speaks revision 5 (robot sessions without lockstep); \
+                 rebuild both from the same release"
             )
         );
         assert!(participant_revision_mismatch("eye-3", 0).is_some());
@@ -274,15 +219,16 @@ mod tests {
             participant_revision_mismatch("eye-3", 2).as_deref(),
             Some(
                 "participant eye-3 speaks session wire revision 2 (declared editions: \
-                 0.2.0-alpha.2 to 0.2.0-alpha.7); this host speaks revision 4 (the pair \
-                 channel); rebuild both from the same release"
+                 0.2.0-alpha.2 to 0.2.0-alpha.7); this host speaks revision 5 (robot sessions \
+                 without lockstep); rebuild both from the same release"
             )
         );
         assert_eq!(
-            participant_revision_mismatch("eye-3", 5).as_deref(),
+            participant_revision_mismatch("eye-3", 6).as_deref(),
             Some(
-                "participant eye-3 speaks session wire revision 5 (a later pre-release); this \
-                 host speaks revision 4 (the pair channel); rebuild both from the same release"
+                "participant eye-3 speaks session wire revision 6 (a later pre-release); this \
+                 host speaks revision 5 (robot sessions without lockstep); rebuild both from the \
+                 same release"
             )
         );
     }
@@ -293,7 +239,7 @@ mod tests {
             pair_revision_mismatch("client driver-1", 2, "server env"),
             pair_revision_mismatch("server env", 0, "this build"),
         ];
-        for older in [2, 3] {
+        for older in [2, 3, 4] {
             mismatches.push(host_revision_mismatch("the host at 10.0.0.2:7500", older));
             mismatches.push(participant_revision_mismatch("eye-3", older));
         }
@@ -301,15 +247,19 @@ mod tests {
             .into_iter()
             .map(|m| m.expect("a mismatch"))
             .collect();
-        // As builds on revisions 2 and 3 word a refusal of this one.
-        for (older, name) in [(2, "declared editions"), (3, "no lobby")] {
+        // As builds on earlier revisions word a refusal of this one.
+        for (older, name) in [
+            (2, "declared editions"),
+            (3, "no lobby"),
+            (4, "the pair channel"),
+        ] {
             mismatches.push(format!(
-                "participant driver-c4264ae8 speaks session wire revision 4 (a later \
+                "participant driver-c4264ae8 speaks session wire revision 5 (a later \
                  pre-release); this host speaks revision {older} ({name}); rebuild both from the \
                  same release"
             ));
             mismatches.push(format!(
-                "the host at 10.0.0.2:7500 speaks session wire revision 4 (a later pre-release); \
+                "the host at 10.0.0.2:7500 speaks session wire revision 5 (a later pre-release); \
                  this build speaks revision {older} ({name}); rebuild both from the same release"
             ));
         }
@@ -335,7 +285,10 @@ mod tests {
         for earlier in 0..WIRE_REVISION {
             assert_ne!(wire_revision_name(earlier), "a later pre-release");
         }
-        assert_eq!(wire_revision_name(WIRE_REVISION), "the pair channel");
+        assert_eq!(
+            wire_revision_name(WIRE_REVISION),
+            "robot sessions without lockstep"
+        );
         assert_eq!(wire_revision_name(WIRE_REVISION + 1), "a later pre-release");
     }
 
@@ -344,8 +297,8 @@ mod tests {
         assert_eq!(
             session_participant_at_pair("driver-1", "env", crate::wire::ServerKind::Env),
             "participant driver-1 waits here for a robot session's host, but env serves an env \
-             on the pair channel, on pair revision 1 and session wire revision 4 (the pair \
-             channel): a driver on session wire revision 3 (no lobby) or earlier dials it as a \
+             on the pair channel, on pair revision 1 and session wire revision 5 (robot sessions \
+             without lockstep): a driver on session wire revision 3 (no lobby) or earlier dials it as a \
              robot session and times out; rebuild both from the same release"
         );
     }

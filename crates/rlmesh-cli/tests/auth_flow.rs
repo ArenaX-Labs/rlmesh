@@ -1,6 +1,3 @@
-//! End-to-end auth flows against a mock platform: sign-in, token lifecycle,
-//! locking, org switching, logout, API keys, and the docker helper.
-
 #![allow(clippy::unwrap_used)]
 
 mod support;

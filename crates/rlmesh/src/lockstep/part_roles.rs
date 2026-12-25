@@ -1,12 +1,9 @@
-//! Which robot part each v1 role lives on: the one table a Gym env's tags
-//! become parts by ([`GymMap`](super::GymMap)) and a lockstep robot's parts
-//! become tags by ([`robot_env`](super::robot_env)).
+//! Which robot part each v1 role lives on, for an env's tags and for a robot's parts.
 //!
-//! This table is part of the pair's wire: a driver rebuilds an env's parts from its spaces and
-//! tags, and refuses any difference. The table of `spec_version` 1 is this file,
-//! [`map`](super::map), `space_json.rs`, [`escape`](super::escape), `meta_json.rs`, the normaliser
-//! (`rlmesh-protocol`'s `spec`) and the readers of spaces and tags in `rlmesh-adapters`
-//! (`space_json.rs`, `spec/peer_tags.rs`).
+//! The table is part of the pair's wire: a driver rebuilds an env's parts from its spaces and tags,
+//! and refuses any difference. The table of `spec_version` 1 is this file, [`map`](super::map),
+//! `space_json.rs`, [`escape`](super::escape), `meta_json.rs`, the normaliser (`rlmesh-protocol`'s
+//! `spec`) and the readers in `rlmesh-adapters` (`space_json.rs`, `spec/peer_tags.rs`).
 //! `tests/vectors/gym_parts.txt` in `rlmesh-protocol` pins it; add a case for whatever it does not
 //! show before you change the code.
 //!
@@ -19,59 +16,45 @@
 //! - A driver reads an env by the table of the version the env states, and refuses one newer
 //!   than its own.
 //!
-//! A part's path is its body part (`left_arm` is `left/arm/`), then its
-//! kind's canonical tail. A state read in simulation only sits under
-//! [`PRIVILEGED`].
+//! A row at a tail or an exact path hides the rows at any path for its kind.
 
-use rlmesh_adapters::v1::roles::{core, manipulation};
+use rlmesh_adapters::v1::roles::{body, core, manipulation};
 
-/// Each camera role and the path tail of its `camera` part.
 pub const CAMERAS: [(&str, &str); 3] = [
     (core::IMAGE_PRIMARY, "scene/cam"),
     (core::IMAGE_SECONDARY, "scene/cam_side"),
     (manipulation::IMAGE_WRIST, "wrist/cam"),
 ];
 
-/// The instruction role and the path of its `text` part.
 pub const INSTRUCTION: (&str, &str) = (core::INSTRUCTION, "task");
 
-/// Joint torques: no blessed role names them, as a reading or a command.
+/// No blessed role names joint torques.
 pub const JOINT_TORQUE: &str = "x/joint_torque";
 
-/// The path tail of an arm's `joints` part.
 pub const ARM: &str = "arm";
 
-/// Each `joints` field and the state role it carries.
 pub const JOINT_FIELDS: [(&str, &str); 3] = [
     ("pos", core::JOINT_POS),
     ("vel", core::JOINT_VEL),
     ("effort", JOINT_TORQUE),
 ];
 
-/// Each `joints` command mode and the action role it takes.
 pub const JOINT_COMMANDS: [(&str, &str); 3] = [
     ("position", core::ACTION_JOINT_POS),
     ("velocity", core::ACTION_JOINT_VEL),
     ("torque", JOINT_TORQUE),
 ];
 
-/// The gripper state role, read from the `pos` field of a `gripper` part or of
-/// a two-finger `joints` part at [`FINGERS`].
 pub const GRIPPER_STATE: &str = manipulation::GRIPPER_POS;
 
-/// The path tail of a `gripper` part.
 pub const GRIPPER: &str = "gripper";
 
-/// The path tail of a two-finger gripper's `joints` part.
 pub const FINGERS: &str = "gripper/fingers";
 
-/// The gripper command role, of a `gripper` part commanded by position.
 pub const GRIPPER_COMMAND: &str = manipulation::ACTION_GRIPPER;
 
-/// The wrench role and the path tail of its `wrench` part.
 pub const WRENCH: (&str, &str) = (manipulation::EEF_WRENCH, "wrist/ft");
 
-/// Each `pose` command mode and the position and rotation roles it takes.
 pub const POSE_COMMANDS: [(&str, &str, &str); 2] = [
     (
         "absolute",
@@ -85,8 +68,179 @@ pub const POSE_COMMANDS: [(&str, &str, &str); 2] = [
     ),
 ];
 
-/// The leading segment of a part that holds simulator truth.
+pub const TCP: &str = "tcp";
+
+pub const IMU: &str = "imu";
+
+pub const TWIST: &str = "twist";
+
 pub const PRIVILEGED: &str = "sim";
 
-/// The provenance of a part under [`PRIVILEGED`].
 pub const PRIVILEGED_PROVENANCE: &str = "privileged";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// A path that does not end in the tail names the body part whole.
+    Any(&'static str),
+    Tail(&'static str),
+    /// Names no body part.
+    Exact(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaf {
+    Image,
+    Text,
+    State,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation {
+    None,
+    /// The encoding of the field it reads.
+    Field,
+    Named(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Observed {
+    pub kind: &'static str,
+    pub at: At,
+    /// Several are read in order as one vector.
+    pub fields: &'static [&'static str],
+    pub role: &'static str,
+    pub leaf: Leaf,
+    pub width: Option<u32>,
+    /// A field whose presence on the part turns the row off.
+    pub unless: Option<&'static str>,
+    pub rotation: Rotation,
+    pub framed: bool,
+    pub labels: bool,
+}
+
+impl Observed {
+    const fn state(
+        kind: &'static str,
+        at: At,
+        fields: &'static [&'static str],
+        role: &'static str,
+    ) -> Self {
+        Self {
+            kind,
+            at,
+            fields,
+            role,
+            leaf: Leaf::State,
+            width: None,
+            unless: None,
+            rotation: Rotation::None,
+            framed: false,
+            labels: false,
+        }
+    }
+
+    const fn framed(mut self) -> Self {
+        self.framed = true;
+        self
+    }
+
+    const fn labelled(mut self) -> Self {
+        self.labels = true;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Commanded {
+    pub kind: &'static str,
+    pub at: At,
+    pub mode: &'static str,
+    /// Two are for `pos` and `rot`.
+    pub roles: &'static [&'static str],
+}
+
+pub const OBSERVED: &[Observed] = &[
+    Observed {
+        leaf: Leaf::Image,
+        ..Observed::state("camera", At::Tail(CAMERAS[0].1), &["image"], CAMERAS[0].0)
+    },
+    Observed {
+        leaf: Leaf::Image,
+        ..Observed::state("camera", At::Tail(CAMERAS[1].1), &["image"], CAMERAS[1].0)
+    },
+    Observed {
+        leaf: Leaf::Image,
+        ..Observed::state("camera", At::Tail(CAMERAS[2].1), &["image"], CAMERAS[2].0)
+    },
+    Observed {
+        leaf: Leaf::Text,
+        ..Observed::state("text", At::Exact(INSTRUCTION.1), &["text"], INSTRUCTION.0)
+    },
+    Observed::state("joints", At::Tail(FINGERS), &["pos"], GRIPPER_STATE).labelled(),
+    Observed::state("joints", At::Any(ARM), &["pos"], JOINT_FIELDS[0].1).labelled(),
+    Observed::state("joints", At::Any(ARM), &["vel"], JOINT_FIELDS[1].1).labelled(),
+    Observed::state("joints", At::Any(ARM), &["effort"], JOINT_FIELDS[2].1).labelled(),
+    Observed::state("gripper", At::Any(GRIPPER), &["pos"], GRIPPER_STATE),
+    Observed {
+        width: Some(6),
+        ..Observed::state("wrench", At::Any(WRENCH.1), &["force", "torque"], WRENCH.0).framed()
+    },
+    Observed::state("pose", At::Any(TCP), &["pos"], manipulation::EEF_POS).framed(),
+    Observed {
+        rotation: Rotation::Field,
+        ..Observed::state("pose", At::Any(TCP), &["rot"], manipulation::EEF_ROT).framed()
+    },
+    Observed::state("imu", At::Any(IMU), &["ang_vel"], body::BASE_ANG_VEL).framed(),
+    Observed {
+        rotation: Rotation::Field,
+        ..Observed::state("imu", At::Any(IMU), &["orientation"], body::BASE_ROT).framed()
+    },
+    Observed {
+        rotation: Rotation::Named("gravity_xyz"),
+        unless: Some("orientation"),
+        ..Observed::state("imu", At::Any(IMU), &["gravity"], body::BASE_ROT).framed()
+    },
+    Observed {
+        width: Some(3),
+        ..Observed::state("velocity", At::Any(TWIST), &["angular"], body::BASE_ANG_VEL).framed()
+    },
+];
+
+pub const COMMANDED: &[Commanded] = &[
+    Commanded {
+        kind: "joints",
+        at: At::Any(ARM),
+        mode: JOINT_COMMANDS[0].0,
+        roles: &[JOINT_COMMANDS[0].1],
+    },
+    Commanded {
+        kind: "joints",
+        at: At::Any(ARM),
+        mode: JOINT_COMMANDS[1].0,
+        roles: &[JOINT_COMMANDS[1].1],
+    },
+    Commanded {
+        kind: "joints",
+        at: At::Any(ARM),
+        mode: JOINT_COMMANDS[2].0,
+        roles: &[JOINT_COMMANDS[2].1],
+    },
+    Commanded {
+        kind: "gripper",
+        at: At::Any(GRIPPER),
+        mode: "position",
+        roles: &[GRIPPER_COMMAND],
+    },
+    Commanded {
+        kind: "pose",
+        at: At::Any(TCP),
+        mode: POSE_COMMANDS[0].0,
+        roles: &[POSE_COMMANDS[0].1, POSE_COMMANDS[0].2],
+    },
+    Commanded {
+        kind: "pose",
+        at: At::Any(TCP),
+        mode: POSE_COMMANDS[1].0,
+        roles: &[POSE_COMMANDS[1].1, POSE_COMMANDS[1].2],
+    },
+];

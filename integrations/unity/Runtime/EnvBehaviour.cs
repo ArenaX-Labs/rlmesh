@@ -106,7 +106,6 @@ namespace RLMesh.Unity
             return true;
         }
 
-        /// <summary>The component as the environment a server takes.</summary>
         private sealed class Scene : Env
         {
             private readonly EnvBehaviour owner;

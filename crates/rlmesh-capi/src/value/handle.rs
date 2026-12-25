@@ -7,7 +7,8 @@ use rlmesh::{Metadata, Value};
 
 use super::tensor::{RLMeshTensor, tensor_ref};
 use crate::abi::status::{CapiError, RLMeshStatus, guard, guard_ptr, guard_value};
-use crate::codec::RLMeshBytes;
+use crate::border::{Handle, Out};
+use crate::bytes::RLMeshBytes;
 use crate::space_handle::RLMeshStr;
 
 #[derive(Clone)]
@@ -54,27 +55,14 @@ pub enum RLMeshValueKind {
     Dict = 10,
 }
 
-pub(crate) unsafe fn value_ref<'a>(value: *const RLMeshValue) -> Result<&'a Value, CapiError> {
-    Ok(unsafe {
-        // SAFETY: the FFI contract supplies live handles and writable output storage.
-        handle_ref(value)
-    }?
-    .value())
+pub(crate) fn value_ref(value: &Handle<RLMeshValue>) -> Result<&Value, CapiError> {
+    Ok(value.require("value")?.value())
 }
-unsafe fn handle_ref<'a>(value: *const RLMeshValue) -> Result<&'a RLMeshValue, CapiError> {
-    unsafe { value.as_ref() }.ok_or_else(|| CapiError::invalid_arg("null value"))
-}
-
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_value_kind(value: *const RLMeshValue) -> RLMeshValueKind {
+pub extern "C" fn rlmesh_value_kind(value: Handle<RLMeshValue>) -> RLMeshValueKind {
     use rlmesh::ValueKind as K;
     guard_value(RLMeshValueKind::Invalid, || {
-        match unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            value_ref(value)
-        }
-        .map(Value::kind)
-        {
+        match value_ref(&value).map(Value::kind) {
             Ok(K::None) => RLMeshValueKind::None,
             Ok(K::Bool) => RLMeshValueKind::Bool,
             Ok(K::Int) => RLMeshValueKind::Int,
@@ -91,73 +79,39 @@ pub extern "C" fn rlmesh_value_kind(value: *const RLMeshValue) -> RLMeshValueKin
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_value_clone(value: *const RLMeshValue) -> *mut RLMeshValue {
-    guard_ptr(|| {
-        Ok(Box::into_raw(Box::new(
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                handle_ref(value)
-            }?
-            .clone(),
-        )))
-    })
+pub extern "C" fn rlmesh_value_clone(value: Handle<RLMeshValue>) -> *mut RLMeshValue {
+    guard_ptr(|| Ok(Box::into_raw(Box::new(value.require("value")?.clone()))))
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_value_equals(a: *const RLMeshValue, b: *const RLMeshValue) -> bool {
-    guard_value(false, || {
-        match (
-            unsafe {
-                /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-                value_ref(a)
-            },
-            unsafe {
-                /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-                value_ref(b)
-            },
-        ) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        }
+pub extern "C" fn rlmesh_value_equals(a: Handle<RLMeshValue>, b: Handle<RLMeshValue>) -> bool {
+    guard_value(false, || match (value_ref(&a), value_ref(&b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
     })
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rlmesh_value_free(value: *mut RLMeshValue) {
-    guard_value((), || {
-        if !value.is_null() {
-            drop(unsafe { Box::from_raw(value) });
-        }
-    });
-}
+crate::abi::free!(rlmesh_value_free, RLMeshValue);
 
+#[cfg(test)]
 pub(crate) fn into_handle(value: Value) -> *mut RLMeshValue {
     Box::into_raw(Box::new(RLMeshValue::new(value)))
 }
-fn output(out: *mut *mut RLMeshValue, value: Value) -> Result<(), CapiError> {
-    if out.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, into_handle(value))
-    }
+fn output(out: Out<*mut RLMeshValue>, value: Value) -> Result<(), CapiError> {
+    out.give(RLMeshValue::new(value))
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_value_none(out: *mut *mut RLMeshValue) -> RLMeshStatus {
+pub extern "C" fn rlmesh_value_none(out: Out<*mut RLMeshValue>) -> RLMeshStatus {
     guard(|| output(out, Value::None))
 }
 macro_rules! scalar {
     ($ctor:ident, $read:ident, $ty:ty, $variant:ident, $access:ident) => {
         #[unsafe(no_mangle)]
-        pub extern "C" fn $ctor(v: $ty, out: *mut *mut RLMeshValue) -> RLMeshStatus {
+        pub extern "C" fn $ctor(v: $ty, out: Out<*mut RLMeshValue>) -> RLMeshStatus {
             guard(|| output(out, Value::$variant(v)))
         }
         #[unsafe(no_mangle)]
-        pub extern "C" fn $read(value: *const RLMeshValue, out: *mut $ty) -> RLMeshStatus {
-            guard(|| unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                write_out(out, value_ref(value)?.$access()?)
-            })
+        pub extern "C" fn $read(value: Handle<RLMeshValue>, out: Out<$ty>) -> RLMeshStatus {
+            guard(|| out.write(value_ref(&value)?.$access()?))
         }
     };
 }
@@ -174,25 +128,22 @@ scalar!(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_text(
     v: RLMeshStr,
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| output(out, Value::Text(unsafe { v.read("text") }?.to_owned())))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_as_text(
-    value: *const RLMeshValue,
-    out: *mut RLMeshStr,
+    value: Handle<RLMeshValue>,
+    out: Out<RLMeshStr>,
 ) -> RLMeshStatus {
-    guard(|| unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, RLMeshStr::borrowed(value_ref(value)?.as_text()?))
-    })
+    guard(|| out.write(RLMeshStr::borrowed(value_ref(&value)?.as_text()?)))
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_bytes(
     data: *const u8,
     len: usize,
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
         output(
@@ -203,100 +154,60 @@ pub unsafe extern "C" fn rlmesh_value_bytes(
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_as_bytes(
-    value: *const RLMeshValue,
-    out_data: *mut *const u8,
-    out_len: *mut usize,
+    value: Handle<RLMeshValue>,
+    out_data: Out<*const u8>,
+    out_len: Out<usize>,
 ) -> RLMeshStatus {
     guard(|| {
-        let bytes = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            value_ref(value)
-        }?
-        .as_bytes()?;
-        if out_data.is_null() || out_len.is_null() {
-            return Err(CapiError::invalid_arg("null out"));
-        }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_data, bytes.as_ptr())
-        }?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out_len, bytes.len())
-        }
+        let bytes = value_ref(&value)?.as_bytes()?;
+        out_data.check()?;
+        out_len.check()?;
+        out_data.write(bytes.as_ptr())?;
+        out_len.write(bytes.len())
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_tensor(
-    tensor: *const RLMeshTensor,
-    out: *mut *mut RLMeshValue,
+    tensor: Handle<RLMeshTensor>,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
-    guard(|| {
-        output(
-            out,
-            Value::Tensor(
-                unsafe {
-                    // SAFETY: the FFI contract supplies live handles and writable output storage.
-                    tensor_ref(tensor)
-                }?
-                .clone(),
-            ),
-        )
-    })
+    guard(|| output(out, Value::Tensor(tensor_ref(&tensor)?.clone())))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_as_tensor(
-    value: *const RLMeshValue,
-    out: *mut *mut RLMeshTensor,
+    value: Handle<RLMeshValue>,
+    out: Out<*mut RLMeshTensor>,
 ) -> RLMeshStatus {
-    guard(|| {
-        super::tensor::output(
-            out,
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                value_ref(value)
-            }?
-            .as_tensor()?
-            .clone(),
-        )
-    })
+    guard(|| super::tensor::output(out, value_ref(&value)?.as_tensor()?.clone()))
 }
 
-unsafe fn items(items: *const *const RLMeshValue, n: usize) -> Result<Vec<RLMeshValue>, CapiError> {
+unsafe fn items(
+    items: *const Handle<RLMeshValue>,
+    n: usize,
+) -> Result<Vec<RLMeshValue>, CapiError> {
     unsafe { crate::spaces::slice_arg(items, n, "items") }?
         .iter()
-        .map(|&p| {
-            unsafe {
-                // SAFETY: the FFI contract supplies live handles and writable output storage.
-                handle_ref(p)
-            }
-            .cloned()
-        })
+        .map(|item| item.require("value").cloned())
         .collect()
 }
 fn composite(
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
     value: Value,
     children: Vec<RLMeshValue>,
 ) -> Result<(), CapiError> {
-    if out.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
+    out.check()?;
     let handle = RLMeshValue::new(value);
     let _ = handle.0.children.set(children);
-    unsafe {
-        /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-        write_out(out, Box::into_raw(Box::new(handle)))
-    }
+    out.give(handle)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_list(
-    items_: *const *mut RLMeshValue,
+    items_: *const Handle<RLMeshValue>,
     n: usize,
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        let children = unsafe { items(items_.cast(), n) }?;
+        let children = unsafe { items(items_, n) }?;
         composite(
             out,
             Value::List(children.iter().map(|v| v.value().clone()).collect()),
@@ -306,12 +217,12 @@ pub unsafe extern "C" fn rlmesh_value_list(
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_tuple(
-    items_: *const *mut RLMeshValue,
+    items_: *const Handle<RLMeshValue>,
     n: usize,
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        let children = unsafe { items(items_.cast(), n) }?;
+        let children = unsafe { items(items_, n) }?;
         composite(
             out,
             Value::Tuple(children.iter().map(|v| v.value().clone()).collect()),
@@ -322,13 +233,13 @@ pub unsafe extern "C" fn rlmesh_value_tuple(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_dict(
     keys: *const RLMeshStr,
-    values: *const *mut RLMeshValue,
+    values: *const Handle<RLMeshValue>,
     n: usize,
-    out: *mut *mut RLMeshValue,
+    out: Out<*mut RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
         let keys = unsafe { crate::spaces::slice_arg(keys, n, "keys") }?;
-        let children = unsafe { items(values.cast(), n) }?;
+        let children = unsafe { items(values, n) }?;
         let mut map = Metadata::new();
         let mut handles = Vec::<(String, RLMeshValue)>::new();
         for (key, child) in keys.iter().zip(children) {
@@ -382,144 +293,94 @@ fn show(value: &Value, out: &mut String) -> std::fmt::Result {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_repr(
-    value: *const RLMeshValue,
-    out: *mut RLMeshBytes,
+    value: Handle<RLMeshValue>,
+    out: Out<RLMeshBytes>,
 ) -> RLMeshStatus {
     guard(|| {
         let mut text = String::new();
-        let value = unsafe {
-            /* SAFETY: the FFI caller supplies a live input handle for this call. */
-            value_ref(value)
-        }?;
+        let value = value_ref(&value)?;
         show(value, &mut text).map_err(|error| CapiError::invalid_arg(error.to_string()))?;
         crate::ffi::bytes(out, text)
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn rlmesh_value_len(value: *const RLMeshValue, out: *mut usize) -> RLMeshStatus {
+pub extern "C" fn rlmesh_value_len(value: Handle<RLMeshValue>, out: Out<usize>) -> RLMeshStatus {
     guard(|| {
-        let len = match unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            value_ref(value)
-        }? {
+        let len = match value_ref(&value)? {
             Value::List(v) | Value::Tuple(v) => v.len(),
             Value::Dict(v) => v.len(),
             _ => return Err(CapiError::type_error("value is not a list, tuple or dict")),
         };
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, len)
-        }
+        out.write(len)
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_get(
-    value: *const RLMeshValue,
+    value: Handle<RLMeshValue>,
     i: usize,
-    out: *mut *const RLMeshValue,
+    out: Out<*const RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        let handle = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            handle_ref(value)
-        }?;
+        let handle = value.require("value")?;
         if !matches!(handle.value(), Value::List(_) | Value::Tuple(_)) {
             return Err(CapiError::type_error("value is not a list or tuple"));
         }
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                handle
-                    .children()
-                    .get(i)
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
-            )
-        }
+        out.write(
+            handle
+                .children()
+                .get(i)
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+        )
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_dict_key_at(
-    value: *const RLMeshValue,
+    value: Handle<RLMeshValue>,
     i: usize,
-    out: *mut RLMeshStr,
+    out: Out<RLMeshStr>,
 ) -> RLMeshStatus {
     guard(|| {
-        let key = unsafe {
-            // SAFETY: the FFI contract supplies live handles and writable output storage.
-            value_ref(value)
-        }?
-        .as_dict()?
-        .keys()
-        .nth(i);
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                key.map_or(
-                    RLMeshStr {
-                        data: std::ptr::null(),
-                        len: 0,
-                    },
-                    RLMeshStr::borrowed,
-                ),
-            )
-        }
+        let key = value_ref(&value)?.as_dict()?.keys().nth(i);
+        out.write(key.map_or(
+            RLMeshStr {
+                data: std::ptr::null(),
+                len: 0,
+            },
+            RLMeshStr::borrowed,
+        ))
     })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_value_dict_value_at(
-    value: *const RLMeshValue,
+    value: Handle<RLMeshValue>,
     i: usize,
-    out: *mut *const RLMeshValue,
+    out: Out<*const RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        let handle = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            handle_ref(value)
-        }?;
+        let handle = value.require("value")?;
         handle.value().as_dict()?;
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(
-                out,
-                handle
-                    .children()
-                    .get(i)
-                    .map_or(std::ptr::null(), std::ptr::from_ref),
-            )
-        }
+        out.write(
+            handle
+                .children()
+                .get(i)
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+        )
     })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rlmesh_value_dict_get(
-    value: *const RLMeshValue,
+    value: Handle<RLMeshValue>,
     key: RLMeshStr,
-    out: *mut *const RLMeshValue,
+    out: Out<*const RLMeshValue>,
 ) -> RLMeshStatus {
     guard(|| {
-        let handle = unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            handle_ref(value)
-        }?;
+        let handle = value.require("value")?;
         let map = handle.value().as_dict()?;
         let key = unsafe { key.read("dict key") }?;
         let child = map
             .keys()
             .position(|k| k == key)
             .map(|i| &handle.children()[i]);
-        unsafe {
-            /* SAFETY: the FFI caller supplies live input handles and valid writable output storage for this call. */
-            write_out(out, child.map_or(std::ptr::null(), std::ptr::from_ref))
-        }
+        out.write(child.map_or(std::ptr::null(), std::ptr::from_ref))
     })
-}
-
-pub(crate) unsafe fn write_out<T>(out: *mut T, value: T) -> Result<(), CapiError> {
-    if out.is_null() {
-        return Err(CapiError::invalid_arg("null out"));
-    }
-    // SAFETY: the caller supplies writable storage; ptr::write never reads it.
-    unsafe { out.write(value) };
-    Ok(())
 }

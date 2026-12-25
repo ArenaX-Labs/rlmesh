@@ -20,150 +20,85 @@ use crate::robot::{
     Action, Config, Dropped, Fault, MAX_RECEIVED, Phase, PublishError, Received, Robot,
 };
 
-/// `rlmesh_device_robot_config_t`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RlmeshDeviceRobotConfig {
-    /// The address the host printed, with its key.
     pub address: *const c_char,
-    /// This robot's name; null takes the address's.
     pub name: *const c_char,
-    /// The robot's map, as authored JSON.
     pub robot_json: *const c_char,
-    /// The heartbeat period; 0 is refused.
     pub heartbeat_ms: u32,
-    /// Cryptographic randomness, for the handshake.
     pub random: Option<Random>,
 }
 
-/// `rlmesh_device_action_t`'s kinds: subscribe.
 pub const RLMESH_DEVICE_SUBSCRIBE: u8 = 1;
-/// Declare a liveliness token.
 pub const RLMESH_DEVICE_TOKEN: u8 = 2;
-/// Query a key.
 pub const RLMESH_DEVICE_QUERY: u8 = 3;
-/// Publish.
 pub const RLMESH_DEVICE_PUBLISH: u8 = 4;
-/// Drop every subscription and token: the robot starts over.
 pub const RLMESH_DEVICE_RESET: u8 = 5;
-/// Close every session to the host, however healthy it looks: replies stopped.
 pub const RLMESH_DEVICE_RECONNECT: u8 = 6;
-/// Open the datagram socket to the host on UDP `port`.
 pub const RLMESH_DEVICE_DATAGRAM_OPEN: u8 = 7;
-/// Send `payload` on the datagram socket, in place of one not yet sent on lane `key`.
 pub const RLMESH_DEVICE_DATAGRAM: u8 = 8;
-/// Close the datagram socket.
 pub const RLMESH_DEVICE_DATAGRAM_CLOSE: u8 = 9;
 pub const RLMESH_DEVICE_UNSUBSCRIBE: u8 = 10;
 
-/// `rlmesh_device_action_t`: borrowed from the robot until the next call on it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RlmeshDeviceAction {
-    /// `RLMESH_DEVICE_SUBSCRIBE`, `_TOKEN`, `_QUERY` or `_PUBLISH`.
     pub kind: u8,
-    /// The traffic class: a session of its own to the host's port.
     pub class: u8,
-    /// A subscription's id, for `rlmesh_device_robot_sample`.
     pub sub: u8,
-    /// Whether a query carries `payload`.
     pub has_payload: u8,
-    /// A query's id, for `_reply` and `_query_done`.
     pub query_id: u32,
-    /// How long a query waits for replies.
     pub timeout_ms: u32,
-    /// The key expression, NUL-terminated.
     pub key: *const c_char,
-    /// A query's or publication's payload.
     pub payload: *const u8,
-    /// Its length.
     pub payload_len: usize,
-    /// `RLMESH_DEVICE_DATAGRAM_OPEN`'s UDP port.
     pub port: u16,
 }
 
-/// `rlmesh_device_robot_status_t`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RlmeshDeviceRobotStatus {
-    /// 0 reading the host, 1 handshake, 2 attach, 3 declaring its parts, 4 running, 5 waiting
-    /// to retry.
     pub phase: u8,
-    /// Why it last started over: 0 not since it last joined, 1 no reply (none its signed state), 2 the handshake
-    /// failed (another host's key), 3 refused (`refused_status`, the proto's `CtlStatus`
-    /// number), 4 the host lost, 5 internal.
     pub fault: u8,
-    /// The host's status code for a refusal.
     pub refused_status: u8,
-    /// The session mode: 0 none yet, 1 disarmed, 2 armed, 3 active, 4 safe, 5 e-stop.
     pub mode: u8,
-    /// This attach's generation.
     pub generation: u32,
-    /// The authority epoch.
     pub epoch: u64,
-    /// Heartbeat echoes received.
     pub echoes: u64,
-    /// Command chunks the edges accepted.
     pub chunks_accepted: u64,
-    /// The e-stop latch: 0 clear, 1 this robot's own stop, 2 a member's signal.
     pub estop: u8,
-    /// Why the edges last refused a chunk, this attach: 0 none, or the code
-    /// `rlmesh_device_refusal_name` names.
     pub last_refusal: u8,
-    /// Chunks the edges refused, this attach.
     pub chunks_refused: u64,
 }
 
-/// No part: `rlmesh_device_tick_t.part` and the handover's.
 pub const RLMESH_DEVICE_NO_PART: u8 = 0xFF;
 
-/// `rlmesh_device_tick_t`: borrowed from the robot until the next call on it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct RlmeshDeviceTick {
-    /// The edge mode: 0 idle, 1 driving, 2 hold, 3 safe, 4 e-stop.
     pub mode: u8,
-    /// The part it concerns (the active or last-driven member of the group), or
-    /// `RLMESH_DEVICE_NO_PART`.
     pub part: u8,
-    /// Whether `value` is an action to dispatch to `part`.
     pub has_action: u8,
-    /// A handover between members starts: switch the control mode from `handover_from` to
-    /// `handover_to`, then call `rlmesh_device_robot_handover_done`.
     pub handover: u8,
-    /// The handover's parts.
     pub handover_from: u8,
-    /// The handover's parts.
     pub handover_to: u8,
-    /// The action, ending at the command's last field (`Robot::tick`).
     pub value: *const u8,
-    /// Its length.
     pub value_len: usize,
-    /// The declared safe behaviour to run now (`"hold"`, `"stop"`, ...), NUL-terminated, or
-    /// null.
     pub safe: *const c_char,
 }
 
-/// `rlmesh_device_chunk_timing_t`: how one commanded part's chunks arrived this attach.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RlmeshDeviceChunkTiming {
-    /// Chunks that reached its edge, whatever became of them.
     pub received: u64,
-    /// Chunks it accepted.
     pub accepted: u64,
-    /// Gaps in the seqs of accepted chunks under one lease token.
     pub lost: u32,
-    /// Accepted chunks by lateness on arrival against their first slot: `[0, 1)` ms, `[1,
-    /// 2)`, `[2, 4)`, ...
     pub late_ms: [u32; LATE_BUCKETS],
-    /// The latest any accepted chunk arrived, in microseconds.
     pub late_max_us: u32,
-    /// The longest time between two accepted chunks, in microseconds.
     pub gap_max_us: u32,
 }
 
-/// `rlmesh_device_robot_t`: the robot, its randomness, and what the caller borrows from it.
 pub struct DeviceRobot {
     robot: Box<Robot>,
     rng: CRng,
@@ -190,8 +125,6 @@ fn nul(text: &str) -> Vec<u8> {
     out
 }
 
-/// A new robot, joining on the first `rlmesh_device_robot_next`.
-///
 /// # Safety
 /// `config` and `out` are null or valid; the config's strings are null or
 /// NUL-terminated.
@@ -272,9 +205,6 @@ unsafe fn say(why: &str, out: *mut c_char, len: usize) {
     }
 }
 
-/// Why `rlmesh_device_robot_new` refuses `config`, as text into `out` (cut to `len` bytes, NUL
-/// included): empty when it does not.
-///
 /// # Safety
 /// As `rlmesh_device_robot_new` for `config`; `out` null or valid for `len` bytes.
 #[unsafe(no_mangle)]
@@ -298,10 +228,6 @@ pub unsafe extern "C" fn rlmesh_device_config_error(
     unsafe { say(&why, out, len) };
 }
 
-/// Why the robot last started over, as text into `out` (cut to `len` bytes, NUL included):
-/// empty when it has not since it last joined. A refusal carries the host's own words, which name both builds when
-/// they speak different wire revisions.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid for `len` bytes.
 #[unsafe(no_mangle)]
@@ -317,8 +243,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_fault(
     unsafe { say(&why, out, len) };
 }
 
-/// Frees a robot from `rlmesh_device_robot_new`; null is a no-op.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`, and not used after.
 #[unsafe(no_mangle)]
@@ -334,9 +258,6 @@ unsafe fn robot_mut<'a>(robot: *mut DeviceRobot) -> Option<&'a mut DeviceRobot> 
     unsafe { robot.as_mut() }
 }
 
-/// The host to connect to, NUL-terminated (owned by the robot), and in `*port` its port,
-/// which every class dials.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `port` null or valid.
 #[unsafe(no_mangle)]
@@ -355,9 +276,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_host(
     r.host.as_ptr().cast()
 }
 
-/// The index of the part at `path` in the robot's map, which every part argument takes, or
-/// -1.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `path` null or
 /// NUL-terminated.
@@ -376,9 +294,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_part(
         .unwrap_or(-1)
 }
 
-/// Runs the robot's timers and hands out its next action: 1 with `*out` written (valid until
-/// the next call on `robot`), 0 when there is none for now.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
 #[unsafe(no_mangle)]
@@ -470,9 +385,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_next(
     1
 }
 
-/// A datagram from the host on the socket `RLMESH_DEVICE_DATAGRAM_OPEN` opened (at most 1472
-/// bytes: anything longer is dropped unread).
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `data` valid for
 /// `len` bytes.
@@ -491,9 +403,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_datagram(
     RLMESH_DEVICE_OK
 }
 
-/// Whether `data` is a chunk datagram, and its route and statistics sequence, into `*route`
-/// and `*seq`: 1, or 0 for anything else.
-///
 /// # Safety
 /// `data` valid for `len` bytes; `route` and `seq` null or valid.
 #[unsafe(no_mangle)]
@@ -525,9 +434,6 @@ pub unsafe extern "C" fn rlmesh_device_datagram_lane(
     1
 }
 
-/// A datagram it asked to send failed (the socket refused it or would not open; not one that
-/// would only have blocked): the robot opens the socket again, at most once a second.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -543,9 +449,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_datagram_failed(
     RLMESH_DEVICE_OK
 }
 
-/// Whether the robot takes the host's datagram path when offered (`on` nonzero, the default)
-/// or keeps every part on the session's links (0), from its next attach.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -561,37 +464,22 @@ pub unsafe extern "C" fn rlmesh_device_robot_use_datagram(
     RLMESH_DEVICE_OK
 }
 
-/// `rlmesh_device_datagram_stats_t`: the robot's end of the host's datagram path this attach.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RlmeshDeviceDatagramStats {
-    /// The path carries realtime parts now.
     pub active: u8,
-    /// They are on the session's links now, though the host offered it.
     pub fell_back: u8,
-    /// Times they went back to the session's links, over every attach.
     pub fallbacks: u32,
-    /// Datagrams sent (samples and probes).
     pub sent: u64,
-    /// Chunk datagrams received that opened.
     pub received: u64,
-    /// Gaps in the host's statistics sequence, and datagrams that arrived after a later one.
     pub lost: u64,
-    /// Arrived after a later one.
     pub reordered: u64,
-    /// Received but unreadable, or failed to open.
     pub unopened: u64,
-    /// Times they came back to the path in the same attach, over every attach.
     pub returns: u32,
-    /// Milliseconds running with them on the path, and on the session's links, over every
-    /// attach.
     pub datagram_ms: u64,
     pub session_ms: u64,
 }
 
-/// The robot's end of the datagram path this attach, into `*out`:
-/// `RLMESH_DEVICE_ERR_NOT_READY` when the host offered none (or the robot does not take it).
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
 #[unsafe(no_mangle)]
@@ -637,8 +525,6 @@ unsafe fn bytes<'a>(data: *const u8, len: usize) -> Option<&'a [u8]> {
     Some(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
-/// One reply to query `query_id`.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `data` valid for
 /// `len` bytes.
@@ -658,8 +544,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_reply(
     RLMESH_DEVICE_OK
 }
 
-/// Query `query_id` is over: every reply has arrived, or it timed out.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -676,9 +560,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_query_done(
     RLMESH_DEVICE_OK
 }
 
-/// A sample on subscription `sub`, received on key `key` (`key_len` bytes, UTF-8: an e-stop
-/// signal names its sender in it).
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `key` valid for
 /// `key_len` bytes and `data` for `len`.
@@ -717,9 +598,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_sample(
     RLMESH_DEVICE_OK
 }
 
-/// Microseconds from `now_us` until the robot next has something to do without new input
-/// (`Robot::next_due`): 0 when that is now, `UINT64_MAX` when nothing is scheduled.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -739,10 +617,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_next_due(
         .map_or(u64::MAX, |due| due.saturating_sub(now_us))
 }
 
-/// Latches this robot's e-stop for its own stop (an e-stop pin, `ESTOP_LOCAL`, `reason` NUL-
-/// terminated or null): every part stops at once, with or without a host, and the host is
-/// told.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `reason` null or
 /// NUL-terminated.
@@ -762,8 +636,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_estop(
     RLMESH_DEVICE_OK
 }
 
-/// Clears the e-stop latch, whoever set it: the only way to.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -781,10 +653,6 @@ fn part_u8(part: Option<usize>) -> u8 {
         .unwrap_or(RLMESH_DEVICE_NO_PART)
 }
 
-/// Leaves the session because the sketch asked to: the caller closes the transport first. A
-/// part the robot drove answers `rlmesh_device_robot_tick` with its safe behaviour from now
-/// on, and `rlmesh_device_robot_next` would join again.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -798,11 +666,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_leave(robot: *mut DeviceRobot) -> c
     RLMESH_DEVICE_OK
 }
 
-/// Makes `robot` take over from `before`, the robot it replaces on the same motors: a part
-/// `before` drove runs its safe behaviour first, and a latched e-stop stays latched. Call it
-/// after `rlmesh_device_robot_leave(before)` and before `robot`'s first
-/// `rlmesh_device_robot_next`; `before` stays the caller's to free.
-///
 /// # Safety
 /// `robot` and `before` are null or from `rlmesh_device_robot_new`, and not the same robot.
 #[unsafe(no_mangle)]
@@ -821,12 +684,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_follow(
     RLMESH_DEVICE_OK
 }
 
-/// One control tick of part `part`'s command group: 1 with `*out` written (valid until the
-/// next call on `robot`) when there is something to do (an action, a safe behaviour to run,
-/// or a handover), 0 when there is nothing. `RLMESH_DEVICE_ERR_NOT_READY` is for a part that
-/// takes no commands, or one nothing has driven yet while the robot isn't running: a latched
-/// e-stop, and a part that was driven, always get their safe behaviour (`Robot::tick`).
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
 #[unsafe(no_mangle)]
@@ -894,9 +751,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_tick(
     1
 }
 
-/// The robot finished the handover of `part`'s group (it switched its control mode and
-/// neutralised the old member's target): the group may dispatch again.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -912,9 +766,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_handover_done(
     RLMESH_DEVICE_OK
 }
 
-/// Publishes a sample of part `part`: `value` in its packed layout, with or without the padding
-/// after its last field, captured at `capture_us` (this board's clock).
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `value` valid for
 /// `len` bytes.
@@ -980,8 +831,6 @@ fn refusal(code: u8) -> Option<Rejection> {
         .copied()
 }
 
-/// The name of a refusal's code (1 to `RLMESH_DEVICE_REFUSALS`), static and NUL-terminated,
-/// or null for any other.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_device_refusal_name(code: u8) -> *const c_char {
     let Some(reason) = refusal(code) else {
@@ -1009,8 +858,6 @@ pub extern "C" fn rlmesh_device_refusal_name(code: u8) -> *const c_char {
     name.as_ptr()
 }
 
-/// The name of a drop reason's code (1 to `RLMESH_DEVICE_DROPPED`), static and NUL-
-/// terminated, or null for any other.
 #[unsafe(no_mangle)]
 pub extern "C" fn rlmesh_device_dropped_name(code: u8) -> *const c_char {
     let Some(why) = dropped(code) else {
@@ -1031,10 +878,6 @@ fn dropped(code: u8) -> Option<Dropped> {
     Dropped::ALL.get(usize::from(code.checked_sub(1)?)).copied()
 }
 
-/// What the robot received and dropped for drop reason `code`, over every attach: `what` 0
-/// for its views, 1 for replies, 2 for chunks that did not open, 3 for anything else; 0 for
-/// any other `what` or code.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -1057,9 +900,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_dropped(
     dropped(code).map_or(0, |why| r.robot.dropped(what, why))
 }
 
-/// Chunks refused for the refusal `code` over every attach, this one included; `code` 0
-/// counts every reason, and any other code past them 0.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -1077,8 +917,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_refusals_total(
     refusal(code).map_or(0, |reason| r.robot.refusals_total(reason))
 }
 
-/// Attaches the host accepted, in any session: one more each time the robot joined again.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -1087,8 +925,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_attaches(robot: *const DeviceRobot)
     unsafe { robot.as_ref() }.map_or(0, |r| r.robot.attaches())
 }
 
-/// Heartbeats and samples the robot skipped sending for want of memory.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`.
 #[unsafe(no_mangle)]
@@ -1097,7 +933,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_unsent(robot: *const DeviceRobot) -
     unsafe { robot.as_ref() }.map_or(0, |r| r.robot.unsent())
 }
 
-/// One part's streams as they are published (`rlmesh_device_publishing_t`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RlmeshDevicePublishing {
@@ -1109,9 +944,6 @@ pub struct RlmeshDevicePublishing {
     pub applied_hz: f32,
 }
 
-/// Part `part`'s streams as they are published, into `*out`: `RLMESH_DEVICE_ERR_ARG` for a
-/// part the map doesn't have.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
 #[unsafe(no_mangle)]
@@ -1146,8 +978,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_publishing(
     RLMESH_DEVICE_OK
 }
 
-/// How part `part`'s chunks arrived this attach, into `*out`.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
 #[unsafe(no_mangle)]
@@ -1180,8 +1010,6 @@ pub unsafe extern "C" fn rlmesh_device_robot_chunk_timing(
     RLMESH_DEVICE_OK
 }
 
-/// Where the robot is.
-///
 /// # Safety
 /// `robot` is null or from `rlmesh_device_robot_new`; `out` null or valid.
 #[unsafe(no_mangle)]

@@ -1,21 +1,3 @@
-//! The browser side: one WebSocket per traffic class, behind the security
-//! layer, and the static page with COOP/COEP.
-//!
-//! - `/control`: the first message is a JSON hello (`{"type": "hello",
-//!   "priority": "model"}`, or `"observer"`); the gateway attaches a
-//!   participant with the token's credential and answers with its id, then the
-//!   authority snapshot. From then on binary frames carry `ctl` requests and
-//!   replies, heartbeats and echoes, chunks and authority updates
-//!   ([`crate::gateway::frame`]).
-//! - `/state` and `/bulk`: JSON `{"type": "subscribe", "id": 0, "path":
-//!   "arm7/arm"}` (and `unsubscribe`); samples come back as `SAMPLE` frames.
-//!   State connections queue 64 frames, bulk ones 4; a full queue drops the
-//!   newest frame (the stream's seq shows the loss).
-//!
-//! A socket whose participant the host refuses is closed with `4401`
-//! (`UNAUTHENTICATED`) or `4403` (`NOT_AUTHORIZED`), one the host detaches with
-//! [`DETACHED`], and every socket with [`SESSION_ENDED`] once the session ended.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -43,17 +25,12 @@ use crate::wire::CtlStatus;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What every route shares.
 #[derive(Clone)]
 pub struct AppState {
-    /// The session end.
     pub gateway: Arc<Gateway>,
-    /// The security policy.
     pub policy: Arc<Policy>,
 }
 
-/// The router: the three class sockets behind the guard, and `static_dir`
-/// (when given) at `/`, every response cross-origin isolated.
 pub fn router(state: AppState, static_dir: Option<&std::path::Path>) -> Router {
     let header = |k: &'static str, v: &'static str| {
         SetResponseHeaderLayer::overriding(HeaderName::from_static(k), HeaderValue::from_static(v))
@@ -91,13 +68,9 @@ pub fn router(state: AppState, static_dir: Option<&std::path::Path>) -> Router {
         .with_state(state)
 }
 
-/// The close code of a session that ended (its host is gone).
 pub const SESSION_ENDED: u16 = 4410;
-/// Its close reason, led by the reason code (`host_lost`).
 pub const SESSION_ENDED_REASON: &str = "host_lost: the session ended";
-/// The close code of a socket whose participant the host detached (its
-/// token revoked, or its device's entry changed): a reconnect attaches
-/// again under the new entry, or is refused with `4401`.
+/// A reconnect attaches again under the device's new entry, or is refused with 4401.
 pub const DETACHED: u16 = 4409;
 
 fn refused(err: &SessionError) -> Option<(u16, String)> {

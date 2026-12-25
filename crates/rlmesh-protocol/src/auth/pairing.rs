@@ -1,10 +1,5 @@
-//! Machine pairing's exchanges, sans-IO: rlmeshd's [`Pairings`] (its pending exchanges,
-//! their limits and the owner's approval) and the laptop's [`Pairing`]. The caller moves the
-//! bytes on [`PAIR_KEY`] and passes the time.
-//!
-//! The laptop resends a request byte for byte until answered, and rlmeshd answers a repeat of
-//! an exchange's last request with the same reply, so a lost packet is only a retry. A packet
-//! that fails its Noise or AEAD check is ignored and changes nothing.
+//! A repeated request gets the same reply, and a packet that fails its Noise or AEAD check changes
+//! nothing.
 
 use alloc::collections::{BTreeMap, VecDeque};
 
@@ -18,17 +13,14 @@ use crate::wire::codec;
 use crate::wire::pair::{PAIR_KEY, PairInfo, PairNonce, PairReply, PairRequest, PairStep};
 use crate::wire::{CtlError, CtlStatus};
 
-/// How long an exchange is kept, decided or not.
+/// Decided exchanges too, so a lost result can be fetched again.
 pub const EXPIRY_NS: i64 = 120_000_000_000;
-/// The most exchanges pending at once.
 pub const MAX_PENDING: usize = 3;
-/// The most XX handshakes completed in a minute.
 pub const HANDSHAKES_PER_MINUTE: usize = 10;
-/// Wrong codes typed on the robot before every pending exchange is refused.
+/// Typed on the robot, before every pending exchange is refused.
 pub const WRONG_CODES: u32 = 5;
-/// The kind a laptop pairs as.
 pub const MACHINE: &str = "machine";
-/// The kind a browser token pairs as, for the gateway that holds its key.
+/// A browser token, for the gateway that holds its key.
 #[cfg(feature = "gateway")]
 pub const BROWSER: &str = "browser";
 const KINDS: &[&str] = &[
@@ -36,7 +28,6 @@ const KINDS: &[&str] = &[
     #[cfg(feature = "gateway")]
     BROWSER,
 ];
-/// The longest name a laptop may give.
 pub const MAX_NAME: usize = 64;
 
 const MINUTE_NS: i64 = 60_000_000_000;
@@ -45,7 +36,6 @@ fn refusal(status: CtlStatus, message: &str) -> PairReply {
     PairReply::Error(CtlError::new(status, message))
 }
 
-/// The answer to a `PairWait` held past the exchange's expiry.
 pub fn expired_reply() -> Vec<u8> {
     codec::encode_pair_reply(&refusal(
         CtlStatus::Expired,
@@ -53,56 +43,38 @@ pub fn expired_reply() -> Vec<u8> {
     ))
 }
 
-/// What rlmeshd does with a pairing packet.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Handled {
-    /// Answer it with this `PairReply`.
     Reply(Vec<u8>),
-    /// A `PairWait` with no result yet: hold the query, and answer it with the reply
-    /// [`Pairings::take_results`] gives for this exchange, or [`expired_reply`] when
-    /// [`Pairings::expire`] drops it.
+    /// Hold the query: `take_results` answers it, or `expired_reply` once `expire` drops it.
     Wait([u8; 16]),
-    /// Not a pairing packet, or one that failed its Noise or AEAD check: no answer, and nothing
-    /// changed.
+    /// No answer, and nothing changed.
     Ignore,
 }
 
-/// An exchange showing a code, waiting for the owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
-    /// The exchange.
     pub exchange: [u8; 16],
-    /// The name the machine gave.
     pub name: String,
-    /// What it is.
     pub kind: String,
-    /// How long ago it started.
     pub age_ns: i64,
 }
 
-/// The exchange an approval picked: what to enroll, before [`Pairings::decide`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approved {
-    /// The exchange.
     pub exchange: [u8; 16],
-    /// The machine's static X25519 key, which XX authenticated.
+    /// Authenticated by XX.
     pub public: [u8; 32],
-    /// The name it gave.
     pub name: String,
-    /// What it is.
     pub kind: String,
 }
 
-/// Why a typed code approved nothing.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ApproveError {
-    /// No pending exchange shows the code.
     #[error("no pending pairing shows {0:06}")]
     NoMatch(u32),
-    /// The last of [`WRONG_CODES`] wrong codes: every pending exchange was refused.
     #[error("{WRONG_CODES} wrong codes: every pending pairing was refused; start again")]
     Closed,
-    /// Two pending exchanges show the code: both were refused.
     #[error("two pending pairings show this code, so both were refused; start again")]
     Ambiguous,
 }
@@ -143,9 +115,6 @@ impl Exchange {
     }
 }
 
-/// rlmeshd's pairing exchanges: at most [`MAX_PENDING`] pending, [`HANDSHAKES_PER_MINUTE`]
-/// completed XX handshakes a minute, each kept [`EXPIRY_NS`] (decided ones too, so a lost
-/// result can be fetched again), and [`WRONG_CODES`] wrong codes close the window.
 #[derive(Default)]
 pub struct Pairings {
     exchanges: BTreeMap<[u8; 16], Exchange>,
@@ -164,12 +133,10 @@ impl core::fmt::Debug for Pairings {
 }
 
 impl Pairings {
-    /// No exchanges.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Answers one pairing packet `raw` at `now_ns`, as `host`.
     pub fn handle(
         &mut self,
         rng: &mut dyn Rng,
@@ -350,8 +317,7 @@ impl Pairings {
         }
     }
 
-    /// Drops every exchange older than [`EXPIRY_NS`] at `now_ns`: the dropped ones, whose held
-    /// `PairWait`s get [`expired_reply`].
+    /// The held `PairWait`s of what it drops get `expired_reply`.
     pub fn expire(&mut self, now_ns: i64) -> Vec<[u8; 16]> {
         let old: Vec<[u8; 16]> = self
             .exchanges
@@ -365,7 +331,6 @@ impl Pairings {
         old
     }
 
-    /// The exchanges showing a code and not yet decided, oldest first.
     pub fn pending(&self, now_ns: i64) -> Vec<Pending> {
         let mut out: Vec<Pending> = self
             .exchanges
@@ -386,13 +351,7 @@ impl Pairings {
         out
     }
 
-    /// The owner typed `code` on the robot: the one pending exchange showing it, to enroll and
-    /// then [`decide`](Self::decide).
-    ///
-    /// # Errors
-    /// [`ApproveError`]: nothing approved. Two exchanges showing the code
-    /// are both refused, and so is every pending exchange at the
-    /// [`WRONG_CODES`]th wrong code.
+    /// Enroll the exchange, then `decide` it. Two that show the code are both refused.
     pub fn approve(&mut self, code: u32) -> Result<Approved, ApproveError> {
         let showing: Vec<[u8; 16]> = self
             .exchanges
@@ -464,9 +423,6 @@ impl Pairings {
         }
     }
 
-    /// The outcome of an approved exchange (the device it was enrolled as, or why it wasn't):
-    /// its `PairResult`, now for a held `PairWait` ([`take_results`](Self::take_results)) and
-    /// for every later one.
     pub fn decide(&mut self, exchange: [u8; 16], result: Result<PairInfo, CtlError>) -> bool {
         let Some(Exchange {
             stage: Stage::Linked(linked),
@@ -489,7 +445,6 @@ impl Pairings {
         true
     }
 
-    /// The replies for held `PairWait`s that a decision answered.
     pub fn take_results(&mut self) -> Vec<([u8; 16], Vec<u8>)> {
         core::mem::take(&mut self.results)
     }
@@ -541,36 +496,26 @@ fn commit(rng: &mut dyn Rng, mut link: PairLink) -> (Stage, Answer) {
     )
 }
 
-/// What a reply moved the laptop to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// Send [`Pairing::request`] next.
     Next,
-    /// Show this code, then send [`Pairing::request`] (a `PairWait`), again each time it times
-    /// out, until the result.
+    /// Show the code, then send the request again each time it times out, until the result.
     Show(Sas),
-    /// Approved: the details to store, whose host key is the one XX authenticated.
     Paired(PairInfo),
-    /// Not an answer to the current request (a forgery, a duplicate): send it again.
+    /// A forgery or a duplicate: send the current request again.
     Ignored,
 }
 
-/// Why the laptop's pairing failed.
 #[derive(Debug, thiserror::Error)]
 pub enum PairError {
-    /// rlmeshd refused, or the owner did.
     #[error("{}", .0.message)]
     Refused(CtlError),
-    /// The revealed nonce doesn't match its commitment: someone is in the middle.
     #[error(transparent)]
     Pairing(#[from] PairingError),
-    /// XX failed.
     #[error(transparent)]
     Handshake(#[from] HandshakeError),
-    /// The RNG failed.
     #[error(transparent)]
     Rng(#[from] RngError),
-    /// The result names another host key than XX authenticated.
     #[error("rlmeshd's result names another host key than the one it paired with")]
     HostKey,
 }
@@ -583,7 +528,6 @@ enum LaptopStage {
     Done,
 }
 
-/// The laptop's side of one exchange (`rlmesh pair`).
 pub struct Pairing {
     exchange: [u8; 16],
     name: String,
@@ -601,11 +545,6 @@ impl core::fmt::Debug for Pairing {
 }
 
 impl Pairing {
-    /// Starts exchange `exchange` (16 random bytes) with `device`, the key it will attach with,
-    /// under the name `name`, as `kind` ([`MACHINE`] or another kind this build pairs).
-    ///
-    /// # Errors
-    /// [`PairError::Handshake`].
     pub fn start(
         rng: &mut dyn Rng,
         device: &StaticKeypair,
@@ -626,7 +565,7 @@ impl Pairing {
         })
     }
 
-    /// The request to send (again, byte for byte, until it is answered).
+    /// Sent again, byte for byte, until it is answered.
     pub fn request(&self) -> &[u8] {
         &self.request
     }
@@ -638,10 +577,6 @@ impl Pairing {
         });
     }
 
-    /// Takes rlmeshd's reply to [`request`](Self::request).
-    ///
-    /// # Errors
-    /// [`PairError`]: the pairing is over.
     pub fn on_reply(&mut self, rng: &mut dyn Rng, reply: &[u8]) -> Result<Progress, PairError> {
         let reply = match codec::decode_pair_reply(reply) {
             Ok(PairReply::Error(err)) => return Err(PairError::Refused(err)),

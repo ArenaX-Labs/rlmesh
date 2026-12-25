@@ -1,21 +1,7 @@
-//! The datagram path: a robot's realtime parts between its board and the host
-//! over UDP instead of the session's TCP links, where a lost frame stalls
-//! everything behind it until it is sent again.
-//!
-//! Only what is latest-wins at every layer above rides it: action chunks down
-//! (`c/{robot}/{path}`) and a robot's samples and `_applied` entries up
-//! (`d/{robot}/{path}`). Each datagram carries exactly the sealed envelope the
-//! session would carry on that key, behind a small [`Header`] naming the key by
-//! a route the host listed in the robot's device view. A datagram that does not
-//! open under its route's key is dropped and counted ([`Arrivals::unopened`]),
-//! and the seal's replay window refuses a copy; the header's sequence only
-//! counts losses and reordering ([`Arrivals`]).
-//!
-//! The host sends a robot nothing until it opened a [`Kind::Probe`] from it
-//! under the robot's `k_up`, and then sends to the address it last opened a
-//! datagram from ([`Learned`]).
+//! Realtime parts over UDP, where a lost frame does not stall what follows it: only what is
+//! latest-wins at every layer above rides it. The host sends a robot nothing until it opened a
+//! probe from it.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use bytes::Bytes;
@@ -27,27 +13,22 @@ use crate::wire::{
     LeaseToken, ParticipantId, ReasonCode, Sample, StreamSpec,
 };
 
-/// The header's version, which [`crate::wire::DatagramOffer`] names.
 pub const VERSION: u8 = 1;
 const MAGIC: u8 = 0xD0;
-/// The header's length.
 pub const HEADER_LEN: usize = 8;
-/// The most one datagram carries, header included: under a 1500-byte MTU's 1472
-/// bytes of UDP payload with room for a tunnel, so it is never fragmented.
+/// Header included: under a 1500-byte MTU's 1472 bytes of UDP payload with room for a tunnel, so it
+/// is never fragmented.
 pub const MAX_DATAGRAM: usize = 1400;
-/// The most a receiver reads of one datagram: anything past
-/// [`MAX_DATAGRAM`] up to this is read only to be refused.
+/// Anything past `MAX_DATAGRAM` up to this is read only to be refused.
 pub const MAX_RECEIVED: usize = 1472;
 
-/// What a datagram carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// An action chunk, host to board.
+    /// Host to board.
     Chunk = 1,
-    /// A sample or `_applied` entry, board to host.
+    /// Board to host.
     Sample = 2,
-    /// A probe, board to host: a `Sealed`
-    /// [`DatagramProbe`](crate::crypto::Kind::DatagramProbe) under the robot's `k_up`.
+    /// Board to host.
     Probe = 3,
 }
 
@@ -62,36 +43,23 @@ impl Kind {
     }
 }
 
-/// The header in front of every datagram, little-endian:
-///
-/// | Bytes | Field |
-/// |---|---|
-/// | 0 | `0xD0` + version ([`VERSION`]) |
-/// | 1 | [`Kind`] |
-/// | 2–3 | route |
-/// | 4–7 | statistics sequence, per sender and direction |
+/// Little-endian: `0xD0` + version ‖ kind ‖ route (u16) ‖ statistics sequence (u32).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
-    /// What it carries.
     pub kind: Kind,
-    /// The route: the key its payload belongs on.
     pub route: u16,
-    /// Counts losses and reordering, never acceptance: the sealed payload's
-    /// own sequence is what a receiver trusts.
+    /// Counts losses and reordering, never acceptance: a receiver trusts the sealed payload's own
+    /// sequence.
     pub seq: u32,
 }
 
-/// Why a datagram was not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unreadable {
-    /// Shorter than the header, or not this magic, version or a known kind.
     Header,
-    /// Longer than [`MAX_DATAGRAM`].
     TooLarge,
 }
 
 impl Header {
-    /// The header's bytes.
     pub fn to_bytes(self) -> [u8; HEADER_LEN] {
         let mut out = [0; HEADER_LEN];
         out[0] = MAGIC | VERSION;
@@ -101,10 +69,6 @@ impl Header {
         out
     }
 
-    /// The header of `datagram`, and its payload.
-    ///
-    /// # Errors
-    /// [`Unreadable`]: refuse it unread.
     pub fn parse(datagram: &[u8]) -> Result<(Self, &[u8]), Unreadable> {
         if datagram.len() > MAX_DATAGRAM {
             return Err(Unreadable::TooLarge);
@@ -126,8 +90,7 @@ impl Header {
         ))
     }
 
-    /// The datagram of `payload` behind this header, or `None` when it would
-    /// be over [`MAX_DATAGRAM`] or the heap has no room now.
+    /// `None` when it would be over `MAX_DATAGRAM` or the heap has no room now.
     pub fn frame(self, payload: &[u8]) -> Option<Vec<u8>> {
         let len = HEADER_LEN.checked_add(payload.len())?;
         if len > MAX_DATAGRAM {
@@ -141,13 +104,11 @@ impl Header {
     }
 }
 
-/// Whether a sealed envelope of `sealed` bytes fits one datagram.
 pub fn fits(sealed: usize) -> bool {
     sealed.saturating_add(HEADER_LEN) <= MAX_DATAGRAM
 }
 
-/// The longest sealed sample `stream` can publish: every field of its
-/// envelope at its widest, and its largest payload.
+/// Every field of its envelope at its widest.
 pub fn sample_bound(stream: &StreamSpec) -> usize {
     let payload = match (&stream.layout, stream.encoding) {
         (Layout::Packed { stride, .. }, Encoding::Raw) => *stride,
@@ -171,6 +132,7 @@ pub fn sample_bound(stream: &StreamSpec) -> usize {
             chunk_seq: u64::MAX,
             action_index: u32::MAX,
             reason: ReasonCode::VoidedByEstop,
+            made_safe: Some(true),
         }),
     };
     let envelope = codec::encode_sample(&widest).to_vec().len();
@@ -181,9 +143,7 @@ pub fn sample_bound(stream: &StreamSpec) -> usize {
         .saturating_add(OVERHEAD)
 }
 
-/// The longest sealed chunk of `count` actions of `stride` bytes that `source`
-/// can send under a binding with `inputs` input streams: every field of its
-/// envelope at its widest.
+/// Every field of its envelope at its widest.
 pub fn chunk_bound(
     channel: ChannelId,
     source: &ParticipantId,
@@ -228,24 +188,18 @@ fn varint_len(n: usize) -> usize {
     (bits.max(1) as usize).div_ceil(7)
 }
 
-/// What one end received on a robot's datagram path, by the other end's
-/// statistics sequence: only datagrams that opened move it, so a forged header
-/// changes nothing but [`Self::unopened`].
+/// Only datagrams that opened move it, so a forged header changes nothing but `unopened`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Arrivals {
     highest: Option<u32>,
-    /// Datagrams that opened.
     pub received: u64,
-    /// Sequence numbers skipped and not (yet) arrived.
+    /// Skipped and not (yet) arrived.
     pub lost: u64,
-    /// Datagrams that arrived after a later one.
     pub reordered: u64,
-    /// Datagrams that were unreadable or failed to open.
     pub unopened: u64,
 }
 
 impl Arrivals {
-    /// A datagram that opened, with statistics sequence `seq`.
     pub fn opened(&mut self, seq: u32) {
         self.received += 1;
         let Some(highest) = self.highest else {
@@ -262,99 +216,40 @@ impl Arrivals {
         }
     }
 
-    /// A datagram that was unreadable or did not open.
     pub fn refused(&mut self) {
         self.unopened += 1;
     }
 
-    /// Starts over: the other end's sequence starts over with it.
     pub fn restart(&mut self) {
         self.highest = None;
     }
 }
 
-/// Where the host sends a robot's datagrams: the source of the last one it
-/// opened from that robot, and nowhere before the first. Only a datagram that
-/// opened under the robot's keys moves it, so a spoofed source cannot redirect
-/// the stream, and a robot whose address changes (NAT rebinding, a DHCP
-/// renewal) is followed with its next datagram.
+/// Only a datagram that opened moves it, so a spoofed source cannot redirect the stream, and a
+/// robot whose address changes is followed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Learned<A> {
     at: Option<A>,
-    /// Times it moved after the first.
-    pub moves: u32,
 }
 
 impl<A> Default for Learned<A> {
     fn default() -> Self {
-        Self { at: None, moves: 0 }
+        Self { at: None }
     }
 }
 
 impl<A: PartialEq + Copy> Learned<A> {
-    /// A datagram from `from` opened: send there from now on. Whether it
-    /// moved.
+    /// Whether it moved.
     pub fn opened(&mut self, from: A) -> bool {
-        match self.at {
-            Some(at) if at == from => false,
-            Some(_) => {
-                self.at = Some(from);
-                self.moves = self.moves.saturating_add(1);
-                true
-            }
-            None => {
-                self.at = Some(from);
-                true
-            }
-        }
+        self.at.replace(from) != Some(from)
     }
 
-    /// Where to send, if anywhere yet.
     pub fn get(&self) -> Option<A> {
         self.at
     }
 }
 
-/// One route's datagram waiting to go: only the newest. A newer one replaces
-/// it, so a path that cannot keep up sends the latest instead of a backlog.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Latest<T> {
-    waiting: Option<T>,
-    /// Datagrams replaced before they went.
-    pub replaced: u64,
-}
-
-impl<T> Default for Latest<T> {
-    fn default() -> Self {
-        Self {
-            waiting: None,
-            replaced: 0,
-        }
-    }
-}
-
-impl<T> Latest<T> {
-    /// `datagram` waits in place of any that did.
-    pub fn put(&mut self, datagram: T) {
-        if self.waiting.replace(datagram).is_some() {
-            self.replaced += 1;
-        }
-    }
-
-    /// The one waiting, now the caller's.
-    pub fn take(&mut self) -> Option<T> {
-        self.waiting.take()
-    }
-
-    /// Whether one is waiting.
-    pub fn is_waiting(&self) -> bool {
-        self.waiting.is_some()
-    }
-}
-
-/// Route ids, handed out without reuse while held: a datagram for a route that
-/// went (a part moved back to the session, a robot detached) names no other
-/// route.
+/// None is reused while held: a late datagram for a route that went names no other route.
 #[derive(Clone, Debug, Default)]
 pub struct RouteIds {
     next: u16,
@@ -362,7 +257,7 @@ pub struct RouteIds {
 }
 
 impl RouteIds {
-    /// A free id (never 0), or `None` when every one is held.
+    /// Never 0.
     pub fn take(&mut self) -> Option<u16> {
         for _ in 0..=u16::MAX {
             self.next = self.next.wrapping_add(1).max(1);
@@ -373,14 +268,8 @@ impl RouteIds {
         None
     }
 
-    /// `id` is free again.
     pub fn give_back(&mut self, id: u16) {
         self.held.remove(&id);
-    }
-
-    /// Ids held now.
-    pub fn held(&self) -> usize {
-        self.held.len()
     }
 }
 
@@ -444,18 +333,7 @@ mod tests {
         assert!(!learned.opened(1));
         assert_eq!(learned.get(), Some(1));
         assert!(learned.opened(2), "a robot whose address changed");
-        assert_eq!((learned.get(), learned.moves), (Some(2), 1));
-    }
-
-    #[test]
-    fn the_newest_datagram_replaces_the_one_waiting() {
-        let mut slot = Latest::default();
-        slot.put(1);
-        slot.put(2);
-        slot.put(3);
-        assert_eq!((slot.take(), slot.replaced), (Some(3), 2));
-        assert!(!slot.is_waiting());
-        assert_eq!(slot.take(), None);
+        assert_eq!(learned.get(), Some(2));
     }
 
     #[test]
@@ -465,7 +343,7 @@ mod tests {
         let b = ids.take().expect("id");
         assert!(a != 0 && b != 0 && a != b);
         ids.give_back(a);
-        assert_eq!(ids.held(), 1);
+        assert_eq!(ids.held.len(), 1);
         let mut all = RouteIds::default();
         for _ in 0..u16::MAX {
             all.take().expect("an id");
@@ -513,6 +391,7 @@ mod tests {
                 chunk_seq: u64::MAX,
                 action_index: u32::MAX,
                 reason: ReasonCode::VoidedByEstop,
+                made_safe: None,
             }),
             ..real.clone()
         };

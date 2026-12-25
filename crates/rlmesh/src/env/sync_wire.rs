@@ -1,33 +1,29 @@
-//! The sync Gymnasium envs on the wire: each lane (or vector env) is driven
-//! on one thread for the server's life, and its values cross the wire's
-//! request/result shape here.
+#![allow(missing_docs)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
 
 use async_trait::async_trait;
 use rlmesh_spaces::AutoresetMode;
-use rlmesh_spaces::errors::EnvRuntimeError;
 use tokio::sync::oneshot;
 
 use super::batch::{encode_frame, lane_frame, split_lanes, stack_lanes};
+use super::error::EnvRuntimeError;
+use super::request::{
+    RenderFrame, RenderRequest, RenderResult, ResetRequest, ResetResult, StepRequest, StepResult,
+};
 use super::traits;
-use super::types::{
-    CloseResult as VectorCloseResult, ResetRequest as VectorResetRequest,
-    ResetResult as VectorResetResult, StepRequest as VectorStepRequest,
-    StepResult as VectorStepResult,
+use super::vector_request::{
+    ResetRequest as VectorResetRequest, ResetResult as VectorResetResult,
+    StepRequest as VectorStepRequest, StepResult as VectorStepResult,
 };
 use super::{Env, VectorEnv, VectorSeed};
-use crate::binding::spaces::{
-    self, CloseRequest, RenderFrame, RenderRequest, RenderResult,
-    request::{CloseResult, ResetRequest, ResetResult, StepRequest, StepResult},
-};
 use crate::specs::EnvContract;
 use crate::value::place::{Edge, Place};
 use crate::value::{meta_codec, space_codec};
 use crate::{Error, ErrorClass, InfoDict, Metadata, Result, Value};
+use rlmesh_spaces as spaces;
 
-/// The id a served env reports when it declares none.
 pub const UNKNOWN_ENV_ID: &str = "UnknownEnv-v1";
 
 pub(crate) const AUTORESET_KEY: &str = "autoreset_mode";
@@ -58,7 +54,6 @@ pub(crate) fn autoreset_mode(metadata: Option<&Metadata>) -> Result<AutoresetMod
     }
 }
 
-/// The word [`autoreset_mode`] reads as `mode`.
 pub(crate) fn autoreset_word(mode: AutoresetMode) -> &'static str {
     match mode {
         AutoresetMode::NextStep => "NextStep",
@@ -108,6 +103,9 @@ pub(crate) fn authored_failure(op: &str, err: &Error) -> EnvRuntimeError {
         Error::Environment(env) => (env.message.clone(), env.is_recoverable),
         _ => (err.to_string(), false),
     };
+    if message == crate::lockstep::STOPPED_SERVING {
+        return EnvRuntimeError::Runtime(message);
+    }
     let text = format!("{op} failed: {message}");
     let class = source.class();
     if matches!(
@@ -361,7 +359,6 @@ impl traits::Env for SyncLane {
             Ok(ResetResult {
                 observation: outgoing.encode_one("reset", observation)?,
                 info: info_to_wire("reset", &info)?,
-                episode_id: None,
             })
         })
         .await
@@ -420,14 +417,9 @@ impl traits::Env for SyncLane {
         .await
     }
 
-    async fn close(
-        &mut self,
-        _req: CloseRequest,
-    ) -> std::result::Result<CloseResult, EnvRuntimeError> {
+    async fn close(&mut self) -> std::result::Result<(), EnvRuntimeError> {
         self.run("close", |env| {
-            env.close()
-                .map(|()| CloseResult)
-                .map_err(|err| authored_failure("close", &err))
+            env.close().map_err(|err| authored_failure("close", &err))
         })
         .await
     }
@@ -471,6 +463,28 @@ fn vector_observations(
     )
     .map_err(|err| outgoing.misfit(op, &err))?;
     outgoing.encode(op, &lanes)
+}
+
+/// The `final_obs` of a step in Gymnasium's SAME_STEP mode, one entry a lane and `None` for a lane
+/// that goes on.
+fn encode_finals(
+    outgoing: &Outgoing,
+    info: &mut crate::InfoDict,
+    num_envs: usize,
+) -> std::result::Result<(), EnvRuntimeError> {
+    let Some(Value::List(lanes)) = info.get_mut("final_obs") else {
+        return Ok(());
+    };
+    if lanes.len() != num_envs {
+        return Ok(());
+    }
+    for last in lanes.iter_mut().filter(|last| **last != Value::None) {
+        if let Some(encoded) = outgoing.encode_one("step", std::mem::replace(last, Value::None))? {
+            *last = space_codec::value_from_space(&outgoing.space, encoded)
+                .map_err(|err| authored_failure("step", &err))?;
+        }
+    }
+    Ok(())
 }
 
 fn vector_seed(seeds: Vec<i64>) -> Option<VectorSeed> {
@@ -518,7 +532,6 @@ impl traits::VectorEnv for SyncVector {
                 Ok(VectorResetResult {
                     observations: vector_observations("reset", &outgoing, observation, num_envs)?,
                     info: info_to_wire("reset", &info)?,
-                    episode_ids: Vec::new(),
                 })
             })
             .await
@@ -531,6 +544,7 @@ impl traits::VectorEnv for SyncVector {
         let outgoing = Arc::clone(&self.outgoing);
         let action_space = self.action.clone();
         let num_envs = self.num_envs;
+        let same_step = self.contract.autoreset_mode == AutoresetMode::SameStep;
         self.actor
             .call("step", move |env| {
                 let lanes = req
@@ -541,17 +555,18 @@ impl traits::VectorEnv for SyncVector {
                     .map_err(|err| EnvRuntimeError::InvalidValue(err.to_string()))?;
                 let actions = stack_lanes(&action_space, lanes)
                     .map_err(|err| EnvRuntimeError::InvalidValue(err.to_string()))?;
-                let (observation, rewards, terminated, truncated, info) = env
+                let (observation, rewards, terminated, truncated, mut info) = env
                     .step(actions)
                     .map_err(|err| authored_failure("step", &err))?;
+                if same_step {
+                    encode_finals(&outgoing, &mut info, num_envs)?;
+                }
                 Ok(VectorStepResult {
                     observations: vector_observations("step", &outgoing, observation, num_envs)?,
                     rewards,
                     terminated,
                     truncated,
                     info: info_to_wire("step", &info)?,
-                    completed_episodes: Vec::new(),
-                    episode_ids: Vec::new(),
                 })
             })
             .await
@@ -576,15 +591,10 @@ impl traits::VectorEnv for SyncVector {
             .await
     }
 
-    async fn close(
-        &mut self,
-        _req: CloseRequest,
-    ) -> std::result::Result<VectorCloseResult, EnvRuntimeError> {
+    async fn close(&mut self) -> std::result::Result<(), EnvRuntimeError> {
         self.actor
             .call("close", |env| {
-                env.close()
-                    .map(|()| VectorCloseResult::default())
-                    .map_err(|err| authored_failure("close", &err))
+                env.close().map_err(|err| authored_failure("close", &err))
             })
             .await
     }

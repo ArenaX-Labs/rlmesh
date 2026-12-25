@@ -1,57 +1,19 @@
-"""Templated container entrypoint.
+"""Serve a model or an environment from a container: the ``ENTRYPOINT`` for your Dockerfile.
 
-``python -m rlmesh.serve my_pkg:Policy`` serves a model; ``--env my_pkg:Env``
-serves an environment. The target may be a ``Model`` subclass, an :class:`EnvFactory`,
-or a bare predict / make-env callable. Serves as ``RLMESH_NAME`` (default
-``model``, or ``env``) in the session at ``RLMESH_ADDRESS`` (default
-``0.0.0.0:7447``, hosted here); point your Dockerfile ``ENTRYPOINT`` here
-instead of hand-writing a serve loop.
+``python -m rlmesh.serve my_pkg:Policy`` serves a model and ``--env my_pkg:Env`` an environment,
+by default at ``0.0.0.0:7447`` as ``model`` or ``env``. Every option has an ``RLMESH_*``
+variable, and a flag wins over it; ``--help`` lists them.
 
-Every option has an ``RLMESH_*`` environment variable, and most have a
-command-line flag, so a container is configured through its environment alone; a flag wins over
-its variable, and a value that does not parse stops the process at startup,
-naming the variable. A served model's batching (:class:`rlmesh.BatchOptions`)
-is ``--max-batch-size`` / ``RLMESH_MAX_BATCH_SIZE``, ``--batch-window-ms`` /
-``RLMESH_BATCH_WINDOW_MS``, ``--batch-byte-budget`` /
-``RLMESH_BATCH_BYTE_BUDGET``, ``--max-in-flight-batches`` /
-``RLMESH_MAX_IN_FLIGHT_BATCHES`` and ``--batch-records`` /
-``RLMESH_BATCH_RECORDS``; one left unset takes ``BatchOptions``' default.
-``python -m rlmesh.serve --help`` lists them all.
+**Lanes.** With ``RLMESH_NUM_ENVS`` above 1 each lane runs in a child process of its own, a full
+simulator each: size the container for that many. ``RLMESH_LANE_MODE=thread`` serves them on
+threads instead, for an env that loads a large model, releases the interpreter lock, or holds
+something only one process can have, such as a fixed port. A factory's ``prepare()`` runs once
+here and again in every child at once. A child that exits on its own stops the server with status 1. A
+startup line says which mode is in use and why.
 
-An environment served with more than one lane (``RLMESH_NUM_ENVS``) runs each
-lane in a child process of its own, so the lanes step in parallel even when
-the environment holds the Python interpreter lock. Each lane is a full process
-with its own interpreter, simulator and render context. CPU and memory grow
-with the lane count, so size the container for that many simulators running
-at once. ``RLMESH_LANE_MODE=thread`` serves the lanes on threads of this
-process instead. Choose it for an environment that loads a large model itself,
-one that already releases the interpreter lock, or one that holds something
-only one process can have, such as a fixed port. ``RLMESH_LANE_MODE=process``
-asks for child processes and fails at startup, saying why, where they cannot
-run. Process lanes are workflow edition 2026.12's default. A startup line says
-which mode is in use and why.
-
-A factory's ``prepare()`` runs once here before any child starts, then again
-in each child, all at once, so it must be safe to run again and by several
-processes at once. The server waits for the
-children for as long as they run, then serves. A child that exits before it
-is ready stops the server with exit status 1, naming the lane, after its own
-output. A child that exits while serving fails the call in progress on its
-lane, stops the endpoint, and the process exits 1; a child that exits 0
-once the server's own shutdown has begun, as when a supervisor signals every
-process, is a clean stop. On shutdown each child
-closes its environment, and the server stops any still running after 15
-seconds. A child also stops when the server goes away, however it ended,
-once its environment call in progress returns. On Linux the kernel kills it
-at once, even in a call that never returns, and a server killed that way
-leaves its ``rlmesh-lanes-*`` directory of ready files in the temp directory.
-
-Whoever launched the process ends it. SIGTERM drains: the env or model call
-in progress finishes, the env is closed, and the process exits 0; a driver
-in a call hears that the server went away. Ctrl-C (SIGINT) does the same and
-exits 130. A second signal while the drain waits on a call that will not
-return ends the process at once, by that signal (128 + its number: 143 for
-SIGTERM, 130 for SIGINT), without closing the env.
+**Shutdown.** SIGTERM and Ctrl-C let the call in progress finish, close the env and exit with 0 and
+130. A second signal ends the process at once, without closing the env. Children still running
+after 15 s are stopped.
 """
 
 from __future__ import annotations
@@ -69,14 +31,12 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ._authoring import render_binding
 from ._entrypoint import resolve_entrypoint
+from .launch import HOST_IDENTITY_VAR as _HOST_IDENTITY_VAR
 
-# Startup phase marks: wall-clock ms since process start, printed on the serving line and
-# stamped on PeerInfo.extra as ``rlmesh.startup.<phase>_ms``.
 _ENTRY = time.monotonic()
 
 
 def _process_age_ms() -> int | None:
-    """Milliseconds this process had been alive when this module loaded."""
     try:
         with open("/proc/self/stat", encoding="ascii") as stat:
             fields = stat.read().rsplit(")", 1)[1].split()
@@ -100,26 +60,11 @@ def _mark(phase: str) -> int:
 
 
 def startup_marks() -> dict[str, str]:
-    """The phase marks reached so far, as ``rlmesh.startup.<phase>_ms`` strings."""
+    """The startup phases reached so far, as ``rlmesh.startup.<phase>_ms``."""
     marks = {f"rlmesh.startup.{phase}_ms": str(ms) for phase, ms in _marks.items()}
     if _PROCESS_AGE_MS is not None:
         marks["rlmesh.startup.process_ms"] = str(_PROCESS_AGE_MS)
     return marks
-
-
-def _stamp_startup(
-    kind: str,
-    target: object,
-    served_env: object | None = None,
-) -> None:
-    from ._peer_info import register_python_peer_info
-    from ._rlmesh import DESCRIBE_METADATA_KEY
-
-    _mark("listen")
-    extra = startup_marks()
-    if describe := _handshake_describe(target, kind, served_env):
-        extra[DESCRIBE_METADATA_KEY] = describe
-    register_python_peer_info(extra=extra)
 
 
 def _print_serving_line(ready: Mapping[str, object]) -> None:
@@ -149,23 +94,6 @@ def _serving_line() -> Iterator[None]:
         set_ready_hook(None)
 
 
-def _handshake_describe(
-    target: object, kind: str, served_env: object | None
-) -> str | None:
-    from ._describe import describe_json
-
-    try:
-        return describe_json(target, kind=kind, served_env=served_env)
-    except Exception as exc:
-        print(
-            f"RLMesh could not describe the served {kind} ({exc}); the handshake "
-            "carries no describe envelope",
-            file=sys.stderr,
-            flush=True,
-        )
-        return None
-
-
 if TYPE_CHECKING:
     from rlmesh._models.base import BatchOptions, ModelBase
     from rlmesh._value_conversion import ValueBridge
@@ -174,7 +102,6 @@ if TYPE_CHECKING:
 __all__ = ["main", "serve_env", "serve_model", "startup_marks"]
 
 _ADDRESS = "0.0.0.0:7447"
-_HOST_IDENTITY_VAR = "RLMESH_HOST_IDENTITY"
 _READY_FILE_VAR = "RLMESH_READY_FILE"
 _PROTECTION_VAR = "RLMESH_PAIR_PROTECTION"
 _PROTECTIONS = ("integrity", "encrypted")
@@ -194,9 +121,8 @@ def _lane_mode_refusal(named: str, lane_mode: str | None) -> str | None:
     return f"{named} must be 'thread' or 'process', got {lane_mode!r}"
 
 
-#: The ``--env`` text the command line resolved the served source from, which a lane's
-#: child process can resolve again.
-_entrypoint_text: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+#: What a lane's child process can resolve again.
+_env_entrypoint: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "rlmesh_serve_entrypoint", default=None
 )
 
@@ -277,7 +203,6 @@ _BATCH_MAX = 2**63 - 1
 
 
 def _batch_integer(raw: str, minimum: int) -> int:
-    """A batch setting's integer, or ``ValueError`` saying what it must be."""
     try:
         value = int(raw.strip(), 10)
     except ValueError:
@@ -327,7 +252,6 @@ def _batching(
     environ: Mapping[str, str],
     parser: argparse.ArgumentParser,
 ) -> BatchOptions | None:
-    """The batch options the flags and their variables set, else ``None``."""
     from ._models import BatchOptions
 
     values: dict[str, int] = {}
@@ -353,7 +277,6 @@ def _batching(
     )
 
 
-# numpy and the default Auto backend have no device.
 _DEVICE_FRAMEWORKS = ("torch", "jax")
 
 
@@ -362,7 +285,6 @@ def _framework_name(framework: str | ValueBridge | None) -> str | None:
 
 
 def _normalize_framework(framework: str | None) -> str | None:
-    """Canonicalize a framework name the way ``resolve_bridge`` does."""
     if isinstance(framework, str):
         return framework.strip().lower()
     return framework
@@ -371,7 +293,7 @@ def _normalize_framework(framework: str | None) -> str | None:
 def _gate_device(
     device: object | None, framework: str | ValueBridge | None
 ) -> object | None:
-    # --device defaults to RLMESH_DEVICE; a numpy/gym env would make EnvServer reject it, so ignore it there.
+    # RLMESH_DEVICE may be set for every env; a numpy one would be refused with it.
     if device is None:
         return None
     return device if _framework_name(framework) in _DEVICE_FRAMEWORKS else None
@@ -483,7 +405,6 @@ def _parser() -> argparse.ArgumentParser:
 class _ServePlan:
     kind: Literal["env", "model"]
     target: str
-    # For an env, its participant address '<address>/<name>'.
     address: str
     name: str
     binding: dict[str, Any]
@@ -494,16 +415,13 @@ class _ServePlan:
     device: str | None
     lane_mode: str | None
     render_size: tuple[int, int] | None
-    # Whether RLMESH_HOST_IDENTITY is set; a plan never holds the identity itself.
+    # A plan never holds the identity itself.
     host_identity: bool
-    # The payload protection the server offers; None leaves RLMESH_PAIR_PROTECTION to decide.
     protection: str | None = None
-    # The crypto suites the server allows; None leaves RLMESH_PAIR_SUITES to decide.
     suites: str | None = None
 
 
 def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
-    """What ``argv`` and ``environ`` ask to serve; exits with status 2 on a bad value."""
     parser = _parser()
     args = parser.parse_args(argv)
 
@@ -532,7 +450,6 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
             "RLMESH_BATCH_RECORDS) when serving an env"
         )
 
-    # Honor RLMESH_NUM_ENVS (set by start_prebuilt_container) by fanning the factory out into a vector env.
     num_envs = 1
     raw_num_envs = environ.get("RLMESH_NUM_ENVS")
     if raw_num_envs:
@@ -593,8 +510,7 @@ def _parse(argv: Sequence[str], environ: Mapping[str, str]) -> _ServePlan:
             suites=suites,
         )
 
-    # These are serve controls, not make() kwargs; a binding key of the same name would collide as an opaque
-    # "multiple values" TypeError.
+    # As make() kwargs these would end in an opaque "multiple values" TypeError.
     control_collisions = {
         "num_envs",
         "vectorization_mode",
@@ -663,27 +579,16 @@ def serve_model(
     binding: dict[str, Any] | None = None,
     batching: BatchOptions | None = None,
 ) -> None:
-    """Serve a model at the local address ``address`` as ``name`` (blocking).
+    """Serve a model at the local address ``address`` as ``name`` (blocking); see :meth:`rlmesh.Model.serve`.
 
-    Drivers dial ``<address>/<name>``; see :meth:`rlmesh.Model.serve`.
-
-    Resolves the source to a serveable ``Model``: a ``Model`` subclass class is
-    instantiated, an existing ``Model`` instance is used directly, and a bare predict
-    callable (or duck-typed policy object) is wrapped in a ``Model`` -- either way, no
-    hand-written request builder. A non-empty ``binding`` validates against the
-    model's declared ``params`` and is applied to ``load(**binding)`` on the
-    bootstrap-authoritative path. Heavy imports stay inside this call so importing
-    the authoring base stays cheap. A one-line serving status is printed once the
-    model answers, with the address a peer dials and the startup phase marks
-    (see :func:`startup_marks`), which also ride the handshake.
-    ``batching`` coalesces its predicts (:class:`rlmesh.BatchOptions`' defaults
-    when ``None``).
+    ``model_source`` is a ``Model`` class or instance, or a predict callable, which gets NumPy
+    arrays. ``binding`` holds the keywords of ``load``. A line is printed once the model answers.
     """
     _refuse_unlaunched_wide_bind(address)
     model = _resolve_model(model_source, binding)
     _mark("model")
     _warn_without_spec(model)
-    _stamp_startup("model", model)
+    _mark("listen")
     with _serving_line():
         model.serve(address, name=name, batching=batching)
 
@@ -734,37 +639,16 @@ def serve_env(
     lane_mode: str | None = None,
     **make_kwargs: object,
 ) -> None:
-    """Serve an environment at the participant address ``address`` (blocking).
+    """Serve an environment at the address ``address`` (blocking).
 
-    An :class:`EnvFactory` class/instance is constructed via ``prepare()`` +
-    ``make(**make_kwargs)`` and its ``tags`` published; a bare make-env callable is
-    invoked to produce the env. ``num_envs > 1`` makes that many instances and
-    serves them as the lanes of one endpoint, each stepped independently (tags and
-    framework carry through). An explicit ``vectorization_mode`` instead fans out
-    into a gym vector env stepped in lockstep, served untagged.
+    ``env_source`` is an :class:`EnvFactory`, class or instance, or a callable that makes the env.
+    ``num_envs`` above 1 serves that many as independent lanes; a ``vectorization_mode`` steps them
+    together as one Gymnasium vector env instead, without tags.
 
-    ``framework`` (``"torch"``/``"jax"``/``"numpy"``) types the env's obs/action
-    seam; for an :class:`EnvFactory` it defaults to the factory's pinned framework
-    (``rlmesh.torch.EnvFactory`` etc.), so a classless make-callable / gym-id /
-    hf source is the only case that needs it passed explicitly. ``device`` places
-    the incoming action (torch/jax only). The endpoint runs at
-    the source's :attr:`EnvFactory.edition
-    <rlmesh.EnvFactory.edition>`, else the oldest edition this build knows. Heavy imports stay inside this call so
-    importing the authoring base stays cheap. A one-line serving status is
-    printed once the env answers, with the address a peer dials.
-
-    ``lane_mode`` decides how ``num_envs > 1`` lanes run: ``"process"`` (one
-    child process per lane), ``"thread"`` (threads of this process), or
-    ``None``, which reads ``RLMESH_LANE_MODE``. With neither set, it takes the
-    edition's lane default, processes at 2026.12, when a child can import the
-    source by ``module:qualname``, the make arguments survive a JSON round
-    trip, no ``vectorization_mode`` is set and the platform is not Windows,
-    and threads otherwise. A factory's ``prepare()`` runs once here before
-    any child starts, then again in each child at once, so it must be safe
-    to run again and by several processes at once. Each process lane is a full process
-    with its own interpreter, simulator and render context, so CPU and memory
-    grow with the lane count. See :mod:`rlmesh.serve` for when to choose
-    threads and how the children start and stop.
+    ``framework`` is what the env's ``step`` takes, by default the factory's own, and ``device`` where
+    its actions go (torch and jax only). ``lane_mode`` is ``"process"`` or ``"thread"``; ``None``
+    follows ``RLMESH_LANE_MODE``, else runs processes where a child can import the source, its
+    arguments survive JSON, and the platform is not Windows. See :mod:`rlmesh.serve` for the choice.
     """
     from rlmesh import EnvServer
 
@@ -788,7 +672,7 @@ def serve_env(
             edition=resolve_workflow_edition(edition_declared_by(env_source)),
             vectorization_mode=vectorization_mode,
             make_kwargs=make_kwargs,
-            entrypoint=_entrypoint_text.get(),
+            entrypoint=_env_entrypoint.get(),
             device=device,
         )
         if target is not None:
@@ -799,7 +683,6 @@ def serve_env(
     gym_vectorized = num_envs > 1 and vectorization_mode is not None
     tags: object | None = None
     if hasattr(env_source, "make"):
-        # The framework rides the factory class; resolve it before constructing so a vectorized framework env is rejected up front.
         env_framework: str | ValueBridge | None = (
             framework
             if framework is not None
@@ -850,7 +733,7 @@ def serve_env(
             device=_gate_device(device, env_framework),
         )
     _mark("env")
-    _stamp_startup("env", env_source, env)
+    _mark("listen")
     with _serving_line():
         server.serve()
 
@@ -870,7 +753,7 @@ def _serve_lane_processes(
     from ._process_lanes import ProcessLanes
 
     if hasattr(env_source, "make"):
-        # On-disk setup (downloads, caches) finishes once, here, before the children run it again.
+        # On-disk setup finishes once, here, before the children run it again.
         factory = env_source() if isinstance(env_source, type) else env_source
         prepare = getattr(factory, "prepare", None)
         if callable(prepare):
@@ -884,7 +767,7 @@ def _serve_lane_processes(
             server = EnvServer(cast("Any", envs), address)
         lanes.watch(server)
         _mark("env")
-        _stamp_startup("env", env_source, envs)
+        _mark("listen")
         with _serving_line():
             try:
                 server.serve()
@@ -906,7 +789,6 @@ def _execute(
     serve_model: Callable[..., None] = serve_model,
     port_in_use: Callable[[int], bool] = _port_in_use,
 ) -> int:
-    """Load and serve ``plan``; the process exit status."""
     if plan.protection is not None:
         # The servers read the level from here when their options name none.
         os.environ[_PROTECTION_VAR] = plan.protection.strip().lower()
@@ -915,7 +797,7 @@ def _execute(
     try:
         if plan.kind == "env":
             env = resolve(plan.target, label="env entrypoint")
-            _entrypoint_text.set(plan.target)
+            _env_entrypoint.set(plan.target)
             _mark("imports")
             binding = render_binding(env, plan.render_size) | plan.binding
             _refuse_unlaunched_wide_bind(
@@ -965,7 +847,7 @@ def _execute(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Parse ``[model | --env]`` and serve it on ``--address``/``RLMESH_ADDRESS``."""
+    """Serve what the command line and the ``RLMESH_*`` variables ask for; returns the exit status."""
     return _execute(_parse(sys.argv[1:] if argv is None else argv, os.environ))
 
 

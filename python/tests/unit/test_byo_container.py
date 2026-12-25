@@ -51,8 +51,3 @@ def test_gpus_rejects_empty() -> None:
         rlmesh.SandboxModel(
             "image://m:latest", runtime=rlmesh.SandboxRuntime(gpus="  ")
         )
-
-
-def test_image_source_requires_a_tag() -> None:
-    with pytest.raises(ValueError, match="image tag"):
-        rlmesh.SandboxModel("image://")

@@ -73,7 +73,9 @@ int main(int argc, char** argv) {
       rlmesh_device_tick_t tick;
       int result = rlmesh_device_robot_tick(robot, (uint8_t)eyes, now_us(), &tick);
       if (result == 1 && tick.has_action) {
-        if (tick.mode != RLMESH_DEVICE_DRIVING || tick.value_len != sizeof position) {
+        /* It holds the last target while a host without a CPU sends none. */
+        bool drives = tick.mode == RLMESH_DEVICE_DRIVING;
+        if ((!drives && tick.mode != RLMESH_DEVICE_HOLD) || tick.value_len != sizeof position) {
           fprintf(stderr, "invalid action: mode %u, %zu bytes\n", tick.mode, tick.value_len);
           break;
         }
@@ -85,7 +87,7 @@ int main(int argc, char** argv) {
           break;
         }
         memcpy(position, tick.value, sizeof position);
-        applied[target]++;
+        applied[target] += drives;
       }
       next_sample = now_us() + 20000;
       uint64_t t = now_us();
@@ -95,7 +97,7 @@ int main(int argc, char** argv) {
       }
     }
     if (status.phase == 4 && status.echoes >= 20 && published >= 5 && applied[0] >= 1 &&
-        applied[1] >= 5) {
+        applied[1] >= 20) {
       ok = 1;
       break;
     }

@@ -2,7 +2,7 @@
 
 Written by `mise run bench` (`tools/bench/env_step.py`); refresh it by hand before each pre-release, on a quiet machine, and compare the diff. `python/bench/README.md` has the method and how to read each column.
 
-- Commit `c17759c62c`; rlmesh 0.2.0a8 on Python 3.11.17, its extension built from `c17759c62c97`; Linux 6.18.67.
+- Commit `c17759c62c`; rlmesh 0.2.0a9 on Python 3.11.17, its extension built from `c17759c62c97`; Linux 6.18.67.
 - Protocol `rlmesh-realtime-v1`, session wire revision 3.
 - 13th Gen Intel(R) Core(TM) i5-13600K, governor `performance`; server on CPUs 0-5, client on 6-11.
 - Recorded 2026-12-18. Median of 3 runs of 400 steps after 30 warm-up steps; 1-minute load 0.94 at the start, at most 2.22 during a run.

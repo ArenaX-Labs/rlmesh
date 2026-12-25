@@ -8,14 +8,15 @@ use rlmesh_adapters::v1::{
 };
 
 use super::corners::take_prefix;
-use super::route::{FRAME_HISTORY_LIMIT_DEFAULT, FRAME_HISTORY_LIMIT_ENV, check_history_budget};
+use super::route::check_history_budget;
 use super::*;
 use crate::Error;
-use crate::binding::spaces::EnvContract;
-use crate::binding::spaces::{self, DType, Tensor};
 use crate::model::handler::{ResolveOptions, RouteNeeds};
 use crate::model::predict_fn::RouteConfig;
 use crate::model::types::ModelRouteContext;
+use crate::settings::{FRAME_HISTORY_LIMIT, FRAME_HISTORY_LIMIT_DEFAULT};
+use rlmesh_spaces::EnvContract;
+use rlmesh_spaces::{self as spaces, DType, Tensor};
 
 const ENV_TAGS: &str = r#"{
         "observation": {"state": {"type": "state", "role": "proprio/gripper"}},
@@ -1618,7 +1619,6 @@ fn g_predict(
     }
 }
 
-/// Two lanes' observation, `a` and `b`, one row each.
 fn g_pair(env_id: &str, step: i64, g: (f32, f32), rows: &[(i64, (f32, f32))]) -> ModelObservation {
     let lanes = |g: (f32, f32)| {
         let lane = |g: f32| {
@@ -1654,7 +1654,6 @@ fn g_pair(env_id: &str, step: i64, g: (f32, f32), rows: &[(i64, (f32, f32))]) ->
     }
 }
 
-/// Answers a chunk of 4 frames, or 2 for an observation `g` of 50 or more.
 struct PreviousRecorder {
     inputs: Mutex<Vec<Vec<f32>>>,
     calls: AtomicUsize,
@@ -1980,7 +1979,7 @@ fn the_frame_history_budget_refuses_a_window_that_outgrows_it() {
     let refused = check_history_budget(8, &[window(1 << 30)], limit)
         .unwrap_err()
         .to_string();
-    assert!(refused.contains(FRAME_HISTORY_LIMIT_ENV), "{refused}");
+    assert!(refused.contains(FRAME_HISTORY_LIMIT), "{refused}");
 }
 
 fn cam_predict_lanes(env_id: &str, episode_ids: &[&str], step: i64) -> ModelObservation {
@@ -2029,7 +2028,7 @@ async fn fresh_lanes_are_admitted_against_the_endpoint_window_budget() {
         recorder as Arc<dyn PredictFn>,
         Some(Arc::new(STACK_RESOLVER) as Arc<dyn RouteResolver>),
     );
-    handler.history_limit = 2 * LANE_BYTES;
+    handler.history_limit = Ok(2 * LANE_BYTES);
     let setup = handler.route_setup().expect("resolver-backed");
     for env_id in ["env-a", "env-b"] {
         setup
@@ -2054,7 +2053,7 @@ async fn fresh_lanes_are_admitted_against_the_endpoint_window_budget() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(refused.contains(FRAME_HISTORY_LIMIT_ENV), "{refused}");
+    assert!(refused.contains(FRAME_HISTORY_LIMIT), "{refused}");
     assert_eq!(handler.held_state(), Some(HeldState::default()));
 
     for step in 0..2 {

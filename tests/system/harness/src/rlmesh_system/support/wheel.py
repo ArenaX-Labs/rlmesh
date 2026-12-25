@@ -1,8 +1,4 @@
-"""Wheel selection and staleness checks for the system runner.
-
-``uv pip install --find-links`` silently picks whatever matching wheel sits in the
-wheel directory; these helpers surface the selection and warn when it predates
-the sources it is built from."""
+# `uv pip install --find-links` silently takes any matching wheel, however old it is.
 
 from __future__ import annotations
 

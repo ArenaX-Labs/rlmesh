@@ -1,8 +1,5 @@
-//! One robot's device view, and the authority state an edge, its fallback and a
-//! keyring read ([`AuthorityView`]): a board that takes the view decodes it
-//! without the full state's decoder.
+//! A board that takes the view decodes it without the full state's decoder.
 
-#[allow(unused_imports)]
 use crate::prelude::*;
 
 use core::time::Duration;
@@ -17,39 +14,28 @@ use crate::wire::ids::{ChannelId, Epoch, Fingerprint, LeaseToken, ParticipantId}
 use crate::wire::key::IssuedKey;
 use crate::wire::part::PartSpec;
 
-/// What the edge, its fallback and a keyring read of the host's authority
-/// state: an [`AuthoritySnapshot`] or one robot's [`DeviceView`].
 pub trait AuthorityView {
-    /// The current epoch.
     fn epoch(&self) -> Epoch;
-    /// The mode.
     fn mode(&self) -> Mode;
-    /// Why the mode is what it is.
     fn mode_reason(&self) -> ReasonCode;
-    /// Bumps on every structural change.
     fn revision(&self) -> u64;
-    /// Host session clock when it was taken.
     fn host_ns(&self) -> i64;
-    /// How session time advances.
     fn clock_mode(&self) -> ClockMode;
-    /// Session time per tick (0 in wall mode).
+    /// 0 in wall mode.
     fn tick_ns(&self) -> u64;
-    /// The held leases (a view: those on its robot's parts).
+    /// In a view, those on its robot's parts.
     fn leases(&self) -> &[Lease];
-    /// A participant's clock mapping.
     fn clock(&self, who: &ParticipantId) -> Option<&ClockMapping>;
-    /// The action period the binding of `channel`'s lease declared for it.
+    /// What the binding of `channel`'s lease declared for it.
     fn grid(&self, channel: ChannelId) -> Option<Duration>;
-    /// The generation of `who` (a view: present participants only).
+    /// In a view, present participants only.
     fn generation(&self, who: &ParticipantId) -> Option<u32>;
 
-    /// The lease on `channel`.
     fn lease(&self, channel: ChannelId) -> Option<&Lease> {
         self.leases().iter().find(|l| l.channel == channel)
     }
 
-    /// The fence an edge applies to an incoming chunk: right epoch, and the
-    /// token of the part's current lease.
+    /// The right epoch, and the token of the part's current lease.
     fn check_fence(
         &self,
         channel: ChannelId,
@@ -99,49 +85,36 @@ impl AuthorityView for AuthoritySnapshot {
     }
 }
 
-/// One robot's slice of the authority state, on `host/view/{robot}`
-/// (`Signed` kind 22): what its edge acts on, and no other robot's parts.
+/// What the robot's edge acts on, and no other robot's parts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceView {
-    /// Whose view.
     pub robot: ParticipantId,
-    /// The current epoch.
     pub epoch: Epoch,
-    /// The authority state's revision.
     pub revision: u64,
-    /// The mode.
     pub mode: Mode,
-    /// Why the mode is what it is (the code only).
     pub mode_reason: ReasonCode,
-    /// Host session clock when it was taken.
     pub host_ns: i64,
-    /// How session time advances.
     pub clock_mode: ClockMode,
-    /// Session time per tick (0 in wall mode).
+    /// 0 in wall mode.
     pub tick_ns: u64,
-    /// The robot's generation in effect (0: not attached).
+    /// The robot's; 0: not attached.
     pub generation: u32,
-    /// Its own parts, host-normalised.
     pub parts: Vec<PartSpec>,
-    /// The leases on its parts: a token gone from here has ended.
+    /// On its parts: a token gone from here has ended.
     pub leases: Vec<Lease>,
-    /// Its clock mapping and each current lease holder's.
+    /// Its own and each current lease holder's.
     pub clocks: Vec<ClockMapping>,
-    /// The action grid of each leased part under its lease's binding.
+    /// Of each leased part, under its lease's binding.
     pub grids: Vec<ViewGrid>,
-    /// The publication plans of its streams.
     pub demands: Vec<Demand>,
     /// Every present participant generation.
     pub members: Vec<Member>,
-    /// Its routes on the host's datagram path, once it attached with
-    /// [`LINK_DATAGRAM`](crate::wire::version::LINK_DATAGRAM) to a host that
-    /// offered one (`None`: every part rides the session).
+    /// `None`: every part rides the session.
     pub datagram: Option<DatagramRoutes>,
 }
 
 impl DeviceView {
-    /// A view of nothing yet for `robot`: what a decoder fills
-    /// ([`crate::wire::codec::decode_view_into`]).
+    /// For a decoder to fill.
     pub fn empty(robot: ParticipantId) -> Self {
         Self {
             robot,
@@ -163,8 +136,6 @@ impl DeviceView {
         }
     }
 
-    /// `robot`'s view of `state`: its own parts, the leases on them, the clocks and
-    /// grids those leases need, its streams' plans and every present member.
     pub fn of(state: &AuthoritySnapshot, robot: &ParticipantId) -> Self {
         let parts: Vec<PartSpec> = state
             .parts
@@ -237,41 +208,27 @@ impl DeviceView {
     }
 }
 
-/// The host's answer to a robot that takes its device view: a
-/// [`crate::wire::CtlReply`] with the robot's view in place of the authority
-/// state, which a board decodes without the state's decoder.
+/// A `CtlReply` with the robot's view in place of the authority state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewReply {
-    /// `Ok` or the refusal.
     pub result: Result<(), CtlError>,
-    /// Its view right after the verb, accepted or not (`None`: it is not
-    /// attached as a robot that asked for one, as after a refused attach).
+    /// `None`: it is not attached as a robot that asked for one.
     pub view: Option<DeviceView>,
-    /// The leases granted, one per part (`GrantLease`).
     pub leases: Vec<Lease>,
-    /// The request this answers.
     pub request_id: u64,
-    /// Keys for the caller, sealed with the reply.
     pub keys: Vec<IssuedKey>,
 }
 
-/// One leased part's action grid under its lease's binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ViewGrid {
-    /// The binding.
     pub binding: Fingerprint,
-    /// The part.
     pub channel: ChannelId,
-    /// The action period.
     pub dt: Duration,
 }
 
-/// A present participant generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
-    /// The participant.
     pub id: ParticipantId,
-    /// Its generation.
     pub generation: u32,
 }
 

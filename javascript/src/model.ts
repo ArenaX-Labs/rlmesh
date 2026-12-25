@@ -71,7 +71,6 @@ export function defineModel<
   return model as Model;
 }
 
-/** The model as the addon takes it. `onError` gets what its functions throw. */
 export function nativeModel(model: Model, onError: (error: unknown) => void): NativeModel {
   const { spec, observationSpace, actionSpace, chunk, onEpisodeEnd } = model;
   const form = actionSpace && actionForm(actionSpace);

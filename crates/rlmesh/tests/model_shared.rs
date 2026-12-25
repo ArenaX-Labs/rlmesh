@@ -1,6 +1,3 @@
-//! This process's one connection to a served model: whose runtime runs it, and how callers with
-//! their own deadlines share a dial.
-
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -8,13 +5,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::echo_contract;
-use rlmesh::binding::model::{
-    EpisodeInfo, ModelHandler, ModelObservation, ModelRouteContext, ResolveOptions,
-};
+use common::echo::{observation, resolved};
+use rlmesh::binding::model::ModelHandler;
 use rlmesh::lockstep::{ModelBinding, ModelService, ServedModel, model_dials};
-use rlmesh_spaces::leaves::encode_leaf_slab;
-use rlmesh_spaces::{DType, SpaceValue, Tensor};
 use tokio_util::sync::CancellationToken;
 
 struct Still;
@@ -47,41 +40,6 @@ async fn serve_at(
     let service = Arc::new(ModelService::new(Still, r#"{"runtime":{}}"#.into()));
     let served = tokio::spawn(binding.serve(service, Duration::from_secs(10), cancel.clone()));
     (address, cancel, served)
-}
-
-async fn resolved(model: &ServedModel, route: &str) -> rlmesh::Result<()> {
-    model
-        .route_setup()
-        .unwrap()
-        .resolve_adapter(
-            route,
-            &echo_contract(),
-            ResolveOptions {
-                execution_horizon: 1,
-                ..Default::default()
-            },
-        )
-        .await
-        .map(|_| ())
-}
-
-fn observation(route: &str) -> ModelObservation {
-    let bytes = [1.0_f32, -1.0]
-        .iter()
-        .flat_map(|x| x.to_le_bytes())
-        .collect();
-    let row = SpaceValue::Box(Tensor::from_vec(bytes, vec![2], DType::Float32).unwrap());
-    let space = echo_contract().observation_space.unwrap();
-    ModelObservation {
-        observation: Some(encode_leaf_slab(&[row], &space).unwrap()),
-        route: ModelRouteContext {
-            env_id: route.into(),
-            episodes: vec![EpisodeInfo::default()],
-            ..ModelRouteContext::default()
-        },
-        num_envs: 1,
-        ..ModelObservation::default()
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
